@@ -1,0 +1,405 @@
+# Obfuscation
+
+Everything a tool returns goes to the model provider of whatever client is
+connected. So sensitive values are replaced in the server, always, before any
+output is built. Which provider the client uses does not change this. Who can
+get around it, and how: [threat-model.md](threat-model.md).
+
+## Pipeline
+
+Analysis and output run on two lanes (architecture.md, "Two lanes"). The
+profile engine reads raw decoded messages: an entity pattern built from the
+key breaks on `<key>`, and a `payload` group needs the raw payload. Nothing on
+that lane produces output. Everything that reaches a model or a terminal goes
+through the sanitizer and becomes `SafeText`, the only text type the renderer
+accepts; only the sanitizer can construct it, so output built from an
+unsanitized value does not compile.
+
+For every message and every string that reaches output:
+
+1. **Unicode.** NFKC; every decimal digit of any script (Unicode `Nd`)
+   replaced by its ASCII digit; control characters (except newline and tab),
+   bidi and zero-width characters removed. This comes first: a hidden
+   character splits a value so that no detector matches it, and removing the
+   character later would join the value again in the output. Full-width `<`
+   and `>` become ASCII only here, so forged tokens written with them are
+   caught by step 3.
+2. **Decode** URL encoding, JSON string escapes, JSON inside text and base64
+   candidates (see "Decoding candidates"), up to depth 3, with step 1 repeated
+   after every layer: `%E2%80%8B` becomes a zero-width character only after
+   decoding. Payloads that need a schema are decoded only by a rule's binding,
+   see "Schema-described payloads". A payload that does not decode, and
+   anything still decodable past depth 3, becomes an `<opaque>` node.
+3. **Forged tokens** in text nodes are escaped (see "Tokens"). No real token
+   exists yet at this point, so everything that looks like one is forged.
+4. **Allowlist** over the tree: structured fields and JSON keys pass only if
+   listed, see "Allow-list paths".
+5. **Detectors and path categories** replace values with token nodes, `<key>`
+   or `<opaque>`.
+6. **Render** from the tree only. The encoded source of a decoded value
+   reaches output only when decoding found nothing to change -- no structure
+   and no detected value (see "Decoding candidates") -- so an allowlist cannot
+   be bypassed by keys that stay inside base64. Token nodes become text here;
+   data blocks escape their closing delimiter (mcp.md, "Sanitizing").
+
+Tokens, `<key>` and `<opaque>` are tree nodes until step 6, so step 3 cannot
+touch them. Strings from the analysis lane -- group values in labels, service
+names, values in checks -- go through steps 1, 3 and 5, and a group value
+also obeys its declared type or category (profiles.md, "Group values in
+output").
+
+## Tokens
+
+Pseudonymization, not masking: replacing every email with `<email>` hides that
+two messages carry the same buyer. A stable token keeps the link and drops the
+value.
+
+```
+token     = "<" category ":" hex12 ">"          e.g. <email:3fa91c0e7b2d>
+hex12     = first 48 bits of HMAC-SHA256(epoch_key, canonical(value))
+epoch_key = HMAC-SHA256(master, epoch_id)
+```
+
+- **48 bits.** 32 bits collide with ~1.2% probability at 10 000 distinct
+  values and ~25% at 50 000; a collision merges two buyers into one, a false
+  conclusion exactly where stable tokens matter. At 48 bits and 50 000 values
+  it is ~4e-6. Within one response the server sees all values: if two
+  different values share a prefix, both tokens are extended to 16 hex.
+- **Canonical form first.** Per category: email lower-cased; phone in E.164
+  (needs `phone_region` in config for numbers without a country code); card and
+  other numeric IDs as a digit string; IBAN upper-case without spaces. A
+  config category declares `canonical = "lower" | "digits" | "e164" | "none"`.
+- **Category only in the label**, not in the HMAC input. Where detectors
+  overlap, a fixed priority decides the label: built-ins in a documented order,
+  then config categories in file order.
+- **Epochs.** By default each process draws a random `epoch_id` at start; it
+  is printed in the `timeline` header (`epoch 7c41a2d9e0b35f18`). Tokens are
+  stable within a process (every handle) and differ across processes, so the
+  provider cannot link one value across conversations. Without the master
+  secret, `epoch_id` is useless. A client that restarts the server mid-
+  conversation starts a new epoch; the server instructions tell the model that
+  tokens from different epochs are not comparable.
+- **Team mode:** `epoch = "fixed"` with a shared master secret from a secret
+  manager on the team server. Tokens are then the same for every person and
+  every process, so a token in a ticket means the same thing to a colleague.
+  Explicit opt-in; it trades unlinkability for shared vocabulary.
+- **Token scheme version.** Unicode normalization, canonical forms and the
+  priority of categories decide which token a value gets. The header prints
+  `tokens N` next to the epoch; `N` goes up only when one of these changes.
+  `urd reveal` refuses a token of another version and names both versions.
+  The version is not part of the key derivation: that would change every
+  token on every bump, including tokens of categories whose canonical form
+  stayed the same, and tokens in tickets would all break at once.
+- **Forged tokens.** A string in the source text that looks like a token is
+  rewritten so it cannot be mistaken for one: `<email:000000000000>` becomes
+  `<!email:000000000000>`; no real token starts with `<!`. A literal `<key>`
+  becomes `<!key>` the same way.
+- **Opaque values.** Long high-entropy strings that no category recognizes
+  (UUIDs, trace IDs, API keys) become `<opaque:hex12>` instead of being cut:
+  the value is gone, the link stays.
+
+## Master secret
+
+Stored per [threat-model.md](threat-model.md): system key store (Keychain with
+an ACL on the `urd` binary, libsecret), else a 0600 file with a warning or
+systemd credentials; on a team server, its secret manager. Generated on first
+run.
+
+## Revealing
+
+There is no reveal tool for the model: whatever it returns goes to the model.
+A person runs `urd reveal <token> --epoch <epoch_id> --profile ... --key ...
+--source ... --from ... --to ...`; it fetches the same messages again and
+finds the value whose HMAC matches: TTY plus confirmation locally (friction).
+On the team server `token` computes a token for a value typed on a page, so a
+person can hand a sensitive key to the model (mcp.md, "Sensitive keys");
+locally the server asks for such a key through elicitation and needs no
+`urd token`. Both are oracles -- guessing values and checking them -- so on
+the team server both are confirmed with a passkey in the browser, with values
+shown only there, plus rate limits (boundary; see threat-model.md). Revealing
+works only while the backend keeps the messages.
+
+## Coverage, honestly
+
+| Category | Where it is caught |
+|---|---|
+| email, phone, card number (Luhn), IBAN (mod-97), JWT, bearer token, connection string | Anywhere, including free text and decoded bodies |
+| opaque high-entropy strings | Anywhere |
+| config categories (regex, optional checksum) | Anywhere |
+| names, postal addresses | Not in free text (no NER); in structure by a category on a field, or by dropping fields and keys that are not allowed |
+| anything nobody configured | Not caught |
+
+`text = "rules-only"` is the strict mode: no original message text in the
+output at all, only rule labels, services, levels and times.
+
+## Detectors
+
+Character classes in detector patterns are Unicode classes (`\p{L}`), not
+ASCII ranges: an email address with a Cyrillic letter in the domain is legal
+(IDN), and an ASCII-only class would let the whole address through. Digits
+need no such care: step 1 has already turned every decimal digit into ASCII,
+so patterns use ASCII digits (`[0-9]`, or `\d` with Unicode off), and
+canonical forms and checksums see the same digits the patterns matched.
+`char::to_digit(10)` knows ASCII only, which is one more reason to convert in
+step 1 and not in each category.
+
+## Checksum primitives
+
+The core ships algorithms, not national identifiers. A config category picks
+one:
+
+- `luhn`;
+- `mod97`;
+- `weighted`: weighted sum modulo N with a remap table, enough for most
+  national ID schemes, e.g.
+  `checksum = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 1], modulus = 101, remap = { 100 = 0, 101 = 0 } }`.
+
+Identifiers of any particular country are described in the user's config,
+never in this repository.
+
+## Deny by default
+
+Leaks come less from known fields than from free text: a service logs a whole
+request body as JSON. Therefore fields pass only if allowed, JSON inside text
+is parsed and filtered by allowed keys, and anything unrecognized and
+high-entropy becomes opaque. When unsure, replace.
+
+## Decoding candidates
+
+Every run of 8 or more base64 characters (6 decoded bytes, `a@b.co`) is tried.
+The threshold sits far below the opaque detector's 20 characters on purpose:
+`+79135551234` is 16 characters in base64.
+
+- **Decodes to printable UTF-8** (at least 90% printable characters): the
+  text goes through decoding and detectors like any other. If it holds a
+  detected value or structure (JSON), output shows the decoded tree with its
+  tokens. If it holds neither, the original string stays: it tells the model
+  nothing the decoded text would not, and an identifier that decodes to
+  printable text by chance keeps its readable form.
+- **Decodes to binary bytes:** the printable runs inside the bytes (as
+  `strings` finds them) go through the detectors. A hit replaces the whole
+  run with `<opaque>`; otherwise the original string stays.
+  `NullPointerException` and `OrderServiceImpl` are valid base64 that decodes
+  to binary bytes, and they stay as they are.
+- High-entropy strings of 20 characters and more still become `<opaque>`
+  (see "Tokens"), whatever they decode to.
+
+Measured on 28 000 messages of 43 services over seven days (count only, no
+values read): of about 600 000 runs of 6 to 11 decoded bytes, none decoded to
+printable text, although random bytes would have given about 600, because
+identifiers made of letters decode to invalid UTF-8; printable results of any
+length were three distinct values, none with a detected value inside. So the
+low threshold costs no readability. Turning every binary result into
+`<opaque>` was rejected by the same count: runs with digits and both cases
+alone gave about 28 000 occurrences the entropy rule does not catch, mostly
+short identifiers in three fields; whether such a field may pass is the
+allow-list's question, not a global rule's.
+
+## Allow-list paths
+
+A path names a structured field or a key inside decoded JSON: `user_agent`,
+`body.items[].sku`. Dictionaries keyed by values (IDs, logins, dates) cannot
+be listed key by key, so a segment may be `*`:
+
+```toml
+allow = ["body.limits.*.used", "body.limits.*.max"]
+```
+
+`*` matches any key. The key itself is pseudonymized like a value: a detector
+category if one matches, otherwise `<opaque:hex12>`; it is never printed as a
+name. Values beneath it pass only through paths listed under `*`. In the
+prototype's fixtures 27 top-level field names and the 16 keys of one JSON
+dictionary looked like values.
+
+## The requested key
+
+A long numeric key can pass a checksum by chance. In the prototype's fixtures
+the key of one file in two passed Luhn and occurred about 100 times in some 20
+places, each of which would have become a `<card:...>` token. So a detector
+match whose canonical value equals the canonical value of the requested key is
+written as `<key>`. This tells the model nothing new: it sent the key. In a
+profile with `key_category` the model never had the value, so its occurrences
+are written as the key's token, the one the header shows.
+
+## No exemptions per field
+
+A field cannot be marked as not sensitive to switch detectors off: a card
+number that lands in such a field would pass in clear, and the mark would be
+the hole. Detectors run on allowed fields too. A false positive costs
+readability only: an ID shown as a token still links across messages.
+
+## Schema-described payloads
+
+Services often log protobuf messages in text format (`name: value` lines,
+nested braces), Avro records or TLV structures (tag, length, value). In the
+prototype's fixtures protobuf text carried most of the structured data, phone
+numbers and emails included. Guessing structure from `name: value` lines is
+unreliable: nesting, repeated fields and multi-line strings shift values to
+the wrong names, so an allow-list built on that guess can pass a value under
+the wrong field. Structure therefore comes only from a schema given in config
+and loaded at run time; a new message type never needs a rebuild.
+
+### Schemas
+
+- protobuf: `.proto` files with import paths, compiled at start (`protox`,
+  pure Rust, no `protoc`), or a compiled descriptor set. Each schema entry has
+  a name and its own descriptor pool, so two versions of one schema with the
+  same full type names can coexist.
+
+  ```toml
+  [[schema.proto]]
+  name = "shop-v2"
+  files = ["shop/v2/order.proto"]
+  include = ["/srv/schemas"]
+
+  [[schema.proto]]
+  name = "shop-v1"
+  descriptor_set = "/srv/schemas/shop-v1.binpb"
+  ```
+
+- TLV has no standard schema language, so its schema is a framing and a tag
+  dictionary:
+
+  ```toml
+  [[schema.tlv]]
+  name = "shop-doc"
+  tag = { bytes = 2, order = "le" }      # or tag = "ber"
+  length = { bytes = 2, order = "le" }
+
+  [schema.tlv.tags]
+  100 = { name = "buyer_contact", type = "string", category = "phone" }
+  101 = { name = "items", container = true }
+  102 = { name = "total", type = "uint", scale = 2 }
+  ```
+
+  Value types: strings with an encoding, signed and unsigned integers in
+  either byte order, bytes, time, fixed-point numbers, containers holding
+  nested TLV.
+- Avro (`.avsc` files, a schema registry): v1.x.
+
+### Binding
+
+The type of a payload is never guessed. Only the top level needs one: nested
+blocks take theirs from the schema, and `Any` names its own. The profile rule
+that matches the log message names the type, fixed or captured from the text:
+
+```toml
+[[rule]]
+service = "order-api"
+match = '(?s)^Order parsed\. Order: (?P<kind>\w+) \{(?P<payload>.*)\}'
+schema = ["shop-v2", "shop-v1"]   # tried in order
+type = "shop.v1.Order"            # or "{type}" with a group named type
+encoding = "text"                 # "text", "base64" or "hex"
+```
+
+The `payload` group bounds the payload; in text format it holds the fields
+without the outer braces, since the format's top level has none. A captured
+name is looked up in the schema: a full name exactly, a short name only if no
+other type has it. `urd profile check` verifies fixed names against the
+schema.
+
+Guessing by field names is rejected: short messages fit dozens of types, a
+field from another schema version breaks the match, and a wrong type that
+happens to fit puts values under the wrong names. Binary protobuf has no names
+to guess from at all. A payload no rule binds stays free text: detectors run
+over it and nothing is allowed by structure.
+
+### Decoding
+
+- protobuf text, multi-line or single-line (one format, only whitespace
+  differs), with `prost-reflect` and its `text-format` feature;
+- protobuf binary in base64 or hex, with `prost-reflect`;
+- TLV in the three forms a log can carry: a binary payload in hex or base64,
+  decoded with the framing; JSON or fields keyed by tag numbers, where the
+  dictionary names the keys, so allow-lists use those names instead of `*`;
+  and text a service already rendered as `tag: value` lines, which profile
+  rules extract and the dictionary names.
+
+Every decoder yields the same tree of names, types and values, so allow-list
+paths, field categories and the `<key>` rule work the same on all of them.
+
+### When a payload does not parse
+
+- A text payload stays free text with detectors and is counted in the header
+  as `proto-unparsed`. A truncated line, another schema version and an unknown
+  field all end up here, so the count shows when config and services drift
+  apart. Whether `prost-reflect` rejects unknown fields in text is checked by
+  the first test; a lenient parser of our own is written only if the count
+  shows up in practice.
+- A binary payload is replaced as a whole with `<opaque:hex12>` and counted:
+  text detectors see nothing in it.
+- An unknown field of binary protobuf, like an unknown TLV tag, keeps its
+  number, which is not data, and loses its value.
+
+### Categories and paths
+
+A profile can give any structured field a category, in every format. This
+lives in the profile, not in options inside `.proto`, because the schemas
+belong to the services. Paths start with the full type name, or with the
+schema name for TLV, where the tag dictionary can also carry the category:
+
+```toml
+[categories]
+"shop.v1.Order.buyer.phone" = "phone"
+"shop.v1.Order.buyer.name" = "name"
+```
+
+Allow-list paths have the same form: `shop.v1.Order.items[].sku`. A category
+on a field covers names and postal addresses wherever they have structure.
+
+## Configuration
+
+Built-in categories are on by default; config adds categories and the allow
+lists. Turning a built-in category off takes an explicit line: a typo in
+config must not silently drop protection.
+
+```toml
+[[category]]
+name = "tax_id"
+regex = '\b\d{9}\b'
+checksum = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 1], modulus = 101, remap = { 100 = 0, 101 = 0 } }
+canonical = "digits"
+
+[[category]]
+name = "address"
+canonical = "lower"
+
+[[category]]
+name = "phone_local"
+regex = '\b0\d{9}\b'
+canonical = "digits"
+class = "contact"
+```
+
+A category without `regex` has no detector: it applies only where a path
+names it (`[categories]` in a profile, a TLV tag). This is how names and
+postal addresses in structured fields get tokens instead of being dropped.
+`urd profile check` rejects a path that names a category config does not
+declare.
+
+`class` matters when a category is a profile's `key_category`: it decides how
+the server asks a person for the key (mcp.md, "Sensitive keys"). `contact`
+is plain contact data, asked in a dialog; `credential` is a secret or a
+payment detail, asked only on a server page. Built-in classes are fixed:
+email and phone are `contact`; card number, IBAN, JWT, bearer token and
+connection string are `credential`. A config category is `credential` unless
+it says otherwise, so a doubt closes the cheaper path.
+
+## Check: the canary fixture
+
+A fixture with planted values of every category and a test that runs every
+tool over it and fails if any planted value appears in any output, including
+error texts. It covers:
+
+- encoded values (URL, escaped JSON, base64, nested, and past depth 3);
+- spelling variants of one value, which must give one token;
+- hidden characters inside values: zero-width, bidi, also URL-encoded;
+- homoglyphs and digits of other scripts (full-width, Arabic-Indic,
+  Devanagari);
+- injected instructions in fields that end up in rule labels, and names in
+  untyped groups;
+- forged tokens in source text, including full-width angle brackets;
+- a handle of another session;
+- urdr's own logs, next to tool output and error texts.
+
+Until it passes, no production environment is connected.

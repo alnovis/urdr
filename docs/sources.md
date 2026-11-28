@@ -1,0 +1,205 @@
+# Sources
+
+Goal: connect Graylog, Loki, OpenSearch/Elasticsearch, ClickHouse,
+VictoriaLogs, Grafana, files and others without recompiling.
+
+## Principle: the backend query is a coarse prefilter
+
+Query languages differ (Lucene, LogQL, query DSL, SQL), and so does matching:
+Lucene matches tokens, Loki and ClickHouse match substrings. A source answers
+only "give me the messages in this window that probably contain the key" and
+may return extra ones. Exact matching (the entity pattern, the profile rules)
+runs in the core over normalized messages.
+
+So a profile does not write a backend query. It says what to look for:
+
+```toml
+search = [{ contains = "{key}" }, { prefix = "{key}_" }]
+```
+
+and each source type translates that into its own language. A row filter can
+be pushed down too, so the backend returns fewer messages instead of the core
+dropping them:
+
+```toml
+filter_search = { till = { prefix = "{key}_{till}_" } }
+```
+
+A search can also name a field, for backends that keep IDs in attributes:
+
+```toml
+search = [{ field = "demo.order.id", equals = "{key}" }, { contains = "{key}" }]
+```
+
+The source maps the normalized field name back to its own (a term query on
+`attributes.demo.order.id` in OpenSearch, `field:"value"` in Lucene, a
+structured-metadata filter in Loki). A source that cannot search by field
+falls back to `contains`: extra messages are fine, the core matches exactly.
+
+## Expansion
+
+Some related messages never mention the key. In the OpenTelemetry demo the
+payment service logs a charge with a transaction ID only; the link to the
+order is the trace. A profile can ask for a second fetch:
+
+```toml
+expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
+```
+
+- Values are taken only from messages the profile matched in the first fetch,
+  deduplicated, and each must match `match`. They come from log data and go
+  into a query, so this regex does for them what the `key` regex does for
+  keys; a value that fails is skipped and counted.
+- The second fetch asks for messages whose field equals any of the values,
+  in batches, in the same window. It counts toward `max_messages`; more than
+  `max_values` values stop the expansion with a notice, never a silent cut.
+- One level only: messages from the second fetch are not expanded again.
+- The header says what happened: `expanded by trace_id: 12 values, 40
+  messages`.
+
+## Limits
+
+- `max_messages` per fetch (default 10 000). Above it the fetch stops and the
+  tool answers with the count and a hint: narrow the window or use a filter
+  (mcp.md, "Errors"). Never a silent cut.
+- Request timeout per source.
+- `max_window` per source; a wider window is refused.
+
+## Key safety
+
+The profile's `key` regex is the first defence against injection; escaping is
+the second. The default profile limits keys to `^[A-Za-z0-9_.:-]{1,128}$`.
+
+## Normalized message
+
+Everything below the core is reduced to:
+
+| Field | Meaning |
+|---|---|
+| `time` | UTC; parsed from RFC3339, epoch s/ms/ns, numbers or strings. A timestamp without a zone is read in the source's `tz` (config, default UTC, always explicit in `urd sources`) |
+| `service` | string |
+| `level` | `error`, `warn`, `info`, `debug`, `unknown`; mapped from source values in config (syslog `3`, `ERR`, `error`, ...) |
+| `text` | string |
+| `fields` | map; only allowed fields survive, see obfuscation.md |
+
+## Three levels
+
+### 1. Declarative HTTP source (main path)
+
+Most log backends speak JSON over HTTP. A source is described by:
+
+- request: method, path, body template or query parameters;
+- escaping of the key, from a fixed built-in set: `lucene`, `logql`, `json`,
+  `sql-param`;
+- auth, from a built-in set: basic, bearer, header, cookie; secrets come from
+  the key store (threat-model.md), environment variables only as a fallback;
+  optional TLS certificate pinning;
+- paging, from a built-in set: `offset` (Graylog, ClickHouse), `cursor`
+  (OpenSearch `search_after`), `time` (Loki: move the window start to the
+  last timestamp, drop duplicates at the boundary);
+- mapping of the response to normalized messages, as one jq expression
+  (`jaq`). This is what makes the scheme general: nested or columnar
+  responses are flattened without code.
+
+Time paging has a trap: if more than `limit` messages share one timestamp,
+the window start does not move. The engine detects a page that does not
+advance and switches to offset paging within that timestamp, or refuses with
+an explanation; it never loops.
+
+Example (Loki):
+
+```toml
+[source.loki-dev]
+type = "http"
+url = "https://loki.example"
+tz = "UTC"
+request = { method = "GET", path = "/loki/api/v1/query_range",
+            params = { query = '{job=~".+"} |= {term}', direction = "forward" } }
+escape = "logql"
+paging = { time = { limit = 1000 } }
+map = '''
+  .data.result[] | .stream as $s | .values[]
+  | { time: .[0], service: $s.app, level: $s.level, text: .[1] }
+'''
+```
+
+ClickHouse takes the key as a query parameter (`{key:String}` in SQL,
+`param_key=` in the URL), never spliced into SQL text.
+
+### 2. Built-in file source
+
+JSONL in the normalized form, and line logs parsed with a regex with named
+groups. Also replaces the prototype's save/replay of raw messages and serves
+as test fixtures.
+
+### 3. External process (escape hatch, v2)
+
+For what does not fit HTTP + jq: `kubectl logs`, journald, cloud APIs with
+request signing. The server runs a command from config, writes the request as
+one JSON line to stdin and reads normalized messages from stdout. Any
+language works. The plugin then holds credentials and network access itself;
+the docs must say so.
+
+Rejected: dynamic libraries (unstable Rust ABI, `unsafe`, fragile). Deferred:
+WASM components (sandboxed, host does HTTP and keeps credentials, but a heavy
+dependency); revisit when third parties write plugins.
+
+## Testing presets
+
+Translating `contains` / `prefix` into a backend's language is easy to get
+wrong (Lucene tokenization, Loki substrings). Every preset has an integration
+test against the real engine in a container (Graylog, Loki, OpenSearch,
+ClickHouse): known messages in, the same normalized messages out, including
+keys with characters that need escaping.
+
+## Grafana
+
+`/api/ds/query` is a plain POST; the response is data frames (columns in
+`schema.fields`, values in `data.values`, one array per column). jq turns
+columns into rows, so Grafana is a preset, not a source type.
+
+Gives: one credential (a service account) for every data source behind
+Grafana, with Grafana enforcing permissions; logs and metrics through the same
+mechanism.
+
+Catches:
+
+- the query body depends on the data source behind Grafana (`expr` for Loki,
+  `query` for Elasticsearch, `rawSql` for ClickHouse), and so does escaping;
+- the frame shape depends on the plugin (Loki: `labels`, `Line`, `tsNs`);
+- Grafana limits rows (`maxLines`, `size`) and `ds/query` has no cursor, so
+  paging is by time.
+
+Hence presets come in pairs: `grafana-loki`, `grafana-clickhouse`,
+`grafana-prometheus`, ...
+
+Grafana with only Prometheus behind it is already enough to test the
+`ds/query` -> frames -> jq path on real data, before any logs are connected.
+
+## Presets
+
+Built into the binary as TOML files: `graylog`, `loki`, `opensearch`,
+`clickhouse`, `grafana-loki`, `grafana-prometheus`, `files`. A user copies a
+preset and overrides fields, or drops a new file into the config directory
+(`~/.config/urdr/`).
+
+## Metrics (v2)
+
+Prometheus has no per-key data (keys are not labels), so it cannot build a
+timeline. It can tell the state of the system at the moments of the timeline.
+A `context(handle)` tool takes the services and the window from a built
+timeline and runs PromQL templates from config:
+
+```toml
+[[metric]]
+label = "restarts"
+query = 'increase(kube_pod_container_status_restarts_total{container="{service}"}[5m])'
+```
+
+and returns a summary tied to trace events, not raw series. Service names in
+logs and in metric labels rarely match, so config maps them.
+
+Until then, ad-hoc metric questions are served by `grafana/mcp-grafana`
+connected next to this server in the client -- with metrics data sources only.
+Given a logs data source it hands out raw lines and bypasses urdr
+(threat-model.md, "Operator responsibilities").

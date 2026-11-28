@@ -1,0 +1,21 @@
+[package]
+name = "urdr"
+description = "An MCP server that prepares log data for an LLM: correlation by business key, checks, pseudonymization"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "urd"
+path = "src/main.rs"
+
+[dependencies]
+urdr-app.workspace = true
+urdr-config.workspace = true
+urdr-mcp.workspace = true
+
+[lints]
+workspace = true

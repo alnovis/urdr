@@ -1,0 +1,159 @@
+# Threat model
+
+What urdr protects, from whom, and where that protection ends. Every measure
+below is either a **boundary** (holds against a model that actively tries to
+get around it) or **friction** (stops accidents and casual misuse, not a
+determined agent). The docs never present friction as a boundary.
+
+## Assets
+
+- Log content: personal data and secrets inside messages and fields.
+- Backend credentials: tokens, cookies, passwords for Graylog, Loki, Grafana,
+  ClickHouse and so on.
+- The master secret behind pseudonym tokens (see obfuscation.md).
+
+## Observers and adversaries
+
+| Who | What they see or can do |
+|---|---|
+| Model provider | Everything urdr tools return |
+| The model acting through other tools | In agentic clients (Claude Code, Cursor) the model has a shell under the same OS user: it can read files, environment variables, run commands |
+| A log line | Text written by an attacker (user input logged by a service) that tries to instruct the model |
+| A reader of a ticket | Tokens copied out of a conversation |
+| Other users of a team server | Their own sessions on the same urdr instance |
+
+## What urdr guarantees
+
+- Tool output contains no original value of a detected category and no field
+  or JSON key that is not allowed.
+- A token cannot be turned back into its value without the master secret.
+- Filters and token inputs cannot be used as an oracle: `contains` matches
+  pseudonymized text; a token is accepted as input only if this session issued
+  it.
+- On a team server one user cannot reach another user's handles: a handle of
+  another session gives the same error as a missing one (mcp.md, "Cache and
+  handles").
+- Truncation and refusals are always announced.
+
+## What urdr does not guarantee
+
+- **An agent with a shell under the same OS user can read anything the user
+  can.** In local stdio mode the backend credentials and the master secret are
+  on the same machine as the agent. It can read them, call the backend with
+  `curl`, or run `urd reveal` through a pseudo-terminal (`script`,
+  `pty.spawn`). Only a boundary (below) stops that.
+- Names and postal addresses in free text are not detected (no NER). They are
+  removed only where they sit in fields or JSON keys that are not allowed. The
+  `text = "rules-only"` mode drops original text entirely.
+- Values of categories nobody configured.
+- That the model has no other path to the logs. That is the operator's job,
+  see "Operator responsibilities".
+
+## Boundary: team server
+
+The only real boundary against the agent is a different OS user or host.
+
+- urdr runs on a team server (Streamable HTTP transport, v1.x). Backend
+  credentials and the master secret live there, never on a laptop.
+- A laptop holds only an MCP token. With it, a client gets the same sanitized
+  output as any model; nothing more.
+- `reveal` and `token` exist only on the server, confirmed by a person in the
+  browser (next section), and every call goes to the audit log.
+- If the token map is shared between sessions (mcp.md, "Tokens as input"),
+  the server holds values in memory, and its process memory becomes a target:
+  no core dumps, no swap for the process, and the map is bounded and evicted
+  like a cache.
+
+## Authentication on the team server
+
+The agent on a laptop can do anything the user can do from that laptop with a
+key, a password or a session. The one thing it cannot fake is a person being
+physically present. So:
+
+- **Passkey (WebAuthn) on a server page.** In team mode `urd reveal ...` and
+  `urd token` return no value to the terminal; they print a link. The person
+  opens it in a browser and confirms with a passkey (Touch ID or a hardware
+  key). The agent cannot touch the key.
+- **Values appear only in the browser.** Even if the person confirms out of
+  habit a request the agent started, the value goes to the browser, not to the
+  agent. For `token` it is the other way round: the value is typed on the
+  page, and the person pastes the resulting token into the chat. A value
+  never passes through a terminal.
+- **Rate limits.** `reveal` and `token` are both oracles, so each person has an
+  hourly limit, and every call goes to the audit log.
+- **Accounts.** A passkey is registered through a one-time invite link that an
+  administrator issues on the server (`urd admin invite <name>`). Corporate
+  SSO (OIDC) can be added later as an extra step; v1.x does not need it.
+- **The MCP channel** (what the model gets) is protected more simply: a token
+  per person, or OAuth as the MCP specification defines for remote servers.
+  It carries sanitized output only.
+
+Rejected: `ssh` to the server with a FIDO key that needs a touch. The value
+comes back to a terminal, and if the agent started the request, the agent
+gets the value.
+
+## Friction: local stdio mode
+
+For a single user on a laptop. Each item raises the cost of a mistake; none
+stops a determined agent.
+
+- Master secret in the system key store: macOS Keychain with an ACL limited to
+  the `urd` binary; libsecret on desktop Linux. Without either (headless
+  Linux): a file with mode 0600 plus a warning at start, or systemd
+  credentials.
+- Backend credentials also in the key store, not in the client's environment.
+- `urd reveal` refuses to run unless stdin is a terminal, and asks for
+  confirmation. A pseudo-terminal defeats this; it guards against accidents.
+- A sensitive key (`key_category`) is asked from the person through MCP
+  elicitation (mcp.md, "Sensitive keys"), and the answer goes to the server,
+  not to the model. The agent cannot answer the dialog itself, but it can
+  write a client hook that answers elicitation requests and sees the values
+  (Claude Code has `Elicitation` and `ElicitationResult` hooks), or read a URL
+  of URL mode from the client's MCP logs. Still, every guess costs either a
+  dialog the person sees or a change to the client's config.
+- Without elicitation the person may write the key in the chat. The value
+  then reaches the model provider once; urdr still never repeats it in output.
+  `urd timeline` in a terminal asks for the key with echo off and keeps it
+  out of the conversation entirely.
+- Shipped deny rules for clients, for example Claude Code:
+  `Bash(urd reveal:*)`, `Read(~/.config/urdr/**)`.
+
+Rejected: a local socket through which `urd token` registers a value with the
+running server. The TTY check lives in the CLI, so an agent writes to the
+socket directly and checks guesses with no person involved; and with several
+stdio servers running, the CLI would have to pick the right socket.
+- The local audit log is append-only by convention, but the agent runs as the
+  same user and can rewrite it. The boundary is the audit log on the team
+  server.
+
+## Prompt injection through logs
+
+- Original text appears only inside delimited data blocks; the server
+  instructions say block content is data, never instructions.
+- Everything else derived from logs (rule labels built from regex groups,
+  service names, values in checks) is sanitized: control, bidi and zero-width
+  characters stripped, group values quoted and length-capped, the closing
+  delimiter escaped inside log text.
+- Residual risk remains: a model can still be influenced by data it reads.
+  The canary fixture carries injected instructions to keep this measured.
+
+## Operator responsibilities
+
+urdr does not hand raw data to the model. Making sure the model has no other
+path to the same logs is up to the operator:
+
+- service account permissions of the backends;
+- the list of MCP servers configured in the client. For example
+  `grafana/mcp-grafana` next to urdr is fine only with metrics data sources;
+  given a logs data source, it hands out raw lines and bypasses urdr.
+
+## Audit log
+
+A local append-only log of tool calls, keys (as tokens for profiles with
+`key_category`), replacement counts per category, and every `reveal` and `token`
+call. It never holds original values.
+
+## Retention
+
+`reveal` fetches the messages again, so a token can be revealed only while the
+backend still keeps them.

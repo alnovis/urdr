@@ -1,0 +1,9 @@
+//! The only code that can create `SafeText`: forged-token escaping,
+//! allowlist, detectors, checksum primitives, canonical forms, HMAC tokens,
+//! epochs, the token map.
+//!
+//! Depends on `urdr-model` and `urdr-config`. Must not depend on
+//! `urdr-engine`, `urdr-source` or `urdr-render`.
+
+pub mod sanitize;
+pub mod token;

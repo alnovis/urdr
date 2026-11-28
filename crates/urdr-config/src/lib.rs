@@ -1,0 +1,5 @@
+//! TOML schema of the urdr config: sources, profiles, categories, schemas;
+//! loading, merging, validation; the JSON Schema for editors.
+//!
+//! Depends on `urdr-model`. Must not depend on `urdr-source` or any network
+//! crate.

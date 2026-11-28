@@ -1,0 +1,271 @@
+# Profiles
+
+A profile tells the core how to read messages of one domain: what a valid key
+is, what an entity looks like in text, which messages are pipeline points,
+which mean a rejection, what rows of the trace are, which checks to run and
+which sections to show. In v1 a profile is pure config.
+
+The prototype had one profile as config plus a Python module of ~260 lines.
+Breaking that module down showed six general mechanisms with domain
+parameters and no domain logic that config cannot express. That conclusion
+rests on one domain, so it is checked on a second one before the format is
+frozen (see "Validation").
+
+## Mechanisms
+
+| Mechanism | Config | Notes |
+|---|---|---|
+| Key | `key` (regex), `example` (required), `key_category` | The example is shown by `profiles`, validated by `urd profile check`, and run through detectors at load. `key_category` names the category of a sensitive key: the key is then canonicalized by it, shown as a token and asked from a person, never taken from the model (mcp.md, "Sensitive keys") |
+| Row origin | rule with `role = "origin"`; `fields` are extra regexes, first match anywhere in the text | A message that starts a row of the trace |
+| Values from fields | `fields.<group> = { field, match }`; `root` on a rule | A group takes the value of a normalized field, or of a path into decoded JSON, instead of a regex over the text; an optional `match` with one group cuts it. JSON inside the text has no name of its own: `root` names it, and paths into it start with that name |
+| Group types | `[types]`: `int`, `decimal`, `text`, `{ category }` | A group used in a label, a column or a check reaches output only with a declared type (see "Group values in output") |
+| Expansion | `expand = { field, match, max_values }`, `bind = "expand"` | A second fetch by values of a field (a trace ID) taken from messages the profile matched; such messages join the row that shares the value (sources.md, "Expansion") |
+| Notes | `outcome = "note"` | Shown under the row, not a trace point |
+| Payload type | `type` on a rule, fixed or `{group}`; `schema`, `encoding`; group `payload` | Which schema message the payload is; never guessed (obfuscation.md, "Schema-described payloads") |
+| Field categories | `[categories]`, path -> category | Categories for structured fields in any format, names and addresses included |
+| Repeated sub-matches | `each = { group, match }`, `label` template with groups, `category` | One message yields one event per item of a list |
+| Row identity | `identity`, `required`; a value absent on either side matches any | Events attach to rows by values of named groups |
+| Backfill | `backfill` | Missing identity values of a row taken from attached entity matches |
+| Row filters | `filters`, optional `filter_search` | Exposed as a tool parameter; `filter_search` pushes the filter into the source query (sources.md) |
+| Stages | `stages` | Expected order of services; used by `missing` and `latency` |
+| Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `category`, `missing`, `latency`; `rejected` and levels always on |
+| Row links | `correlate` | Which token categories are reported across rows |
+| Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call |
+| Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
+
+Fixed engine rule, not configured: when several rows share an identity, a
+`passed` event goes to the first one, a `rejected` event to the last one
+received before the event, a `follows` event to the last row started before
+it. Every event attached this way while more than one candidate row existed is
+marked `(ambiguous)` in the output, because parallel processing can break the
+rule. A `bind = "expand"` event joins the row whose matched messages carry
+the same expansion value, regardless of time order; when several rows do, it
+is marked `(ambiguous)` too.
+
+Rows are created either by origin rules (`create = "origin"`) or on the first
+mention of an entity (`create = "mention"`). The default profile is a set of
+defaults: `create = "mention"`, identity is the matched entity text, key
+`^[A-Za-z0-9_.:-]{1,128}$`, standard layout.
+
+## Group values in output
+
+A value a rule extracts into a group has no path, so a path category
+(`[categories]`) cannot apply to it, and detectors do not catch names in free
+text. A rule `match = '^Shipped to (?P<buyer>.+)$'` with the label
+`shipped to {buyer}` would print the buyer's name as is. So a group used in a
+label, a column or a check reaches output only if `[types]` says what it is:
+
+| Type | Output |
+|---|---|
+| `int` | An integer |
+| `decimal` | A decimal number, `[0-9]+(\.[0-9]+)?`; `format.money` is for integers in minor units, this is for amounts written with a point |
+| `text` | An explicit allow: the value goes through detectors, quoted and capped at 80 characters |
+| `{ category = "name" }` | A token of that category |
+
+A value that does not parse as its type is shown as `<invalid>` and counted
+in the header. A group used only for identity, binding, filters, `links` or
+`compare` needs no type: its value does not reach output. `urd profile check`
+rejects a profile in which a group without a type reaches a label, a column
+or a check.
+
+## Checks
+
+| Kind | Reports |
+|---|---|
+| `duplicate` | The same `value` more than once within `group_by`, and which `compare` fields differ |
+| `gaps` | Missing values in an integer sequence within `group_by` |
+| `category` | Events of a rule `category` (e.g. warnings) |
+| `missing` | A row reached stage A but not a later expected stage B |
+| `latency` | Delay between two stages above a threshold |
+| `rejected` (always) | Events with `outcome = "rejected"` |
+| levels (always) | Messages with error and warning levels |
+
+Delays are computed from timestamps of different hosts. A negative delay is
+reported as is, marked `skew?`, never clamped.
+
+## Row links
+
+For token categories listed in `correlate`, the core reports tokens that occur
+in two or more rows: `<email:3fa91c0e7b2d> appears in r2, r3`. At most 10 such
+lines, the most widespread first, each listing at most 10 rows. This is where
+stable tokens pay off: the model sees that two rows share a buyer without
+seeing the buyer.
+
+## Example: orders of one store
+
+Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
+receipt number within a till.
+
+```toml
+key = '^\d{1,20}$'
+example = "1042"
+search = [{ contains = "{key}" }, { prefix = "{key}_" }]
+
+[entity]
+pattern = '{key}_(?P<till>\d+)_(?P<seq>\d+)'
+boundary = '[0-9_]'
+
+[row]
+identity = ["till", "seq"]
+required = ["seq"]
+create = "origin"
+backfill = ["till"]
+filters = ["till"]
+filter_search = { till = { prefix = "{key}_{till}_" } }
+
+stages = ["order-api", "dedup-worker", "ledger-etl"]
+correlate = ["email", "phone"]
+links = [{ group = "payment_id", profile = "payments" }]
+
+[types]
+seq = "int"
+till = "int"
+payment = "int"
+total = "int"
+tag = "int"
+code = "int"
+detail = "text"
+
+[[rule]]
+service = "order-api"
+match = '^Order parsed\. Order: (?P<kind>\w+) \{'
+role = "origin"
+fields.seq = '(?m)^receiptNumber: "?(\d+)'
+fields.till = '(?m)^tillId: "?(\d+)'
+fields.payment = '(?m)^paymentType: "?(\d+)'
+fields.total = '(?m)^total: "?(\d+)'
+fields.payment_id = '(?m)^paymentId: "?([A-Za-z0-9-]+)'
+
+[[rule]]
+service = "order-api"
+match = '^Store state not found'
+bind = "follows"
+outcome = "note"
+label = "store state not found"
+
+[[rule]]
+service = "order-api"
+match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
+each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
+bind = "follows"
+outcome = "note"
+category = "warning"
+label = "warning {tag}:{code} {detail}"
+
+[[rule]]
+service = "dedup-worker"
+match = 'order is deduplicated'
+bind = "entity"
+outcome = "rejected"
+label = "order is deduplicated"
+
+[[rule]]
+service = "ledger-etl"
+match = '^Ignoring message from \d+ receipt (?P<seq>\d+) is already processed'
+bind = "group"
+outcome = "rejected"
+label = "receipt is already processed"
+
+[[check]]
+kind = "duplicate"
+value = "seq"
+group_by = "till"
+compare = ["kind", "payment", "total"]
+title = "Repeated receipt numbers"
+
+[[check]]
+kind = "gaps"
+value = "seq"
+group_by = "till"
+title = "Gaps in receipt numbering"
+
+[[check]]
+kind = "category"
+category = "warning"
+title = "order-api warnings"
+
+[[check]]
+kind = "missing"
+from = "order-api"
+to = "ledger-etl"
+
+[[check]]
+kind = "latency"
+from = "order-api"
+to = "ledger-etl"
+max = "5s"
+
+[[column]]
+title = "Till"
+value = "{till}"
+default = "till unknown"
+
+[[column]]
+title = "Payment"
+value = "{payment}"
+format.enum = { 1 = "card", 2 = "cash", 3 = "voucher" }
+
+[[column]]
+title = "Total"
+value = "{total}"
+format.money = 2
+
+[[column]]
+title = "Order ID"
+value = "{key}_{till}_{seq}"
+
+layout = ["rows", "trace", "row_links", "checks", "services"]
+```
+
+A template that refers to a missing value yields an empty cell. Group values
+reach labels and columns only through their types (see "Group values in
+output"); `kind` is used only in `compare`, which names the fields that
+differ, not their values, and `payment_id` only in `links`.
+
+## Regexes
+
+The `regex` crate guarantees linear time and has no lookaround.
+`fancy-regex` has lookaround but backtracks, and patterns run over untrusted
+log text (ReDoS). So lookaround around the entity is replaced by `boundary`:
+the core checks the characters before and after a match itself. `(?s)`,
+`(?m)`, lazy `.*?` and named groups are supported by `regex`.
+
+Linear is not free: a multi-megabyte message times dozens of rules is still
+seconds. Messages are capped before matching (default 64 KB, the cut is
+marked), and patterns are built with `RegexBuilder::size_limit` and
+`dfa_size_limit`.
+
+## Tools for profile authors
+
+This is where outside users come in, so it gets its own tooling:
+
+- `urd profile check <file>`: schema with `deny_unknown_fields`, regex
+  compilation, the example key against `key`, fixed `type` names against the
+  schema, a type for every group that reaches output. For `key_category`: the
+  category exists, the example passes its detector when it has a regex, and a
+  `credential` category is reported as not startable locally until v1.x;
+  without `key_category`, a warning when detectors find something in the
+  example.
+- `urd profile explain --profile <name> <message-file>`: which rules matched,
+  with groups, and why each other rule did not.
+- Golden tests: a profile ships with a file-source fixture and its expected
+  output; `urd profile test` compares.
+- A JSON Schema of the config for editor completion.
+
+## Boundary of the declarative model
+
+What config cannot express either becomes a new built-in check kind in the
+core -- only if it is domain-neutral (for example `aggregate`: a sum by group)
+-- or is left to the model, which works from the tables. No scripts or
+plugins for profiles in v1.
+
+## Validation
+
+Before the format is frozen, a second profile is written for a different
+domain -- the OpenTelemetry demo (Astronomy Shop) -- and must be expressed
+without code. It also becomes the public demo.
+
+The paper version is in [profile-astronomy-shop.md](profile-astronomy-shop.md).
+It added two mechanisms: values from fields (OpenTelemetry keeps IDs in
+attributes, not in the text) and expansion by trace ID (some related messages
+never mention the order).

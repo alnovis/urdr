@@ -1,0 +1,281 @@
+# Architecture
+
+How the design in the other documents turns into code: the two lanes every
+request goes through, the data model, the crates and what each may not depend
+on, state, errors and testing. Decisions it relies on are in README.md;
+details of each part are in the documents it links.
+
+## Two lanes
+
+Analysis needs the original values; output must never contain them. The
+profile engine cannot work on sanitized text -- the entity pattern
+`{key}_(?P<till>\d+)_(?P<seq>\d+)` breaks on `<key>`, a `payload` group must
+see raw protobuf -- so every request runs on two lanes:
+
+- **Analysis lane.** Raw, decoded messages go through the profile engine:
+  rules, rows, binding, expansion, trace, checks. It produces a report whose
+  strings are still raw. Nothing on this lane can produce output.
+- **Output lane.** Everything that reaches a model or a terminal passes the
+  sanitizer and becomes `SafeText`. Messages are sanitized before they are
+  cached; the report is sanitized before it is rendered.
+
+```mermaid
+flowchart LR
+  S[Source] --> P[Parse: Unicode, decode]
+  P --> E[Engine]
+  P --> SM[Sanitize messages]
+  E -->|raw report| SR[Sanitize report]
+  SM --> C[(Cache per session)]
+  SR --> R[Render]
+  C --> R
+  R -->|SafeText| O[MCP / CLI]
+```
+
+The lanes meet only in the sanitizer, and the sanitizer is the only code that
+can create `SafeText` (see "Enforced invariants").
+
+## A `timeline` call
+
+1. **Validate.** `urdr-app` checks the profile, the key against its regex and
+   the window against the source's `max_window`. A token key is resolved
+   through the session's token map; an unknown token is refused. A profile
+   with `key_category` and no key asks the person through the `AskKey` trait
+   that `urdr-app` declares and `urdr-mcp` implements with elicitation
+   (`Peer::elicit` or `InputRequiredResult`, by protocol version), so the app
+   stays free of `rmcp`.
+2. **Fetch.** `urdr-source` translates the profile's `search` into the
+   backend's language, pages through the window and returns normalized
+   messages. It stops at `max_messages` and the call is refused with the count.
+3. **Parse.** `urdr-decode` turns each message into a raw tree: Unicode
+   normalization (NFKC, digits of every script to ASCII, control, bidi and
+   zero-width characters removed),
+   then decoding of URL encoding, JSON escapes, base64 and JSON inside text,
+   with normalization repeated after every layer, up to depth 3.
+4. **Analyze.** `urdr-engine` matches rules and builds rows. Payloads bound by
+   a rule are decoded with their schema through `urdr-decode`. The engine
+   returns the expansion values it collected.
+5. **Expand.** If the profile has `expand`, `urdr-app` validates the values
+   against its `match`, fetches once more, parses, and hands the messages back
+   to the engine. One level only.
+6. **Finish.** The engine computes trace, checks, row links and follow-up
+   links and returns `Report<Raw>`.
+7. **Sanitize.** `urdr-sanitize` turns messages into `SafeMessage`s and the
+   report into `Report<SafeText>`, with one tokenizer per session, so a value
+   gets the same token in both.
+8. **Cache.** Sanitized messages are stored under a new handle in the
+   session's cache.
+9. **Render.** `urdr-render` lays out sections in the core's fixed order
+   within the output budget and announces any truncation.
+10. **Audit.** The call, the key (as a token for profiles with `key_category`) and
+    replacement counts per category go to the audit log.
+
+`messages` and `message` start at step 8: they read the cache, filter on
+sanitized text and render.
+
+## Data model
+
+All in `urdr-model`, with no logic beyond construction and traversal.
+
+- `Message`: `time` (UTC), `service`, `level`, `text`, `fields`, as in
+  sources.md.
+- `Tree<T>`: the result of parsing. Nodes are objects, arrays, text `T`,
+  numbers, booleans, null and `Unparsed { kind, len }` for a payload that did
+  not decode. Each node keeps the layers it came through (`url`, `b64`, `json`,
+  `proto`), shown in the header counts.
+- `SafeNode`: the sanitized tree adds `Token { category, hex }`, `Opaque(hex)`
+  and `RequestedKey`. Tokens are nodes until rendering; they never exist as
+  text inside the pipeline, so forged-token escaping cannot touch them.
+- `Raw`: a raw string with its origin -- a regex group of a rule, a path into
+  a tree, a service name. The sanitizer needs the origin to apply the group's
+  type or category.
+- `Report<T>`: header, rows, row events, trace cells, checks, row links,
+  follow-up links and service counts, generic over the text type. The engine
+  produces `Report<Raw>`; the sanitizer maps it to `Report<SafeText>`; the
+  renderer accepts only the latter.
+
+`SafeText` itself lives in `urdr-sanitize`, because its constructor must be
+private to that crate.
+
+## Crates
+
+A crate exists for one of three reasons: it enforces a dependency ban the
+design relies on, it isolates heavy dependencies, or it has a test strategy of
+its own. Everything else is a module.
+
+| Crate | Owns | Depends on | Must not depend on |
+|---|---|---|---|
+| `urdr-model` | Messages, trees, paths, `Report<T>`, ids | -- | any other crate of the workspace, network crates |
+| `urdr-config` | TOML schema of config, sources, profiles, categories, schemas; loading, merging, validation; JSON Schema | model | source, network crates |
+| `urdr-decode` | Unicode normalization; URL, JSON escapes, base64, JSON in text; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
+| `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
+| `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |
+| `urdr-engine` | Rules, rows, binding, expansion values, trace, checks, row links, follow-up links | model, config, decode | sanitize, source, render, network crates |
+| `urdr-render` | Section order, budget, truncation lines, data blocks, message cards | model, sanitize | engine, source, network crates |
+| `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; audit log; key store | all of the above | `rmcp`, `clap` |
+| `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
+| `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off | app, mcp, config | -- |
+
+v1.x adds `urdr-server`: Streamable HTTP, passkey pages, invites and rate
+limits for the team server, on top of `urdr-app` and `urdr-mcp`.
+
+```mermaid
+flowchart TD
+  model[urdr-model]
+  config[urdr-config] --> model
+  decode[urdr-decode] --> config
+  sanitize[urdr-sanitize] --> config
+  source[urdr-source] --> config
+  engine[urdr-engine] --> decode
+  render[urdr-render] --> sanitize
+  app[urdr-app] --> engine
+  app --> render
+  app --> sanitize
+  app --> source
+  mcp[urdr-mcp] --> app
+  bin[urdr / urd] --> mcp
+```
+
+What the bans buy:
+
+- The engine cannot render or reach the network: analysis cannot leak, and it
+  stays pure, so golden and parity tests need no mocks.
+- The renderer never sees `Report<Raw>`; it does not depend on the engine.
+- Every library below `urdr-app` except `urdr-source` is free of network
+  crates, even transitively (the list is in `xtask`): a dependency that
+  quietly opens sockets fails CI wherever it enters.
+- Only `urdr-source` talks to backends, so acceptance check 3 ("no line of the
+  core mentions Graylog or Grafana") is a property of one crate.
+- `urdr-mcp` holds every word the model reads about the tools, so a snapshot
+  test of tool descriptions and instructions catches unintended changes.
+
+Publishing: `cargo install urdr` needs every crate of the workspace on
+crates.io, so all of them are published at the same version on each release
+(`release-plz` or `cargo release`). The first release claims the `urdr-*`
+names.
+
+## Repository layout
+
+```
+urdr/
+  Cargo.toml              workspace: members, shared dependencies, lints
+  crates/
+    urdr-model/
+    urdr-config/
+    urdr-decode/
+    urdr-sanitize/
+    urdr-source/
+      presets/            graylog.toml, loki.toml, opensearch.toml, ...
+    urdr-engine/
+    urdr-render/
+    urdr-app/
+    urdr-mcp/
+    urdr/                 package `urdr`, binary `urd`
+  profiles/
+    astronomy-shop/       profile.toml, fixture.jsonl, expected.txt
+  fixtures/
+    canary/               planted values and planted.toml, the list the test checks
+  clients/                deny rules for Claude Code and Cursor
+  fuzz/                   cargo-fuzz targets for urdr-decode and urdr-sanitize
+  xtask/                  invariant checks, JSON Schema generation, parity runner
+  demo/                   docker compose for the OpenTelemetry demo
+  docs/
+  LICENSE-MIT
+  LICENSE-APACHE
+```
+
+The parity runner in `xtask` takes paths to the prototype's fixtures and
+dumps; nothing from the work repository is committed here.
+
+## Sessions and state
+
+A session owns everything a client accumulates:
+
+- the epoch (`epoch_id` and the derived key; fixed in team mode);
+- the token map: tokens this session issued, for resolving input;
+- the handles and their cached `SafeMessage`s;
+- counters for limits.
+
+In stdio mode there is one session per process. On the team server there is
+one per MCP session; handle ids are random (`h-` and 64 bits), and a handle
+of another session gives the same error as a missing one. The cache is an LRU
+bounded in bytes; the token map is an LRU too, and an evicted token is refused
+with a hint to rerun `timeline`.
+
+## Errors
+
+Libraries return typed errors (`thiserror`). Text a model or a person reads is
+built from fixed templates plus `SafeText` and says what to do next, as listed
+in mcp.md. A backend's error body is never passed on: it can contain log
+content. The text names the source, the HTTP status and the step that failed.
+
+## urdr's own logs
+
+urdr's diagnostics are an output too. `tracing` writes to stderr (stdout is
+the MCP channel in stdio mode) with counts, ids, handles and tokens only,
+never values. The canary test captures the logs and checks them like any other
+output.
+
+## Concurrency
+
+`tokio` for I/O: fetching pages, expansion batches, MCP transport. Parsing,
+the engine and sanitizing are synchronous and CPU-bound; a `timeline` call
+runs them in `spawn_blocking`. Each source has a request timeout; a cancelled
+MCP request drops its fetch.
+
+## Configuration
+
+`~/.config/urdr/`: `config.toml` (categories, limits, epoch mode),
+`sources/*.toml`, `profiles/*.toml`, schema files. Presets are compiled into
+the binary from `crates/urdr-source/presets/`; a file in `sources/` overrides a
+preset field by field. Everything is validated at load, with
+`deny_unknown_fields`, and the server refuses to start on an error. The JSON
+Schema for editors is generated by `xtask` with `schemars` and committed.
+
+## Testing
+
+| Level | What it shows | Tooling |
+|---|---|---|
+| Unit | Detectors, checksums, canonical forms, paging edge cases, binding | `cargo test` |
+| Property | Spelling variants of one value give one token; no encoding of a planted value survives; decoding is idempotent | `proptest` |
+| Fuzz | Decoder and sanitizer never panic; a planted value never reaches output | `cargo-fuzz` |
+| Golden | A profile over a file-source fixture gives the expected output | `insta` snapshots, `urd profile test` |
+| Canary | Every tool and the CLI over the canary fixture, logs and error texts included | integration test in `urdr` |
+| Presets | Known messages through each preset against the real engine | `testcontainers` |
+| Parity | The store profile matches the prototype on its fixtures | `xtask parity`, local only |
+| Contract | Tool descriptions, hints and instructions | `insta` snapshot in `urdr-mcp` |
+
+## Enforced invariants
+
+Checked in CI, so a review does not have to catch them:
+
+- **Only the sanitizer creates `SafeText`.** Its constructor is
+  `pub(crate)`; outside the crate there is `SafeText::literal(&'static str)`
+  for template text, which cannot come from logs, and a `safe_format!` macro
+  that accepts only `SafeText` and string literals.
+- **Dependency bans.** `xtask check-deps` reads `cargo metadata` and fails on
+  any edge the crate table forbids, transitive network crates in the engine
+  included.
+- **No backend names in the core.** `xtask check-names` fails on `graylog` or
+  `grafana` outside `urdr-source` and `docs/`.
+- `#![forbid(unsafe_code)]` in every crate; `cargo deny` for licences and
+  advisories; `clippy -D warnings`.
+
+## External dependencies
+
+| Purpose | Crate |
+|---|---|
+| MCP | `rmcp` |
+| Async runtime, HTTP | `tokio`, `reqwest` with rustls |
+| Response mapping | `jaq-core`, `jaq-std`, `jaq-json` |
+| Patterns | `regex` |
+| Unicode | `unicode-normalization` |
+| Tokens | `hmac`, `sha2`, `getrandom` |
+| Phone numbers in E.164 | `phonenumber` |
+| Time and zones | `jiff` |
+| Config | `serde`, `toml`, `schemars` |
+| Protobuf | `protox`, `prost-reflect` with `text-format` |
+| Key store | `keyring` |
+| CLI | `clap` |
+| Diagnostics | `tracing`, `tracing-subscriber` |
+| Tests | `proptest`, `insta`, `testcontainers`, `cargo-fuzz` |
+| Team server, v1.x | `axum`, `webauthn-rs` |
