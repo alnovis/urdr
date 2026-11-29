@@ -16,10 +16,10 @@ use crate::Source as _;
 
 /// What the server saw of one request.
 #[derive(Debug)]
-struct Seen {
-    line: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
+pub(crate) struct Seen {
+    pub(crate) line: String,
+    pub(crate) headers: BTreeMap<String, String>,
+    pub(crate) body: Vec<u8>,
 }
 
 async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<Seen> {
@@ -79,7 +79,7 @@ async fn serve(response: Vec<u8>) -> (u16, tokio::task::JoinHandle<Option<Seen>>
     (port, task)
 }
 
-fn ok(body: &[u8]) -> Vec<u8> {
+pub(crate) fn ok(body: &[u8]) -> Vec<u8> {
     let mut out = format!(
         "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
@@ -89,7 +89,7 @@ fn ok(body: &[u8]) -> Vec<u8> {
     out
 }
 
-fn run<T>(future: impl Future<Output = T>) -> T {
+pub(crate) fn run<T>(future: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -375,13 +375,13 @@ fn map_errors_come_back_as_fetch_errors() {
 }
 
 /// The fetch of a source, without secrets.
-fn fetcher(config: &HttpSource) -> HttpFetch {
+pub(crate) fn fetcher(config: &HttpSource) -> HttpFetch {
     let jq = Arc::new(Compiled::new(config).unwrap());
     HttpFetch::new("paged", config, jq, |_| None).unwrap()
 }
 
 /// Key 1042 over 10:00..10:30 with at most `max_messages`.
-fn window_request(max_messages: usize) -> Request {
+pub(crate) fn window_request(max_messages: usize) -> Request {
     Request {
         terms: vec![Term::Contains("1042".into())],
         key: "1042".into(),
@@ -394,7 +394,9 @@ fn window_request(max_messages: usize) -> Request {
 
 /// A plain HTTP server for a sequence of requests, one connection each;
 /// the task yields what it saw.
-async fn serve_all(responses: Vec<Vec<u8>>) -> (u16, tokio::task::JoinHandle<Vec<Seen>>) {
+pub(crate) async fn serve_all(
+    responses: Vec<Vec<u8>>,
+) -> (u16, tokio::task::JoinHandle<Vec<Seen>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let task = tokio::spawn(async move {
@@ -467,7 +469,7 @@ fn texts(fetched: &Fetched) -> Vec<&str> {
     fetched.messages.iter().map(|m| m.text.as_str()).collect()
 }
 
-fn param<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
+pub(crate) fn param<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
     let query = seen.line.split(' ').nth(1)?.split_once('?')?.1;
     query
         .split('&')

@@ -1,0 +1,40 @@
+# Loki behind Grafana through POST /api/ds/query: one service-account token
+# (URDR_SOURCE_<NAME>_TOKEN) for every data source Grafana guards. Set url
+# and datasource. Times go as strings of epoch milliseconds; the frame's
+# columns become rows in the map. Per-query errors are counted.
+type = "http"
+query = "logql"
+time_format = "epoch_ms"
+time_unit = "ns"
+max_window = "7d"
+page_size = 1000
+paging = { kind = "time" }
+auth = { kind = "bearer" }
+errors = "[.results[]? | select(.error)] | length"
+map = '''
+.results.A.frames[] | .schema.fields as $f | .data.values as $v
+| range($v[0] | length) as $i
+| [range($f | length) as $j | { ($f[$j].name): $v[$j][$i] }] | add
+| { time: .tsNs,
+    service: (.labels.service_name // .labels.app // .labels.job // "unknown"),
+    level: (.labels.level // .labels.detected_level),
+    text: (.Line // .body),
+    fields: (.labels // {}) }
+'''
+
+[parameters]
+datasource = { required = true, help = "uid of the Loki data source in Grafana" }
+selector = { default = '{job=~".+"}', help = "the LogQL stream selector" }
+
+[request]
+method = "POST"
+path = "/api/ds/query"
+
+[request.body]
+from = "{from:str}"
+to = "{to:str}"
+queries = [
+  { refId = "A", datasource = { uid = "{param.datasource}" },
+    expr = "{param.selector} {query}", queryType = "range",
+    maxLines = "{limit}", direction = "forward" },
+]

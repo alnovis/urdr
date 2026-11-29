@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::config::{Config, ConfigError};
+use crate::preset::Presets;
 use crate::profile::{Profile, ProfileError};
-use crate::source::{Source, sources_from_toml};
+use crate::source::{Source, sources_with_presets};
 use crate::text::ConfigText;
 
 #[derive(Debug, Clone, Default)]
@@ -30,11 +31,22 @@ pub fn name(text: &str) -> Option<ConfigText> {
 }
 
 impl Catalog {
-    /// From texts: `config.toml`, the sources file, and profiles by name.
+    /// From texts: `config.toml`, the sources file, and profiles by name;
+    /// sources name no presets.
     pub fn from_texts(
         config: &str,
         sources: &str,
         profiles: &[(&str, &str)],
+    ) -> Result<Self, Vec<String>> {
+        Self::with_presets(config, sources, profiles, &Presets::default())
+    }
+
+    /// The same with the presets sources may name.
+    pub fn with_presets(
+        config: &str,
+        sources: &str,
+        profiles: &[(&str, &str)],
+        presets: &Presets,
     ) -> Result<Self, Vec<String>> {
         let mut problems = Vec::new();
         let config = match Config::from_toml(config) {
@@ -52,7 +64,7 @@ impl Catalog {
             config,
             ..Catalog::default()
         };
-        match sources_from_toml(sources) {
+        match sources_with_presets(sources, presets) {
             Ok(found) => {
                 for (key, source) in found {
                     match name(&key) {
@@ -88,8 +100,8 @@ impl Catalog {
     }
 
     /// From a directory: `config.toml` (optional), every `sources/*.toml`
-    /// and every `profiles/<name>.toml`.
-    pub fn load(dir: &Path) -> Result<Self, Vec<String>> {
+    /// and every `profiles/<name>.toml`, with the presets sources may name.
+    pub fn load(dir: &Path, presets: &Presets) -> Result<Self, Vec<String>> {
         let read = |path: &Path| {
             std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
         };
@@ -117,7 +129,7 @@ impl Catalog {
             .iter()
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect();
-        Self::from_texts(&config, &sources, &profiles)
+        Self::with_presets(&config, &sources, &profiles, presets)
     }
 }
 

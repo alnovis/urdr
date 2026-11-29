@@ -71,6 +71,16 @@ fn templates_take_four_placeholders_and_doubled_braces() {
             .contains("unknown placeholder {size}")
     );
     assert_eq!(template("{limit}").unwrap(), [Piece::Slot(Slot::Limit)]);
+    assert_eq!(template("{from:str}").unwrap(), [Piece::AsText(Slot::From)]);
+    // Doubled braces are literal, so another system's own placeholder
+    // syntax passes through.
+    assert_eq!(
+        template("x = {{key:String}} AND y = {key}").unwrap(),
+        [
+            Piece::Text("x = {key:String} AND y = ".into()),
+            Piece::Slot(Slot::Key),
+        ]
+    );
     assert!(template("{query").unwrap_err().contains("unclosed"));
     assert!(template("a } b").unwrap_err().contains("lone"));
 }

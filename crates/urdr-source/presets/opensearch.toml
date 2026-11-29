@@ -1,0 +1,37 @@
+# OpenSearch (and Elasticsearch) through _search with search_after. Set url
+# and index. The sort breaks ties by _doc, which is unique per shard only:
+# pages may skip documents that share a timestamp across shards; a point in
+# time with _shard_doc would close that and needs a request the preset
+# cannot send yet. Shard failures are counted as errors.
+type = "http"
+query = "lucene"
+time_format = "rfc3339"
+max_window = "7d"
+page_size = 1000
+paging = { kind = "cursor", cursor = ".hits.hits[-1].sort" }
+errors = "._shards.failed // 0"
+map = '''
+.hits.hits[] | ._source as $s
+| { time: $s["@timestamp"],
+    service: ($s.service.name? // $s["service.name"] // "unknown"),
+    level: ($s.log.level? // $s["log.level"] // $s.level),
+    text: ($s.message // ""),
+    fields: $s }
+'''
+
+[parameters]
+index = { required = true, help = "the index or index pattern, such as logs-*" }
+
+[request]
+method = "POST"
+path = "/{param.index}/_search"
+
+[request.body]
+size = "{limit}"
+track_total_hits = false
+sort = [{ "@timestamp" = "asc" }, { "_doc" = "asc" }]
+search_after = "{cursor}"
+query = { bool = { filter = [
+  { range = { "@timestamp" = { gte = "{from}", lt = "{to}" } } },
+  { query_string = { query = "{query}" } },
+] } }

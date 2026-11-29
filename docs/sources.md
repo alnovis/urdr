@@ -143,9 +143,13 @@ becomes a number when `time_format` is `epoch_s`, `epoch_ms` or `epoch_ns`
 RFC 3339 in UTC. The path and headers take no placeholders at all, so
 nothing from a key or a log reaches them. Placeholders are `{query}`,
 `{key}`, `{from}`, `{to}` and `{limit}` (the source's `page_size`, required
-with it), and with paging `{offset}` or `{cursor}`; `{{` and `}}` are
-literal braces. A leaf that is exactly `{offset}` becomes a number too. A request that uses neither `{query}` nor `{key}` is refused:
-it would fetch every message.
+with it), and with paging `{offset}` or `{cursor}`. A leaf that is exactly
+`{offset}` becomes a number too; `{from:str}` and `{to:str}` keep a time a
+string even as a whole leaf in a numeric format (Grafana wants epoch
+milliseconds as a string). `{{` and `}}` are literal braces, so another
+system's own placeholders pass through: `{{key:String}}` sends ClickHouse
+`{key:String}`, while `{key}` is urdr's. A request that uses neither
+`{query}` nor `{key}` is refused: it would fetch every message.
 
 Auth secrets come from environment variables named after the source:
 `URDR_SOURCE_<NAME>_TOKEN` for `bearer`, `header` and `cookie`,
@@ -257,6 +261,15 @@ fetch, pauses included, so an MCP client's own timeout does not cut the
 call without a word; past it the fetch refuses with `fetch from source X
 exceeded 120s; narrow the window`. Requests go one at a time.
 
+Two optional jq expressions read counts from an answer. `total` gives the
+number of messages the query matches, from the first page: above
+`max_messages` the fetch refuses at once with the exact count
+(`48210 messages > max_messages 10000`), without paging up to the limit;
+without it, one message over the limit refuses. `errors` gives the number
+of errors a backend reports in an answer it sends as a success (Graylog's
+views search, OpenSearch shard failures); above zero the fetch fails with
+the count, never the errors' text.
+
 A 429 or 503 answer is asked again, three attempts in all, within the
 budget and the fetch time: after `Retry-After` when it gives seconds (at
 most 30), otherwise after 1 and then 2 seconds. A `Retry-After` written as
@@ -358,18 +371,62 @@ Catches:
 - Grafana limits rows (`maxLines`, `size`) and `ds/query` has no cursor, so
   paging is by time.
 
-Hence presets come in pairs: `grafana-loki`, `grafana-clickhouse`,
-`grafana-prometheus`, ...
-
-Grafana with only Prometheus behind it is already enough to test the
-`ds/query` -> frames -> jq path on real data, before any logs are connected.
+Hence presets come in pairs: `grafana-loki`, then `grafana-clickhouse` and
+others when needed. Prometheus behind Grafana gives no per-key data and so
+no timeline; it comes with metrics in v2.
 
 ## Presets
 
-Built into the binary as TOML files: `graylog`, `loki`, `opensearch`,
-`clickhouse`, `grafana-loki`, `grafana-prometheus`, `files`. A user copies a
-preset and overrides fields, or drops a new file into the config directory
-(`~/.config/urdr/`).
+Built into the binary as TOML files in `crates/urdr-source/presets/`:
+`graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`, `files`. A
+source names one and adds what is its own:
+
+```toml
+[source.logs-qa]
+preset = "graylog"
+url = "https://graylog.example"
+# URDR_SOURCE_LOGS_QA_USER = an API token, ..._PASSWORD = "token"
+```
+
+The preset's table is merged under the source's: the source wins, tables
+(`request`, `params`, `body`) merge by key, so one parameter can change
+without rewriting the request, and anything else, arrays included, is
+replaced whole. A key the preset sets cannot be removed yet (TOML has no
+null); that needs an explicit syntax when the need comes, not an empty
+string, which would send an empty value.
+
+A preset declares parameters for what it cannot know, and its strings
+refer to them as `{param.<name>}`:
+
+```toml
+[parameters]
+datasource = { required = true, help = "uid of the Loki data source in Grafana" }
+selector = { default = '{job=~".+"}', help = "the LogQL stream selector" }
+```
+
+A source sets one with a top-level line (`datasource = "abc"`). Parameters
+are filled in at load, before the checks, so the result is an ordinary
+source: a value in the path comes from the config, not from a request. In
+the request's parameters and body, which are templates, a value's braces
+are doubled, so a selector stays text. A missing required parameter is
+named with its help (`source logs: preset grafana-loki needs parameter
+'datasource' (uid of the Loki data source in Grafana)`); a parameter never
+shadows a field of a source.
+
+What each preset needs and where it is limited:
+
+| Preset | The source sets | Notes |
+|---|---|---|
+| `graylog` | `url`; secrets `..._USER` (an API token) and `..._PASSWORD` (`token`); `service_field` (default `source`) | Views search (`POST /api/views/search/sync`), offset paging by 500, `total` and `errors`. Elasticsearch under Graylog serves at most `offset + limit` = 10 000, so `max_messages` should stay at or below it. |
+| `loki` | `url`; `selector` (default `{job=~".+"}`) | `query_range` with `direction=forward`, time paging by 1000; Loki caps a response at `max_entries_limit_per_query` (5000 by default). |
+| `opensearch` | `url`, `index` | `_search` with `search_after`, sorted by `@timestamp` and `_doc`. `_doc` is unique per shard only, so pages may skip documents that share a timestamp across shards; a point in time with `_shard_doc` needs a request the preset cannot send yet. Shard failures count as errors. |
+| `clickhouse` | `url`; secrets `..._USER`, `..._PASSWORD`; `table` (default `otel_logs`) | The OpenTelemetry exporter's schema; the key and the window go as query parameters, never into the SQL. Another schema rewrites `request.params.query` and `map`. |
+| `grafana-loki` | `url`; secret `..._TOKEN` (a service account); `datasource`; `selector` | `ds/query` with `maxLines`, time paging; times as strings of epoch milliseconds; frames become rows in the map. Per-query errors count. |
+| `files` | `path` | JSONL in the normalized form. |
+
+The HTTP presets set `max_window = "7d"`. The requests are written from
+the backends' API documentation; each preset is checked against its real
+engine in a container (Graylog 7 among them).
 
 ## Metrics (v2)
 

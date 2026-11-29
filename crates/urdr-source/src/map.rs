@@ -42,6 +42,10 @@ pub enum MapError {
     TooMany { max: usize },
     #[error("paging cursor failed")]
     Cursor,
+    #[error("{field} did not give a count")]
+    Count { field: &'static str },
+    #[error("the backend reported {count} errors in its answer")]
+    Reported { count: usize },
 }
 
 /// A compiled jq expression: a source's `map`, or its paging `cursor`.
@@ -122,6 +126,20 @@ impl Map {
         let value: Value =
             serde_json::from_str(&value.to_string()).map_err(|_| MapError::Cursor)?;
         Ok((!value.is_null()).then_some(value))
+    }
+
+    /// A count from a parsed response: the first output, a whole number not
+    /// below zero; nothing counts as zero.
+    pub(crate) fn count(&self, input: Val, field: &'static str) -> Result<usize, MapError> {
+        let ctx = Ctx::<JustLut<Val>>::new(&self.filter.lut, Vars::new([]));
+        let Some(out) = self.filter.id.run((ctx, input)).next() else {
+            return Ok(0);
+        };
+        let value = jaq_core::unwrap_valr(out).map_err(|_| MapError::Count { field })?;
+        value
+            .to_string()
+            .parse::<usize>()
+            .map_err(|_| MapError::Count { field })
     }
 
     pub(crate) fn messages(

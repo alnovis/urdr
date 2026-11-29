@@ -9,6 +9,7 @@ pub mod file;
 pub mod http;
 pub mod level;
 pub mod map;
+pub mod presets;
 pub mod query;
 pub mod time;
 

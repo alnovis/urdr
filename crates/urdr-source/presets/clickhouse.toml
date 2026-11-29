@@ -1,0 +1,44 @@
+# ClickHouse through its HTTP interface, with the OpenTelemetry exporter's
+# table by default. The key and the window go as query parameters
+# ({{key:String}} in the SQL is ClickHouse's own placeholder, written with
+# doubled braces), never spliced into the SQL. Set url and the auth secrets
+# URDR_SOURCE_<NAME>_USER and URDR_SOURCE_<NAME>_PASSWORD; another schema
+# rewrites request.params.query and map.
+type = "http"
+query = "sql"
+time_format = "epoch_ms"
+tz = "UTC"
+max_window = "7d"
+page_size = 1000
+paging = { kind = "offset" }
+auth = { kind = "basic" }
+map = '''
+.data[]
+| { time: .Timestamp,
+    service: (.ServiceName // "unknown"),
+    level: .SeverityText,
+    text: (.Body // ""),
+    fields: (.LogAttributes // {}) }
+'''
+
+[parameters]
+table = { default = "otel_logs", help = "the logs table" }
+
+[request]
+path = "/"
+
+[request.params]
+query = """\
+SELECT Timestamp, ServiceName, SeverityText, Body, LogAttributes \
+FROM {param.table} \
+WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
+AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \
+AND position(Body, {{key:String}}) > 0 \
+ORDER BY Timestamp \
+LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}} \
+FORMAT JSON"""
+param_key = "{key}"
+param_from = "{from}"
+param_to = "{to}"
+param_limit = "{limit}"
+param_offset = "{offset}"

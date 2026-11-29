@@ -266,24 +266,46 @@ impl HttpClient {
     }
 }
 
-/// A source's compiled jq: its `map`, and the `cursor` of cursor paging.
+/// A source's compiled jq: its `map`, the `cursor` of cursor paging, and
+/// the counts `total` and `errors`.
 pub struct Compiled {
     pub map: Map,
     pub cursor: Option<Map>,
+    pub total: Option<Map>,
+    pub errors: Option<Map>,
 }
 
 impl Compiled {
-    /// Both expressions compiled, or what is wrong and in which.
+    /// Every expression compiled, or what is wrong and in which.
     pub fn new(config: &HttpSource) -> Result<Self, String> {
-        let map = Map::compile(&config.map).map_err(|e| format!("map: {e}"))?;
+        let compile =
+            |field: &str, code: &str| Map::compile(code).map_err(|e| format!("{field}: {e}"));
         let cursor = match &config.paging {
-            Some(Paging::Cursor { cursor }) => {
-                Some(Map::compile(cursor).map_err(|e| format!("paging.cursor: {e}"))?)
-            }
+            Some(Paging::Cursor { cursor }) => Some(compile("paging.cursor", cursor)?),
             _ => None,
         };
-        Ok(Self { map, cursor })
+        Ok(Self {
+            map: compile("map", &config.map)?,
+            cursor,
+            total: config
+                .total
+                .as_deref()
+                .map(|c| compile("total", c))
+                .transpose()?,
+            errors: config
+                .errors
+                .as_deref()
+                .map(|c| compile("errors", c))
+                .transpose()?,
+        })
     }
+}
+
+/// What one page gives: its messages, the next cursor and the total count.
+struct Mapped {
+    messages: Vec<Message>,
+    cursor: Option<Value>,
+    total: Option<usize>,
 }
 
 /// An HTTP source as a `Source`: pages, mapped, cut to the window.
@@ -341,10 +363,18 @@ impl HttpFetch {
             // Time paging brings the boundary again, so it gets that much
             // more room; the count after the duplicates go is what counts.
             let room = max.saturating_sub(messages.len()) + before.len();
-            let (outputs, next) = self.map(page.body, room).await.map_err(|e| match e {
+            let mapped = self.map(page.body, room).await.map_err(|e| match e {
                 MapError::TooMany { .. } => MapError::TooMany { max },
                 other => other,
             })?;
+            // The first page's total counts everything the query matches.
+            match mapped.total {
+                Some(count) if messages.is_empty() && before.is_empty() && count > max => {
+                    return Err(FetchError::TooMany { count, max });
+                }
+                _ => {}
+            }
+            let (outputs, next) = (mapped.messages, mapped.cursor);
             let full = config.page_size.is_some_and(|size| outputs.len() >= size);
             let page_size = config.page_size.unwrap_or_default();
             match &config.paging {
@@ -411,11 +441,7 @@ impl HttpFetch {
 
     /// `map`, and `cursor` when paging has one, over one page: jq on a
     /// whole page is CPU work, done off the runtime's threads.
-    async fn map(
-        &self,
-        body: Vec<u8>,
-        room: usize,
-    ) -> Result<(Vec<Message>, Option<Value>), MapError> {
+    async fn map(&self, body: Vec<u8>, room: usize) -> Result<Mapped, MapError> {
         let (jq, tz, unit) = (
             Arc::clone(&self.jq),
             self.tz.clone(),
@@ -423,12 +449,30 @@ impl HttpFetch {
         );
         tokio::task::spawn_blocking(move || {
             let input = map::parse(&body)?;
+            if let Some(errors) = &jq.errors {
+                let count = errors.count(input.clone(), "errors")?;
+                if count > 0 {
+                    return Err(MapError::Reported { count });
+                }
+            }
+            let total = match &jq.total {
+                Some(total) => Some(total.count(input.clone(), "total")?),
+                None => None,
+            };
             let cursor = match &jq.cursor {
                 Some(cursor) => cursor.cursor(input.clone())?,
                 None => None,
             };
-            let messages = jq.map.messages(input, room, &Times { unit, tz: &tz })?;
-            Ok((messages, cursor))
+            // A total over the limit refuses before the page is mapped.
+            let messages = match total {
+                Some(total) if total > room => Vec::new(),
+                _ => jq.map.messages(input, room, &Times { unit, tz: &tz })?,
+            };
+            Ok(Mapped {
+                messages,
+                cursor,
+                total,
+            })
         })
         .await
         .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
@@ -521,16 +565,18 @@ impl Values {
             .iter()
             .map(|piece| match piece {
                 Piece::Text(text) => text.clone(),
-                Piece::Slot(Slot::Query) => self.query.clone(),
-                Piece::Slot(Slot::Key) => self.key.clone(),
-                Piece::Slot(Slot::From) => self.time(self.from),
-                Piece::Slot(Slot::To) => self.time(self.to),
-                Piece::Slot(Slot::Limit) => self.limit.to_string(),
-                Piece::Slot(Slot::Offset) => self.offset.to_string(),
-                Piece::Slot(Slot::Cursor) => match &self.cursor {
-                    Some(Value::String(text)) => text.clone(),
-                    Some(value) => value.to_string(),
-                    None => String::new(),
+                Piece::Slot(slot) | Piece::AsText(slot) => match slot {
+                    Slot::Query => self.query.clone(),
+                    Slot::Key => self.key.clone(),
+                    Slot::From => self.time(self.from),
+                    Slot::To => self.time(self.to),
+                    Slot::Limit => self.limit.to_string(),
+                    Slot::Offset => self.offset.to_string(),
+                    Slot::Cursor => match &self.cursor {
+                        Some(Value::String(text)) => text.clone(),
+                        Some(value) => value.to_string(),
+                        None => String::new(),
+                    },
                 },
             })
             .collect())
@@ -690,4 +736,4 @@ impl ServerCertVerifier for Pinned {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

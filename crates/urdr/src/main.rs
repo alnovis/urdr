@@ -184,7 +184,7 @@ fn config_dir(explicit: Option<&Path>) -> Result<PathBuf, ExitCode> {
 
 fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
     let dir = config_dir(explicit)?;
-    let catalog = Catalog::load(&dir).map_err(|problems| {
+    let catalog = Catalog::load(&dir, &urdr_app::presets()).map_err(|problems| {
         for problem in problems {
             eprintln!("{problem}");
         }

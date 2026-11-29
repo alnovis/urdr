@@ -38,6 +38,12 @@ pub struct HttpSource {
     /// The requests a timeline may send to this source, retries and
     /// expansion included; by default derived from the page size.
     pub max_requests: Option<usize>,
+    /// A jq expression giving the number of matching messages from the
+    /// first page, for an exact refusal above `max_messages`.
+    pub total: Option<String>,
+    /// A jq expression giving the number of errors a backend reports in an
+    /// answer it sends as a success.
+    pub errors: Option<String>,
     /// Zone of timestamps written without one.
     #[serde(default = "utc")]
     pub tz: String,
@@ -234,6 +240,9 @@ pub enum Slot {
 pub enum Piece {
     Text(String),
     Slot(Slot),
+    /// `{from:str}` or `{to:str}`: a time that stays a string even as a
+    /// whole body leaf in a numeric format.
+    AsText(Slot),
 }
 
 /// A template: text with `{query}`, `{key}`, `{from}`, `{to}`, `{limit}`,
@@ -250,24 +259,26 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
             let end = rest
                 .find('}')
                 .ok_or_else(|| format!("'{text}': unclosed '{{'"))?;
-            let slot = match &rest[1..end] {
-                "query" => Slot::Query,
-                "key" => Slot::Key,
-                "from" => Slot::From,
-                "to" => Slot::To,
-                "limit" => Slot::Limit,
-                "offset" => Slot::Offset,
-                "cursor" => Slot::Cursor,
+            let piece = match &rest[1..end] {
+                "query" => Piece::Slot(Slot::Query),
+                "key" => Piece::Slot(Slot::Key),
+                "from" => Piece::Slot(Slot::From),
+                "to" => Piece::Slot(Slot::To),
+                "from:str" => Piece::AsText(Slot::From),
+                "to:str" => Piece::AsText(Slot::To),
+                "limit" => Piece::Slot(Slot::Limit),
+                "offset" => Piece::Slot(Slot::Offset),
+                "cursor" => Piece::Slot(Slot::Cursor),
                 other => {
                     return Err(format!(
-                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}, {{limit}}, {{offset}}, {{cursor}}"
+                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}, {{limit}}, {{offset}}, {{cursor}}; {{from:str}} and {{to:str}} keep a time a string"
                     ));
                 }
             };
             if !literal.is_empty() {
                 pieces.push(Piece::Text(std::mem::take(&mut literal)));
             }
-            pieces.push(Piece::Slot(slot));
+            pieces.push(piece);
             rest = &rest[end + 1..];
         } else if c == '}' {
             return Err(format!("'{text}': a lone '}}'; write '}}}}' for a brace"));
@@ -439,7 +450,7 @@ impl HttpSource {
 
 fn slots_of(pieces: &[Piece]) -> impl Iterator<Item = Slot> + '_ {
     pieces.iter().filter_map(|p| match p {
-        Piece::Slot(slot) => Some(*slot),
+        Piece::Slot(slot) | Piece::AsText(slot) => Some(*slot),
         Piece::Text(_) => None,
     })
 }

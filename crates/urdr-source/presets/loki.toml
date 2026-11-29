@@ -1,0 +1,25 @@
+# Loki through query_range. Set url, and selector when the streams have no
+# job label. Time paging needs ascending time, hence direction=forward;
+# Loki caps a response at max_entries_limit_per_query (5000 by default).
+type = "http"
+query = "logql"
+time_format = "epoch_ns"
+time_unit = "ns"
+max_window = "7d"
+page_size = 1000
+paging = { kind = "time" }
+map = '''
+.data.result[] | .stream as $s | .values[]
+| { time: .[0],
+    service: ($s.service_name // $s.app // $s.job // "unknown"),
+    level: ($s.level // $s.detected_level),
+    text: .[1],
+    fields: $s }
+'''
+
+[parameters]
+selector = { default = '{job=~".+"}', help = "the LogQL stream selector" }
+
+[request]
+path = "/loki/api/v1/query_range"
+params = { query = "{param.selector} {query}", start = "{from}", end = "{to}", limit = "{limit}", direction = "forward" }

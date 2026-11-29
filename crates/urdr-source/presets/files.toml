@@ -1,0 +1,3 @@
+# Normalized messages in a JSONL file. Set path.
+type = "file"
+format = "jsonl"

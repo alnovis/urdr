@@ -143,7 +143,9 @@ the key store of phase 5.
   is checked against its own condition (the field equals one of the
   values).
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
-  `grafana-prometheus`, `files`; the HTTP presets set a `max_window` (7d).
+  `files`, with parameters for what a preset cannot know; the HTTP presets
+  set a `max_window` (7d). `grafana-prometheus` moves to metrics in v2:
+  Prometheus has no per-key data.
   `loki` asks with `direction=forward` (time paging needs ascending time);
   `opensearch` sorts with a tie-breaker (time and `_doc`, or a point in
   time with `_shard_doc`), since cursor paging otherwise may skip

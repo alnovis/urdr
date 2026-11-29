@@ -8,12 +8,13 @@ use serde::Deserialize;
 
 use crate::http::{HttpSource, env_prefix};
 use crate::pattern;
+use crate::preset::{self, Presets};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct SourcesFile {
+struct RawSources {
     #[serde(default)]
-    source: BTreeMap<String, Source>,
+    source: BTreeMap<String, toml::Table>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -112,14 +113,40 @@ pub enum SourceError {
     Invalid(Vec<String>),
 }
 
-/// Parses `[source.<name>]` tables and validates them.
+/// Parses `[source.<name>]` tables and validates them, without presets.
 pub fn sources_from_toml(text: &str) -> Result<BTreeMap<String, Source>, SourceError> {
-    let file: SourcesFile = toml::from_str(text).map_err(|e| SourceError::Toml(e.to_string()))?;
+    sources_with_presets(text, &Presets::default())
+}
+
+/// Parses `[source.<name>]` tables, applies the presets they name, and
+/// validates them. Each source is read on its own, so a field error names
+/// its source.
+pub fn sources_with_presets(
+    text: &str,
+    presets: &Presets,
+) -> Result<BTreeMap<String, Source>, SourceError> {
+    let raw: RawSources = toml::from_str(text).map_err(|e| SourceError::Toml(e.to_string()))?;
     let mut problems = Vec::new();
+    let mut sources = BTreeMap::new();
+    for (name, table) in raw.source {
+        let table = match preset::apply(&name, table, presets) {
+            Ok(table) => table,
+            Err(found) => {
+                problems.extend(found);
+                continue;
+            }
+        };
+        match Source::deserialize(toml::Value::Table(table)) {
+            Ok(source) => {
+                sources.insert(name, source);
+            }
+            Err(e) => problems.push(format!("source {name}: {}", e.message())),
+        }
+    }
     // Credentials of one environment must never reach another: two sources
     // whose names give the same environment variables are refused.
     let mut prefixes: BTreeMap<String, &str> = BTreeMap::new();
-    for (name, source) in &file.source {
+    for (name, source) in &sources {
         match source {
             Source::File(file_source) => file_source.check(name, &mut problems),
             Source::Http(http) => {
@@ -134,7 +161,7 @@ pub fn sources_from_toml(text: &str) -> Result<BTreeMap<String, Source>, SourceE
         }
     }
     if problems.is_empty() {
-        Ok(file.source)
+        Ok(sources)
     } else {
         Err(SourceError::Invalid(problems))
     }

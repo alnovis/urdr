@@ -1,0 +1,42 @@
+# Graylog through the views search API (POST /api/views/search/sync).
+# Set url, auth secrets URDR_SOURCE_<NAME>_USER (an API token) and
+# URDR_SOURCE_<NAME>_PASSWORD (the word "token"). Elasticsearch under
+# Graylog serves at most offset + limit = 10 000, so max_messages should
+# stay at or below it; total refuses a larger window on the first page.
+type = "http"
+query = "lucene"
+time_format = "rfc3339"
+max_window = "7d"
+page_size = 500
+paging = { kind = "offset" }
+auth = { kind = "basic" }
+total = ".results.q1.search_types.m1.total_results"
+errors = "[.errors[]?, .results.q1.errors[]?] | length"
+map = '''
+.results.q1.search_types.m1.messages[].message
+| { time: .timestamp,
+    service: (.["{param.service_field}"] // "unknown"),
+    level: .level,
+    text: (.message // ""),
+    fields: (del(.timestamp, .level, .message, ._id, .streams)
+             | with_entries(select(.key | startswith("gl2_") | not))) }
+'''
+
+[parameters]
+service_field = { default = "source", help = "the message field that names the service" }
+
+[request]
+method = "POST"
+path = "/api/views/search/sync"
+headers = { "X-Requested-By" = "urdr" }
+
+[request.body]
+queries = [
+  { id = "q1",
+    query = { type = "elasticsearch", query_string = "{query}" },
+    timerange = { type = "absolute", from = "{from}", to = "{to}" },
+    search_types = [
+      { id = "m1", type = "messages", limit = "{limit}", offset = "{offset}",
+        sort = [{ field = "timestamp", order = "ASC" }] },
+    ] },
+]

@@ -814,6 +814,15 @@ pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
             ))
         }
         FetchError::Map(MapError::Cursor) => literal("paging: the cursor expression failed"),
+        FetchError::Map(MapError::Count { field }) => failed(safe_format!(
+            SafeText::literal(field),
+            ": the expression did not give a count"
+        )),
+        FetchError::Map(MapError::Reported { count }) => failed(safe_format!(
+            "the answer: the backend reported ",
+            number(count),
+            " errors"
+        )),
         FetchError::Map(MapError::NotJson { at }) => {
             failed(safe_format!("the answer: not JSON at byte ", number(at)))
         }
