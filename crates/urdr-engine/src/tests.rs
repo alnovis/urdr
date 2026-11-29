@@ -610,6 +610,21 @@ fn text_beyond_the_limit_is_not_matched_and_counted() {
 }
 
 #[test]
+fn rules_see_text_after_the_unicode_step() {
+    // Full-width digits and a zero-width space inside the receipt number.
+    let report = run(
+        &origin_profile(),
+        vec![message(
+            "01",
+            "order-api",
+            "Order parsed. Order: SALE {\ntillId: \u{FF17}\nreceiptNumber: 41\u{200B}8\n}",
+        )],
+    );
+    assert_eq!(values(&report)[0]["seq"], "418");
+    assert_eq!(values(&report)[0]["till"], "7");
+}
+
+#[test]
 fn a_key_outside_the_profile_format_is_refused_without_echo() {
     let profile = origin_profile();
     let error = Engine::new(&profile, "10a42").err().unwrap();

@@ -9,8 +9,12 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+unicode-normalization.workspace = true
 urdr-config.workspace = true
 urdr-model.workspace = true
+
+[dev-dependencies]
+regex.workspace = true
 
 [lints]
 workspace = true

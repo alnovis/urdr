@@ -10,12 +10,14 @@ mod identity;
 mod rule;
 mod trace;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use urdr_config::pattern;
 use urdr_config::profile::{self, Bind, Create, Profile};
 use urdr_config::template::{Piece, pieces};
+use urdr_decode::unicode::normalize;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::raw::{Origin, Raw};
@@ -79,17 +81,19 @@ impl<'p> Engine<'p> {
     }
 
     /// The report for messages in any order. They are sorted by time and
-    /// internal id first, and positions in that order are their ids. Then
-    /// three passes: rows, events, and the plain mentions of rows, so an
-    /// event logged before its row (clock skew) still finds it.
+    /// internal id first, and positions in that order are their ids. Rules
+    /// and mentions see the text after the Unicode step, cut to
+    /// `MATCH_LIMIT`. Then three passes: rows, events, and the plain mentions
+    /// of rows, so an event logged before its row (clock skew) still finds it.
     pub fn run(&self, messages: Vec<Message>) -> Report<Raw> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
-        let texts: Vec<&str> = messages.iter().map(|m| capped(&m.text)).collect();
-        let cut = messages
+        let normalized: Vec<Cow<str>> = messages.iter().map(|m| normalize(&m.text)).collect();
+        let texts: Vec<&str> = normalized.iter().map(|t| capped(t)).collect();
+        let cut = normalized
             .iter()
             .zip(&texts)
-            .filter(|(m, t)| m.text.len() != t.len())
+            .filter(|(full, matched)| full.len() != matched.len())
             .count();
         let matched: Vec<Option<(usize, Groups)>> = messages
             .iter()
