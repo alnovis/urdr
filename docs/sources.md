@@ -132,6 +132,26 @@ JSONL in the normalized form, and line logs parsed with a regex with named
 groups. Also replaces the prototype's save/replay of raw messages and serves
 as test fixtures.
 
+```toml
+[source.app]
+type = "file"
+path = "/var/log/app.log"
+format = "lines"                   # or "jsonl"
+pattern = '^(?P<time>\S+ \S+) (?P<service>\S+) (?P<level>\w+) (?P<text>.*)$'
+tz = "UTC"
+```
+
+- `time`, `service` and `text` are required groups, `level` is optional.
+  Time is RFC 3339 with an offset, a date and time without one (read in
+  `tz`), or an epoch number in seconds, milliseconds, microseconds or
+  nanoseconds, told apart by magnitude. Levels map from names and syslog
+  numbers (`ERR`, `warning`, `3`, ...); anything else is `unknown`.
+- A line the pattern does not match continues the message before it, as a
+  stack trace does; such a line at the start of the file is an error.
+- The file is read whole on every fetch; the window and the search terms
+  filter it as coarsely as a backend would, and more than `max_messages`
+  matching messages refuse the fetch with their count.
+
 ### 3. External process (escape hatch, v2)
 
 For what does not fit HTTP + jq: `kubectl logs`, journald, cloud APIs with

@@ -497,6 +497,8 @@ dependencies = [
 name = "urdr-source"
 version = "0.1.0"
 dependencies = [
+ "jiff",
+ "regex",
  "serde_json",
  "thiserror",
  "urdr-config",
