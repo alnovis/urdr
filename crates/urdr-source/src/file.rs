@@ -15,7 +15,7 @@ use urdr_model::norm::NormText;
 
 use crate::level::level;
 use crate::time::parse_time;
-use crate::{FetchError, Request, Source, Term};
+use crate::{FetchError, Fetched, Request, Source, Term};
 
 /// Error texts carry positions and kinds only, never content from the file:
 /// serde_json messages quote values and field names, which may be sensitive.
@@ -92,11 +92,15 @@ impl FileSource {
 
 impl Source for FileSource {
     /// Reading and parsing are blocking work, done off the runtime's threads.
-    async fn fetch(&self, request: &Request) -> Result<Vec<Message>, FetchError> {
+    async fn fetch(&self, request: &Request) -> Result<Fetched, FetchError> {
         let (source, request) = (self.clone(), request.clone());
-        tokio::task::spawn_blocking(move || select(source.read()?, &request))
+        let messages = tokio::task::spawn_blocking(move || select(source.read()?, &request))
             .await
-            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
+        Ok(Fetched {
+            messages,
+            notices: Vec::new(),
+        })
     }
 }
 
@@ -374,6 +378,7 @@ mod tests {
     fn request(terms: Vec<Term>, max_messages: usize) -> Request {
         Request {
             terms,
+            key: "1042".into(),
             from: at("2026-11-28T10:00:00Z"),
             to: at("2026-11-28T10:30:00Z"),
             max_messages,
@@ -452,6 +457,6 @@ mod tests {
         .unwrap();
         let found = block_on(source.fetch(&request(vec![Term::Contains("1042".into())], 10)));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(texts(found.unwrap()), ["Order 1042 placed"]);
+        assert_eq!(texts(found.unwrap().messages), ["Order 1042 placed"]);
     }
 }

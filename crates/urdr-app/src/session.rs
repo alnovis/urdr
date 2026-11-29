@@ -7,8 +7,9 @@ use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
+use urdr_config::http::QueryLanguage;
 use urdr_config::pattern;
-use urdr_config::profile::Profile;
+use urdr_config::profile::{Profile, Search};
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
@@ -22,8 +23,10 @@ use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
-use urdr_source::file::{FileError, FileSource};
-use urdr_source::{FetchError, Request, Source};
+use urdr_source::file::{FileError, FileSource, matches};
+use urdr_source::http::{HttpError, HttpFetch};
+use urdr_source::map::{Map, MapError};
+use urdr_source::{FetchError, Fetched, Notice, Request, Source};
 
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
@@ -68,6 +71,8 @@ struct Shared {
     catalog: Catalog,
     detectors: Detectors,
     tokens: Tokenizer,
+    /// The compiled `map` of every HTTP source.
+    maps: BTreeMap<ConfigText, Arc<Map>>,
 }
 
 /// What `open` checked before the fetch, handed to the blocking analysis.
@@ -127,11 +132,27 @@ impl App {
         max_bytes: usize,
     ) -> Result<Self, String> {
         let detectors = Detectors::new(&catalog.config)?;
+        let mut maps = BTreeMap::new();
+        let mut problems = Vec::new();
+        for (name, source) in &catalog.sources {
+            if let SourceConfig::Http(config) = source {
+                match Map::compile(&config.map) {
+                    Ok(map) => {
+                        maps.insert(name.clone(), Arc::new(map));
+                    }
+                    Err(e) => problems.push(format!("source {name}: map: {e}")),
+                }
+            }
+        }
+        if !problems.is_empty() {
+            return Err(problems.join("\n"));
+        }
         Ok(Self {
             shared: Arc::new(Shared {
                 catalog,
                 detectors,
                 tokens,
+                maps,
             }),
             cache: Cache::new(max_handles, max_bytes),
             ids: Ids::Random,
@@ -217,7 +238,8 @@ impl App {
             max_window,
             source_name,
         )?;
-        let fetched = fetch(source_name, source, profile, &key, window).await?;
+        let map = shared.maps.get(source_name);
+        let fetched = fetch(source_name, source, map, profile, &key, window).await?;
         let analysis = Analysis {
             id,
             name: name.clone(),
@@ -236,11 +258,11 @@ impl App {
 
     /// The blocking part of `open`: identify, decode, the engine, the
     /// sanitizer, row links and the header, as a handle to keep.
-    fn analyze(
-        shared: &Shared,
-        analysis: Analysis,
-        fetched: Vec<Message>,
-    ) -> Result<Handle, AppError> {
+    fn analyze(shared: &Shared, analysis: Analysis, fetched: Fetched) -> Result<Handle, AppError> {
+        let Fetched {
+            messages: fetched,
+            notices,
+        } = fetched;
         let Analysis {
             id,
             name,
@@ -353,6 +375,9 @@ impl App {
         let sanitized = sanitized_counts(&counts, &report.counts);
         if !sanitized.as_str().is_empty() {
             header = safe_format!(header, "\nsanitized: ", sanitized);
+        }
+        for found in &notices {
+            header = safe_format!(header, "\n", notice(&source_name, profile, found));
         }
         if safe.is_empty() {
             header = safe_format!(
@@ -633,53 +658,171 @@ fn level(text: &str) -> Result<Level, AppError> {
 }
 
 /// The messages of the window that may concern the key, by the profile's
-/// search terms.
+/// search terms. `map` is the source's compiled `map`, for an HTTP source.
 async fn fetch(
     name: &ConfigText,
     source: &SourceConfig,
+    map: Option<&Arc<Map>>,
     profile: &Profile,
     key: &NormText,
     window: (Timestamp, Timestamp),
-) -> Result<Vec<Message>, AppError> {
-    let failed = |step: &'static str| AppError::Source {
-        source: name.clone(),
-        step,
-    };
-    let max_messages = source.max_messages();
-    let config = match source {
-        SourceConfig::File(config) => config,
-        // Wired with the response mapping of the next step.
-        SourceConfig::Http(_) => return Err(failed("fetching over HTTP, not available yet")),
-    };
-    let source = FileSource::new(config).map_err(|_| failed("configuration"))?;
+) -> Result<Fetched, AppError> {
     let request = Request {
         terms: urdr_source::terms(&profile.search, key),
+        key: key.to_string(),
         from: window.0,
         to: window.1,
-        max_messages,
+        max_messages: source.max_messages(),
     };
-    source
-        .fetch(&request)
-        .await
-        .map_err(|e| source_error(name, e))
+    let fetched = match source {
+        SourceConfig::File(config) => {
+            let source = FileSource::new(config).map_err(|e| source_error(name, e.into()))?;
+            source.fetch(&request).await
+        }
+        SourceConfig::Http(config) => {
+            let map = Arc::clone(map.expect("App::new compiles every HTTP source's map"));
+            let source = HttpFetch::new(name, config, map, |var| std::env::var(var).ok())
+                .map_err(|e| source_error(name, e.into()))?;
+            source.fetch(&request).await
+        }
+    };
+    let mut fetched = fetched.map_err(|e| source_error(name, e))?;
+    // The backend's match is coarse; the file source's is the reference,
+    // and the result is the intersection of the two.
+    fetched.messages.retain(|m| matches(m, &request.terms));
+    Ok(fetched)
 }
 
-/// A fetch error as the step that failed, never the source's own text.
+/// A fetch error as the step that failed, never the source's own text:
+/// fixed templates with config names and numbers.
 pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
-    let failed = |step: &'static str| {
-        tracing::warn!(source = %name, step, "fetch failed");
+    let failed = |step: SafeText| {
+        tracing::warn!(source = %name, step = step.as_str(), "fetch failed");
         AppError::Source {
             source: name.clone(),
             step,
         }
     };
+    let literal = |step: &'static str| failed(SafeText::literal(step));
+    let number = |n: usize| SafeText::from(n);
     match error {
         FetchError::TooMany { count, max } => {
             tracing::warn!(source = %name, count, max, "fetch refused");
             AppError::TooMany { count, max }
         }
-        FetchError::File(FileError::Io { .. }) => failed("reading the file"),
-        FetchError::File(FileError::Config { .. }) => failed("configuration"),
-        FetchError::File(_) => failed("parsing a line"),
+        FetchError::Map(MapError::TooMany { max }) => {
+            tracing::warn!(source = %name, max, "fetch refused");
+            AppError::MoreThanMax { max }
+        }
+        FetchError::File(FileError::Io { .. }) => literal("reading the file"),
+        FetchError::File(FileError::Config { .. }) => literal("configuration"),
+        FetchError::File(_) => literal("parsing a line"),
+        FetchError::Http(error) => match error {
+            HttpError::Variable { name: variable } => failed(safe_format!(
+                "reading its secret: environment variable ",
+                SafeText::from(variable),
+                " is not set"
+            )),
+            HttpError::CaFile { .. } => literal("reading the CA file"),
+            HttpError::Tls { reason } => {
+                failed(safe_format!("TLS setup: ", SafeText::literal(reason)))
+            }
+            HttpError::Build { reason } => failed(safe_format!(
+                "building the request: ",
+                SafeText::literal(reason)
+            )),
+            HttpError::Connect => literal("connecting: connection or TLS handshake failed"),
+            HttpError::Timeout => literal(
+                "waiting for an answer: no answer within the timeout; HTTPS_PROXY is ignored, a source connects to its url directly",
+            ),
+            HttpError::Redirect { status } => failed(safe_format!(
+                "the answer: redirect ",
+                number(status.into()),
+                " refused, a source does not follow redirects"
+            )),
+            HttpError::Status { status } => {
+                failed(safe_format!("the answer: status ", number(status.into())))
+            }
+            HttpError::TooLarge { max } => failed(safe_format!(
+                "the answer: a response over max_page_bytes ",
+                number(max),
+                "; lower the page size"
+            )),
+            HttpError::Transport => literal("the request"),
+        },
+        FetchError::Map(MapError::NotJson { at }) => {
+            failed(safe_format!("the answer: not JSON at byte ", number(at)))
+        }
+        FetchError::Map(MapError::Failed { output }) => {
+            failed(safe_format!("map: failed at output ", number(output)))
+        }
+        FetchError::Map(MapError::Output { output, problem }) => failed(safe_format!(
+            "map: output ",
+            number(output),
+            ": ",
+            SafeText::literal(problem)
+        )),
+    }
+}
+
+/// A notice of the fetch as a header line, from fixed templates: field
+/// names come from the profile, the rest are numbers and config names.
+fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
+    let source = SafeText::from(source.clone());
+    match notice {
+        Notice::FieldAsText { field, language } => {
+            let field = profile
+                .search
+                .iter()
+                .find_map(|s| match s {
+                    Search::Field { field: f, .. } if f.as_str() == field => {
+                        Some(SafeText::from(f.clone()))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| SafeText::literal("(a field)"));
+            let language = SafeText::literal(match language {
+                QueryLanguage::Lucene => "lucene",
+                QueryLanguage::Logql => "logql",
+                QueryLanguage::Sql => "sql",
+            });
+            safe_format!(
+                "notice: source ",
+                source,
+                " has no field search in ",
+                language,
+                "; field ",
+                field,
+                " was searched as text, the core still matches the field exactly"
+            )
+        }
+        Notice::PageFull { page_size } => safe_format!(
+            "notice: page is full (page_size ",
+            SafeText::from(*page_size),
+            "); pagination arrives in the next step"
+        ),
+        Notice::OutsideWindow { count, by } => {
+            let count = SafeText::from(*count);
+            if *by <= SignedDuration::from_secs(1) {
+                safe_format!("notice: ", count, " messages at the window edges dropped")
+            } else if *by < SignedDuration::from_mins(30) {
+                safe_format!(
+                    "notice: ",
+                    count,
+                    " messages outside the window by up to ",
+                    urdr_render::duration(*by),
+                    " dropped"
+                )
+            } else {
+                safe_format!(
+                    "notice: ",
+                    count,
+                    " messages outside the window by up to ",
+                    urdr_render::duration(*by),
+                    " dropped; check tz of source ",
+                    source
+                )
+            }
+        }
     }
 }

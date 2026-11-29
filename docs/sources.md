@@ -11,6 +11,15 @@ only "give me the messages in this window that probably contain the key" and
 may return extra ones. Exact matching (the entity pattern, the profile rules)
 runs in the core over normalized messages.
 
+The core first applies the search terms again with the file source's rule,
+the reference (`contains` and `prefix` look into the text and every field
+value, a field term compares the field exactly), so the result is the
+intersection of what the backend returned and the reference rule. The
+check only drops messages, never adds them: a backend that matches more
+strictly (Lucene by tokens) may give fewer messages than the file source,
+never more. Messages fetched by expansion are checked against their own
+condition, not the key's terms, which they do not contain.
+
 So a profile does not write a backend query. It says what to look for:
 
 ```toml
@@ -127,13 +136,14 @@ search terms into `{query}`, joined with OR:
 LogQL escapes twice: RE2 first, then the string literal. The place adds the
 second layer: a parameter value is URL-encoded; a body is parsed as a tree
 and only its string leaves take placeholders, as JSON string content, so a
-value can never leave its string. A leaf that is exactly `{from}` or `{to}`
+value can never leave its string. A leaf that is exactly `{limit}` becomes
+a number, and a leaf that is exactly `{from}` or `{to}`
 becomes a number when `time_format` is `epoch_s`, `epoch_ms` or `epoch_ns`
 (Grafana and OpenSearch range queries want numbers); otherwise times are
 RFC 3339 in UTC. The path and headers take no placeholders at all, so
 nothing from a key or a log reaches them. Placeholders are `{query}`,
-`{key}`, `{from}` and `{to}` (paging adds its own); `{{` and `}}` are
-literal braces. A request that uses neither `{query}` nor `{key}` is refused:
+`{key}`, `{from}`, `{to}` and `{limit}` (the source's `page_size`, required
+with it; paging adds its own); `{{` and `}}` are literal braces. A request that uses neither `{query}` nor `{key}` is refused:
 it would fetch every message.
 
 Auth secrets come from environment variables named after the source:
@@ -158,6 +168,47 @@ one of which must match. The pin is checked in the TLS handshake, before any
 request is sent, and a list lets a key be rotated without downtime. Errors
 say which step failed and the HTTP status, never what the backend answered.
 
+#### Mapping
+
+`map` is one jq expression (jaq) from the response to messages. Every
+output is an object with `time`, `service` and `text`, and optionally
+`level` and `fields` (an object); any other key is an error, so a typo
+does not vanish. Defaults are written in the expression
+(`service: ($s.app // "unknown")`), never invented by the core. `level` is
+a name or a syslog number, mapped as for files; without it, `unknown`.
+
+`time` is RFC 3339, a date and time without a zone (read in `tz`), or a
+number in `time_unit` (`s`, `ms`, `us`, `ns`); a string of digits counts as
+a number, and a fraction is kept. Numeric time without `time_unit` is an
+error at the fetch, never a guess by magnitude: a unit three orders off
+moves a message out of the window. `time_unit` is separate from
+`time_format`, which writes `{from}` and `{to}` into the request: one
+backend may take nanoseconds and answer in milliseconds.
+
+The expression is compiled when urdr starts, and a mistake is reported with
+its line and column. Its library has no `env` and `$ENV` (the environment
+holds the sources' secrets), no `debug`, `stderr`, `halt` or module loading.
+The response is parsed with a nesting limit of 128; a deeper one is refused
+as not JSON instead of overflowing the stack. At most `max_messages`
+outputs are taken; one more refuses the fetch, which also stops an endless
+generator. An expression that loops without output is a configuration
+error the core does not catch. Errors give the number of the output and
+what is wrong with it (`map output 12: no text`); a runtime error of jq
+quotes values from the data, so only `map failed at output 12` is shown.
+
+#### Notices
+
+What a fetch did that changes how to read the result goes into the header,
+one `notice:` line each, from fixed templates:
+
+- a field search sent as `contains` because the query language has none;
+- `page is full (page_size N)`: as many messages as `page_size` (the value
+  of `{limit}`), so the backend may have cut the page;
+- messages outside the window, dropped with their count and the farthest
+  distance: within a second they are `at the window edges` (backends differ
+  on whether the end is included); from 30 minutes on the line adds `check
+  tz of source X`, since a whole number of hours is almost always a zone.
+
 Time paging has a trap: if more than `limit` messages share one timestamp,
 the window start does not move. The engine detects a page that does not
 advance and switches to offset paging within that timestamp, or refuses with
@@ -172,6 +223,7 @@ url = "https://loki.example"
 tz = "UTC"
 query = "logql"
 time_format = "epoch_ns"
+time_unit = "ns"
 max_window = "7d"
 auth = { kind = "bearer" }          # URDR_SOURCE_LOKI_DEV_TOKEN
 request = { method = "GET", path = "/loki/api/v1/query_range",

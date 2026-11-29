@@ -12,6 +12,7 @@ use tokio::net::TcpListener;
 use urdr_config::source::{Source, sources_from_toml};
 
 use super::*;
+use crate::Source as _;
 
 /// What the server saw of one request.
 #[derive(Debug)]
@@ -105,6 +106,7 @@ type = "http"
 url = "{url}"
 query = "lucene"
 auth = {{ kind = "bearer" }}
+map = ".messages[]"
 {extra}
 
 [source.qa.request]
@@ -274,6 +276,109 @@ fn a_missing_secret_names_its_variable() {
         error.to_string(),
         "environment variable URDR_SOURCE_QA_TOKEN is not set"
     );
+}
+
+/// A Loki-like source on `port`: LogQL, nanosecond times, a page size.
+fn streams(port: u16) -> HttpSource {
+    let text = format!(
+        r#"
+[source.streams]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "logql"
+time_format = "epoch_ns"
+time_unit = "ns"
+page_size = 3
+map = '.data.result[] | .stream as $s | .values[] | {{time: .[0], service: $s.app, text: .[1]}}'
+
+[source.streams.request]
+path = "/query_range"
+params = {{ query = '{{{{app=~".+"}}}} {{query}}', start = "{{from}}", end = "{{to}}", limit = "{{limit}}" }}
+"#
+    );
+    match sources_from_toml(&text)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .1
+    {
+        Source::Http(http) => *http,
+        Source::File(_) => panic!("an http source"),
+    }
+}
+
+#[test]
+fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
+    run(async {
+        // 10:00:01 and 10:29:59 inside; 10:30:00 at the edge; 07:00:00
+        // three hours before the window.
+        let body = br#"{"data": {"result": [{"stream": {"app": "orders"}, "values": [
+            ["1795600801000000000", "order 1042 placed"],
+            ["1795602599000000000", "order 1042 paid"],
+            ["1795602600000000000", "order 1042 shipped"],
+            ["1795590000000000000", "order 1042 old"]
+        ]}]}}"#;
+        let (port, seen) = serve(ok(body)).await;
+        let config = streams(port);
+        let map = Arc::new(Map::compile(&config.map).unwrap());
+        let fetch = HttpFetch::new("streams", &config, map, |_| None).unwrap();
+        let request = Request {
+            terms: vec![
+                Term::Contains("1042".into()),
+                Term::Field {
+                    path: "store.id".into(),
+                    value: "1042".into(),
+                },
+            ],
+            key: "1042".into(),
+            from: "2026-11-25T10:00:00Z".parse().unwrap(),
+            to: "2026-11-25T10:30:00Z".parse().unwrap(),
+            max_messages: 100,
+        };
+        let fetched = fetch.fetch(&request).await.unwrap();
+        let texts: Vec<_> = fetched.messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["order 1042 placed", "order 1042 paid"]);
+        assert_eq!(
+            fetched.notices,
+            [
+                Notice::FieldAsText {
+                    field: "store.id".into(),
+                    language: urdr_config::http::QueryLanguage::Logql,
+                },
+                Notice::PageFull { page_size: 3 },
+                Notice::OutsideWindow {
+                    count: 2,
+                    by: jiff::SignedDuration::from_hours(3),
+                },
+            ]
+        );
+        let line = seen.await.unwrap().unwrap().line;
+        assert!(line.contains("&limit=3&"), "{line}");
+        assert!(line.contains("start=1795600800000000000"), "{line}");
+    });
+}
+
+#[test]
+fn map_errors_come_back_as_fetch_errors() {
+    run(async {
+        let (port, _seen) = serve(ok(
+            br#"{"data": {"result": [{"stream": {}, "values": [["1", 2]]}]}}"#,
+        ))
+        .await;
+        let config = streams(port);
+        let map = Arc::new(Map::compile(&config.map).unwrap());
+        let fetch = HttpFetch::new("streams", &config, map, |_| None).unwrap();
+        let request = Request {
+            terms: vec![Term::Contains("1042".into())],
+            key: "1042".into(),
+            from: "2026-11-25T10:00:00Z".parse().unwrap(),
+            to: "2026-11-25T10:30:00Z".parse().unwrap(),
+            max_messages: 100,
+        };
+        let error = fetch.fetch(&request).await.unwrap_err();
+        assert_eq!(error.to_string(), "map output 1: no service");
+    });
 }
 
 /// Every `log` record of the process, at trace: reqwest, hyper and rustls

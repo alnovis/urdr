@@ -12,6 +12,7 @@ mod text;
 mod timeline;
 
 pub use messages::{CARD, MESSAGE, cards, message};
+pub use text::duration;
 pub use timeline::{RowLink, Timeline, timeline};
 
 /// The default most characters of a response, about 6 000 tokens.

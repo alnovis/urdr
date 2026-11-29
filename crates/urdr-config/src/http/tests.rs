@@ -9,6 +9,7 @@ query = "lucene"
 time_format = "rfc3339"
 timeout = "20s"
 max_window = "7d"
+map = ".messages[]"
 auth = { kind = "bearer" }
 pins = ["sha256//YLh1dUR9y6Kja30RrAn7JKnbQG/uEtLMkBgFF2Fuihg="]
 
@@ -65,10 +66,11 @@ fn templates_take_four_placeholders_and_doubled_braces() {
         ]
     );
     assert!(
-        template("{limit}")
+        template("{size}")
             .unwrap_err()
-            .contains("unknown placeholder {limit}")
+            .contains("unknown placeholder {size}")
     );
+    assert_eq!(template("{limit}").unwrap(), [Piece::Slot(Slot::Limit)]);
     assert!(template("{query").unwrap_err().contains("unclosed"));
     assert!(template("a } b").unwrap_err().contains("lone"));
 }
@@ -124,6 +126,43 @@ fn the_request_must_carry_the_key_in_its_language() {
         [
             "source logs-qa: the request uses neither {query} nor {key}, so it would fetch every message"
         ]
+    );
+}
+
+#[test]
+fn the_limit_comes_from_page_size() {
+    let limit = with(
+        r#"headers = { "X-Requested-By" = "urdr" }"#,
+        r#"params = { limit = "{limit}" }"#,
+    );
+    assert_eq!(
+        problems(&limit),
+        ["source logs-qa: {limit} needs page_size"]
+    );
+    let sized = limit.replacen("map = ", "page_size = 500\nmap = ", 1);
+    assert!(problems(&sized).is_empty());
+    let zero = limit.replacen("map = ", "page_size = 0\nmap = ", 1);
+    assert_eq!(
+        problems(&zero),
+        ["source logs-qa: page_size must be at least 1"]
+    );
+}
+
+#[test]
+fn time_unit_is_one_of_four() {
+    let unit = with(
+        r#"map = ".messages[]""#,
+        "map = \".messages[]\"\ntime_unit = \"ms\"",
+    );
+    let Source::Http(http) = &sources_from_toml(&unit).unwrap()["logs-qa"] else {
+        panic!("an http source");
+    };
+    assert_eq!(http.time_unit, Some(TimeUnit::Ms));
+    let bad = unit.replace("\"ms\"", "\"min\"");
+    assert!(
+        problems(&bad)[0].contains("unknown variant `min`"),
+        "{:?}",
+        problems(&bad)
     );
 }
 

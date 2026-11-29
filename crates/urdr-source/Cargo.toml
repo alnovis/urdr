@@ -10,6 +10,9 @@ repository.workspace = true
 
 [dependencies]
 base64.workspace = true
+jaq-core.workspace = true
+jaq-json.workspace = true
+jaq-std.workspace = true
 jiff.workspace = true
 regex.workspace = true
 reqwest.workspace = true

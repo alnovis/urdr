@@ -108,12 +108,14 @@ async fn window(
     let all = source
         .fetch(&Request {
             terms: Vec::new(),
+            key: String::new(),
             from: Timestamp::MIN,
             to: Timestamp::MAX,
             max_messages: MAX_MESSAGES,
         })
         .await
-        .map_err(failed)?;
+        .map_err(failed)?
+        .messages;
     let first = all.iter().map(|m| m.time).min();
     let last = all.iter().map(|m| m.time).max();
     Ok(first

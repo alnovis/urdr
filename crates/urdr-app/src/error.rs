@@ -52,10 +52,14 @@ pub enum AppError {
         count: usize,
         max: usize,
     },
+    /// More than `max` messages, counted up to one over the limit.
+    MoreThanMax {
+        max: usize,
+    },
     /// The source failed; `step` says where, never what the backend said.
     Source {
         source: ConfigText,
-        step: &'static str,
+        step: SafeText,
     },
     UnknownHandle,
     HandleExpired {
@@ -174,11 +178,16 @@ impl AppError {
                 SafeText::from(*max),
                 "; narrow the window"
             ),
+            AppError::MoreThanMax { max } => safe_format!(
+                "fetch refused: more than max_messages ",
+                SafeText::from(*max),
+                " messages; narrow the window"
+            ),
             AppError::Source { source, step } => safe_format!(
                 "source ",
                 SafeText::from(source.clone()),
                 " failed at ",
-                SafeText::literal(step),
+                step.clone(),
                 "; check its configuration"
             ),
             AppError::UnknownHandle => {

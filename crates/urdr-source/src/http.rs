@@ -16,15 +16,17 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use urdr_config::http::{Auth, HttpSource, Method, Piece, Slot, TimeFormat, env_prefix, template};
+use urdr_config::http::{Auth, HttpSource, Method, Piece, Slot, TimeFormat, env_name, template};
+use urdr_config::text::ConfigText;
 
-use crate::Term;
+use crate::map::{Map, Times};
 use crate::query::{self, Rendered};
+use crate::{FetchError, Fetched, Notice, Request, Source, Term, within_window};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum HttpError {
     #[error("environment variable {name} is not set")]
-    Variable { name: String },
+    Variable { name: ConfigText },
     #[error("cannot read the CA file {path}")]
     CaFile { path: String },
     #[error("TLS setup failed: {reason}")]
@@ -86,13 +88,12 @@ impl HttpClient {
     /// Reads the source's secrets from the environment and sets up TLS;
     /// `env` is `std::env::var`, or a map in tests.
     pub fn new(
-        name: &str,
+        source: &str,
         config: &HttpSource,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, HttpError> {
-        let prefix = env_prefix(name);
         let var = |what: &str| {
-            let name = format!("{prefix}_{what}");
+            let name = env_name(source, what);
             env(&name).ok_or(HttpError::Variable { name })
         };
         let auth = match &config.auth {
@@ -142,6 +143,7 @@ impl HttpClient {
             from: fill.from,
             to: fill.to,
             format: self.config.time_format,
+            limit: self.config.page_size.unwrap_or_default(),
         };
         let url = format!(
             "{}{}",
@@ -199,6 +201,73 @@ impl HttpClient {
     }
 }
 
+/// An HTTP source as a `Source`: one page, mapped, cut to the window.
+pub struct HttpFetch {
+    client: HttpClient,
+    map: Arc<Map>,
+    tz: jiff::tz::TimeZone,
+}
+
+impl HttpFetch {
+    /// `map` is the source's compiled `map`; `env` as in `HttpClient::new`.
+    pub fn new(
+        source: &str,
+        config: &HttpSource,
+        map: Arc<Map>,
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, HttpError> {
+        let tz = jiff::tz::TimeZone::get(&config.tz).map_err(|_| HttpError::Build {
+            reason: "the time zone",
+        })?;
+        Ok(Self {
+            client: HttpClient::new(source, config, env)?,
+            map,
+            tz,
+        })
+    }
+}
+
+impl Source for HttpFetch {
+    async fn fetch(&self, request: &Request) -> Result<Fetched, FetchError> {
+        let config = &self.client.config;
+        let page = self
+            .client
+            .page(&Fill {
+                terms: &request.terms,
+                key: &request.key,
+                from: request.from,
+                to: request.to,
+            })
+            .await?;
+        let mut notices: Vec<Notice> = page
+            .fallbacks
+            .into_iter()
+            .map(|field| Notice::FieldAsText {
+                field,
+                language: config.query,
+            })
+            .collect();
+        let (map, tz, unit, max) = (
+            Arc::clone(&self.map),
+            self.tz.clone(),
+            config.time_unit,
+            request.max_messages,
+        );
+        let body = page.body;
+        // jq on a whole page is CPU work, done off the runtime's threads.
+        let messages =
+            tokio::task::spawn_blocking(move || map.run(&body, max, &Times { unit, tz: &tz }))
+                .await
+                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
+        if let Some(page_size) = config.page_size.filter(|&size| messages.len() >= size) {
+            notices.push(Notice::PageFull { page_size });
+        }
+        let (messages, outside) = within_window(messages, request.from, request.to);
+        notices.extend(outside);
+        Ok(Fetched { messages, notices })
+    }
+}
+
 fn sensitive(text: &str) -> Result<HeaderValue, HttpError> {
     let mut value = HeaderValue::from_str(text).map_err(|_| HttpError::Build {
         reason: "a credential is not a valid header value",
@@ -224,6 +293,13 @@ struct Values {
     from: Timestamp,
     to: Timestamp,
     format: TimeFormat,
+    /// `page_size`; the config check keeps `{limit}` out without it.
+    limit: usize,
+}
+
+/// An epoch number as a JSON number.
+fn number(digits: &str) -> Value {
+    serde_json::from_str(digits).unwrap_or(Value::Null)
 }
 
 impl Values {
@@ -248,28 +324,24 @@ impl Values {
                 Piece::Slot(Slot::Key) => self.key.clone(),
                 Piece::Slot(Slot::From) => self.time(self.from),
                 Piece::Slot(Slot::To) => self.time(self.to),
+                Piece::Slot(Slot::Limit) => self.limit.to_string(),
             })
             .collect())
     }
 
     /// The body as JSON: templates fill string leaves only; a leaf that is
-    /// just `{from}` or `{to}` becomes a number when the time format is.
+    /// just `{from}` or `{to}` becomes a number when the time format is,
+    /// and one that is just `{limit}` always does.
     fn json(&self, value: &toml::Value) -> Result<Value, HttpError> {
         Ok(match value {
-            toml::Value::String(text) => {
-                let whole_time = match template(text).as_deref() {
-                    Ok([Piece::Slot(Slot::From)]) => Some(self.from),
-                    Ok([Piece::Slot(Slot::To)]) => Some(self.to),
-                    _ => None,
-                };
-                match whole_time {
-                    Some(at) if self.format.numeric() => {
-                        let number: i128 = self.time(at).parse().unwrap_or_default();
-                        serde_json::from_str(&number.to_string()).unwrap_or(Value::Null)
-                    }
-                    _ => Value::String(self.text(text)?),
+            toml::Value::String(text) => match template(text).as_deref() {
+                Ok([Piece::Slot(Slot::From)]) if self.format.numeric() => {
+                    number(&self.time(self.from))
                 }
-            }
+                Ok([Piece::Slot(Slot::To)]) if self.format.numeric() => number(&self.time(self.to)),
+                Ok([Piece::Slot(Slot::Limit)]) => Value::from(self.limit),
+                _ => Value::String(self.text(text)?),
+            },
             toml::Value::Integer(n) => Value::from(*n),
             toml::Value::Float(f) => Value::from(*f),
             toml::Value::Boolean(b) => Value::from(*b),

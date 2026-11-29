@@ -71,7 +71,7 @@ pub struct JsonRoot {
 pub enum Search {
     Contains(String),
     Prefix(String),
-    Field { field: String, equals: String },
+    Field { field: ConfigText, equals: String },
 }
 
 impl<'de> Deserialize<'de> for Search {
@@ -86,7 +86,7 @@ impl<'de> Deserialize<'de> for Search {
             )),
             ["prefix"] => Ok(Search::Prefix(table.remove("prefix").unwrap_or_default())),
             ["equals", "field"] => Ok(Search::Field {
-                field: table.remove("field").unwrap_or_default(),
+                field: ConfigText::new(&table.remove("field").unwrap_or_default()),
                 equals: table.remove("equals").unwrap_or_default(),
             }),
             _ => {
@@ -844,7 +844,7 @@ mod tests {
         assert_eq!(
             profile.search[0],
             Search::Field {
-                field: "store.id".into(),
+                field: ConfigText::new("store.id"),
                 equals: "{key}".into()
             }
         );

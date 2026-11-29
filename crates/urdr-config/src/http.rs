@@ -11,6 +11,7 @@ use serde::Deserialize;
 
 use crate::profile::Delay;
 use crate::source::Span;
+use crate::text::ConfigText;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +23,13 @@ pub struct HttpSource {
     pub query: QueryLanguage,
     #[serde(default)]
     pub time_format: TimeFormat,
+    /// The jq expression that turns a response into normalized messages.
+    pub map: String,
+    /// The unit of numeric time in the output of `map`; numeric time
+    /// without it is an error, never a guess.
+    pub time_unit: Option<TimeUnit>,
+    /// The number of messages one request asks for, as `{limit}`.
+    pub page_size: Option<usize>,
     /// Zone of timestamps written without one.
     #[serde(default = "utc")]
     pub tz: String,
@@ -109,6 +117,26 @@ impl TimeFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TimeUnit {
+    S,
+    Ms,
+    Us,
+    Ns,
+}
+
+impl TimeUnit {
+    pub fn nanoseconds(self) -> i128 {
+        match self {
+            TimeUnit::S => 1_000_000_000,
+            TimeUnit::Ms => 1_000_000,
+            TimeUnit::Us => 1_000,
+            TimeUnit::Ns => 1,
+        }
+    }
+}
+
 /// How the request authenticates; secrets come from environment variables
 /// named after the source (`URDR_SOURCE_<NAME>_TOKEN`, `..._USER`,
 /// `..._PASSWORD`).
@@ -141,6 +169,12 @@ pub fn env_prefix(source: &str) -> String {
     )
 }
 
+/// The environment variable of `what` (`TOKEN`, `USER`, `PASSWORD`) for a
+/// source: made of config text only, so errors may show it.
+pub fn env_name(source: &str, what: &str) -> ConfigText {
+    ConfigText::new(&format!("{}_{what}", env_prefix(source)))
+}
+
 /// A placeholder a template may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {
@@ -150,6 +184,8 @@ pub enum Slot {
     Key,
     From,
     To,
+    /// `page_size`.
+    Limit,
 }
 
 /// A piece of a parsed template.
@@ -159,8 +195,8 @@ pub enum Piece {
     Slot(Slot),
 }
 
-/// A template: text with `{query}`, `{key}`, `{from}` and `{to}`; `{{` and
-/// `}}` are literal braces.
+/// A template: text with `{query}`, `{key}`, `{from}`, `{to}` and
+/// `{limit}`; `{{` and `}}` are literal braces.
 pub fn template(text: &str) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut literal = String::new();
@@ -178,9 +214,10 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
                 "key" => Slot::Key,
                 "from" => Slot::From,
                 "to" => Slot::To,
+                "limit" => Slot::Limit,
                 other => {
                     return Err(format!(
-                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}"
+                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}, {{limit}}"
                     ));
                 }
             };
@@ -253,6 +290,15 @@ impl HttpSource {
             problems.push(format!(
                 "{at}: query = \"sql\" builds no {{query}}; pass {{key}} as a parameter"
             ));
+        }
+        if slots.contains(&Slot::Limit) && self.page_size.is_none() {
+            problems.push(format!("{at}: {{limit}} needs page_size"));
+        }
+        if self.page_size == Some(0) {
+            problems.push(format!("{at}: page_size must be at least 1"));
+        }
+        if self.map.trim().is_empty() {
+            problems.push(format!("{at}: map is empty"));
         }
         if !slots.contains(&Slot::Query) && !slots.contains(&Slot::Key) {
             problems.push(format!(

@@ -128,12 +128,16 @@ the key store of phase 5.
   `logql`, `sql`) with the place adding URL or JSON escaping, auth from
   environment variables until the key store, TLS with a CA and key pins, no
   redirects, a page size limit, paging (offset, cursor, time with the stall
-  guard), `jaq` mapping, `tz`, request timeout.
-- Search by field, `filter_search`, `max_messages`, `max_window`. A source
-  that falls back from a field search to `contains` says so in the header
-  (the notice arrives with the first HTTP source).
+  guard; one client per source in a session, not per page), `jaq` mapping
+  with an explicit `time_unit`, `tz`, request timeout.
+- Search by field, `filter_search`, `max_messages`, `max_window`. Header
+  notices from fixed templates: a field search sent as `contains`, a full
+  page, messages outside the window.
 - Expansion: values validated by `match`, batches, one level, notices in the
-  header; `bind = "expand"` comes with it, not before.
+  header; `bind = "expand"` comes with it, not before. The core's second
+  match of the search terms covers the main fetch only; an expansion fetch
+  is checked against its own condition (the field equals one of the
+  values).
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
   `grafana-prometheus`, `files`; the HTTP presets set a `max_window` (7d).
 - `urd sources --check`.

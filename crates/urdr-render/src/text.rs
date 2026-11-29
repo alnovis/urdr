@@ -136,7 +136,7 @@ pub(crate) fn delay(delay: SignedDuration) -> SafeText {
 }
 
 /// The length of a duration, without a sign, at the scales of `delay`.
-pub(crate) fn duration(duration: SignedDuration) -> SafeText {
+pub fn duration(duration: SignedDuration) -> SafeText {
     let ms = duration.as_millis().unsigned_abs();
     let ms = u64::try_from(ms).unwrap_or(u64::MAX);
     let two = |n: u64| {

@@ -120,6 +120,11 @@ The core fixes the order of sections, which is also the truncation priority:
 header, checks, trace, rows, row links, services. A profile's `layout` decides
 only which sections appear.
 
+The header ends with what the fetch did that changes how to read the
+result, one `notice:` line each from fixed templates (sources.md,
+"Notices"): a field search sent as text, a full page, messages outside the
+window.
+
 ### Budget
 
 - Every response is capped; default ~24 000 characters (~6 000 tokens),
