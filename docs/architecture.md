@@ -56,7 +56,8 @@ can create `SafeText` (see "Enforced invariants").
    returns the expansion values it collected.
 5. **Expand.** If the profile has `expand`, `urdr-app` validates the values
    against its `match`, fetches once more, parses, and hands the messages back
-   to the engine. One level only.
+   to the engine, which runs again on the merged batch, sorted anew, so that
+   positions are final. One level only.
 6. **Finish.** The engine computes trace, checks and follow-up links, and
    which messages belong to which row, and returns `Report<Raw>`.
 7. **Sanitize.** `urdr-sanitize` turns messages into `SafeMessage`s and the
@@ -97,8 +98,10 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   - internal: a hash of the canonical content -- time in UTC nanoseconds,
     service, level, text, and fields serialized with sorted keys and one
     representation per value -- with a suffix by occurrence for identical
-    messages. Used for sorting, binding, row membership and row links. It
-    never leaves the process, not even in urdr's own logs: an unkeyed hash of
+    messages. It only orders messages of equal time; after sorting, the
+    engine, the report and row links refer to a message by its position,
+    which is its external id. It never leaves the process, its `Debug` does
+    not print it, and it is absent from urdr's own logs: an unkeyed hash of
     content the model mostly sees (time, service, the text around tokens)
     would let anyone check guesses for the values under the tokens offline;
   - external: `m<N>`, the position of the message in its handle, which is

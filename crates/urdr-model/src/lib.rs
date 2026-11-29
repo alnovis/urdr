@@ -3,4 +3,8 @@
 //!
 //! Must not depend on any other crate of the workspace.
 
+pub mod id;
 pub mod message;
+pub mod raw;
+pub mod report;
+pub mod tree;
