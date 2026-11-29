@@ -67,6 +67,8 @@ pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenEr
         format: FileFormat::Jsonl,
         pattern: None,
         tz: "UTC".into(),
+        max_messages: MAX_MESSAGES,
+        max_window: None,
     };
     let window = window(&source_name, &source)
         .await?

@@ -332,7 +332,11 @@ This is where outside users come in, so it gets its own tooling:
   `column 'Till' value`, `check 2 from`, `example`, `key_category`) until
   positions arrive (plan.md, phase 6).
   - Problems: schema with `deny_unknown_fields`, regex compilation, the
-    example key against `key`, fixed `type` names, a type for every group
+    example key against `key`, `search` and `filter_search` entries (one of
+    `{ contains }`, `{ prefix }`, `{ field, equals }`; a plain field name;
+    `equals` using `{key}` or the filter's group), `expand` (a plain field
+    name, a valid `match`, `max_values` from 1 to 1000), fixed `type` names,
+    a type for every group
     that reaches output, printed strings without hidden characters or token
     shapes, `config.toml` itself, categories of fields (declared, not
     changed by the profile). For `key_category`: it names a declared

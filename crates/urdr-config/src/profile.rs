@@ -25,6 +25,7 @@ pub struct Profile {
     pub key_category: Option<String>,
     #[serde(default)]
     pub search: Vec<Search>,
+    pub expand: Option<Expand>,
     #[serde(default)]
     pub stages: Vec<String>,
     #[serde(default)]
@@ -64,11 +65,88 @@ pub struct JsonRoot {
     pub root: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+/// What a source looks for (sources.md): `{ contains }`, `{ prefix }`, or
+/// `{ field, equals }` for backends that keep values in fields.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Search {
     Contains(String),
     Prefix(String),
+    Field { field: String, equals: String },
+}
+
+impl<'de> Deserialize<'de> for Search {
+    /// By hand, so a wrong key is named instead of "did not match any
+    /// variant".
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut table = BTreeMap::<String, String>::deserialize(deserializer)?;
+        let keys: Vec<&str> = table.keys().map(String::as_str).collect();
+        match keys.as_slice() {
+            ["contains"] => Ok(Search::Contains(
+                table.remove("contains").unwrap_or_default(),
+            )),
+            ["prefix"] => Ok(Search::Prefix(table.remove("prefix").unwrap_or_default())),
+            ["equals", "field"] => Ok(Search::Field {
+                field: table.remove("field").unwrap_or_default(),
+                equals: table.remove("equals").unwrap_or_default(),
+            }),
+            _ => {
+                let known = ["contains", "prefix", "field", "equals"];
+                let unknown: Vec<&str> = keys
+                    .iter()
+                    .copied()
+                    .filter(|k| !known.contains(k))
+                    .collect();
+                let shown = if unknown.is_empty() { &keys } else { &unknown };
+                let found = shown
+                    .iter()
+                    .map(|k| format!("'{k}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let noun = if shown.len() == 1 { "key" } else { "keys" };
+                Err(serde::de::Error::custom(format!(
+                    "expected one of {{ contains }}, {{ prefix }}, {{ field, equals }}; found {noun} {found}"
+                )))
+            }
+        }
+    }
+}
+
+/// A second fetch by values of a field taken from matched messages
+/// (sources.md, "Expansion").
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Expand {
+    pub field: String,
+    /// The whole value must match it; values come from log data and go into
+    /// a query.
+    #[serde(rename = "match")]
+    pub pattern: String,
+    #[serde(default = "default_max_values")]
+    pub max_values: usize,
+}
+
+fn default_max_values() -> usize {
+    100
+}
+
+/// The most values an expansion may take; each goes into a query.
+pub const MAX_EXPAND_VALUES: usize = 1000;
+
+/// A field named in a backend query: dotted names of letters, digits, `_`
+/// and `-` only, so no character of the backend's query language gets in.
+fn field_path(at: &str, field: &str, problems: &mut Vec<String>) {
+    let plain = !field.is_empty()
+        && field.split('.').all(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        });
+    if !plain {
+        problems.push(format!(
+            "{at}: field '{field}' must be dotted names of letters, digits, '_' and '-'"
+        ));
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -356,6 +434,38 @@ impl Profile {
             )),
             Ok(_) => {}
             Err(e) => problems.push(format!("key: {e}")),
+        }
+        for (i, search) in self.search.iter().enumerate() {
+            if let Search::Field { field, equals } = search {
+                let at = format!("search {}", i + 1);
+                field_path(&at, field, &mut problems);
+                if !equals.contains("{key}") {
+                    problems.push(format!(
+                        "{at}: equals '{equals}' does not use {{key}}, so it would fetch messages of other keys"
+                    ));
+                }
+            }
+        }
+        for (group, search) in &self.row.filter_search {
+            if let Search::Field { field, equals } = search {
+                let at = format!("filter_search.{group}");
+                field_path(&at, field, &mut problems);
+                if !equals.contains(&format!("{{{group}}}")) {
+                    problems.push(format!("{at}: equals '{equals}' does not use {{{group}}}"));
+                }
+            }
+        }
+        if let Some(expand) = &self.expand {
+            field_path("expand", &expand.field, &mut problems);
+            if let Err(e) = pattern::compile(&expand.pattern) {
+                problems.push(format!("expand match: {e}"));
+            }
+            if !(1..=MAX_EXPAND_VALUES).contains(&expand.max_values) {
+                problems.push(format!(
+                    "expand max_values: {} is not between 1 and {MAX_EXPAND_VALUES}",
+                    expand.max_values
+                ));
+            }
         }
         if let Some(entity) = &self.entity {
             let pattern = entity
@@ -718,6 +828,94 @@ mod tests {
         assert_eq!(
             problems(&text),
             ["rule 1 fields.total: needs exactly one capture group"]
+        );
+    }
+
+    const SEARCH: &str = r#"search = [{ contains = "{key}" }, { prefix = "{key}_" }]"#;
+
+    #[test]
+    fn a_search_by_field_parses_and_a_wrong_key_is_named() {
+        let text = store_profile().replacen(
+            SEARCH,
+            r#"search = [{ field = "store.id", equals = "{key}" }, { contains = "{key}" }]"#,
+            1,
+        );
+        let profile = Profile::from_toml(&text).unwrap();
+        assert_eq!(
+            profile.search[0],
+            Search::Field {
+                field: "store.id".into(),
+                equals: "{key}".into()
+            }
+        );
+        let typo = store_profile().replacen(
+            SEARCH,
+            r#"search = [{ field = "store.id", equal = "{key}" }]"#,
+            1,
+        );
+        let error = problems(&typo).join("\n");
+        assert!(
+            error.contains(
+                "expected one of { contains }, { prefix }, { field, equals }; found key 'equal'"
+            ),
+            "{error}"
+        );
+        let both = store_profile().replacen(
+            SEARCH,
+            r#"search = [{ contains = "{key}", prefix = "{key}" }]"#,
+            1,
+        );
+        assert!(
+            problems(&both)
+                .join("\n")
+                .contains("found keys 'contains', 'prefix'")
+        );
+    }
+
+    #[test]
+    fn a_field_search_names_a_plain_field_and_uses_its_value() {
+        let text = store_profile()
+            .replacen(
+                SEARCH,
+                r#"search = [{ field = "store id", equals = "1042" }]"#,
+                1,
+            )
+            .replacen(
+                r#"filter_search = { till = { prefix = "{key}_{till}_" } }"#,
+                r#"filter_search = { till = { field = "till.no", equals = "{tll}" } }"#,
+                1,
+            );
+        assert_eq!(
+            problems(&text),
+            [
+                "search 1: field 'store id' must be dotted names of letters, digits, '_' and '-'",
+                "search 1: equals '1042' does not use {key}, so it would fetch messages of other keys",
+                "filter_search.till: equals '{tll}' does not use {till}",
+            ]
+        );
+    }
+
+    #[test]
+    fn expand_names_a_plain_field_a_valid_match_and_a_bounded_count() {
+        let with =
+            |expand: &str| store_profile().replacen(SEARCH, &format!("{SEARCH}\n{expand}"), 1);
+        let good = Profile::from_toml(&with(
+            r#"expand = { field = "trace_id", match = '^[0-9a-f]{32}$' }"#,
+        ))
+        .unwrap();
+        assert_eq!(good.expand.unwrap().max_values, 100);
+        assert_eq!(
+            problems(&with(
+                r#"expand = { field = "trace:id", match = '(', max_values = 5000 }"#
+            ))
+            .len(),
+            3
+        );
+        assert_eq!(
+            problems(&with(
+                r#"expand = { field = "trace_id", match = '^x$', max_values = 0 }"#
+            )),
+            ["expand max_values: 0 is not between 1 and 1000"]
         );
     }
 

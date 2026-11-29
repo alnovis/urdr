@@ -174,6 +174,7 @@ Returned as a result with `isError: true` and a text that says what to do next:
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
 - `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
 - `fetch refused: 48210 messages > max_messages 10000; narrow the window`
+- `window 30d is wider than max_window 7d of source graylog-dev; narrow it`
   (a `filter` hint comes with the `filter` parameter)
 - `unknown profile; profiles: orders, payments` -- a name nobody configured
   is not echoed
@@ -187,8 +188,10 @@ window (ingestion time, not data time) and the source's retention.
 
 - Input in ISO-8601; time without a zone is UTC.
 - No window -> the last 24 hours; only `from` -> until now; only `to` -> 24
-  hours before it.
-- A window wider than the source's `max_window` is refused, not silently cut.
+  hours before it. A source's `max_window` shorter than a day shortens these
+  defaults, so a call without a window is never refused for its width.
+- A window the caller set wider than the source's `max_window` is refused,
+  not silently cut.
 - All times in output are UTC.
 
 ## Structured output

@@ -405,6 +405,48 @@ fn the_default_window_is_the_last_day() {
     );
 }
 
+/// The store app over a source with extra lines of config (limits).
+fn app_with_source(limits: &str) -> App {
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
+    let sources = format!(
+        "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n{limits}",
+        fixture.display()
+    );
+    let catalog = Catalog::from_texts("", &sources, &[("store", &store)]).unwrap();
+    App::new(catalog, Tokenizer::new(b"master", [7; 8])).unwrap()
+}
+
+#[test]
+fn max_window_shortens_the_default_and_refuses_a_wider_one() {
+    let mut app = app_with_source("max_window = \"1h\"\n");
+    let mut default = request("store", "1042");
+    default.from = None;
+    default.to = None;
+    default.now = at("2026-11-25T10:30:00Z");
+    let page = text(app.timeline_now(&default));
+    assert!(page.contains("2026-11-25 09:30:00..10:30:00 UTC"), "{page}");
+    let mut only_to = request("store", "1042");
+    only_to.from = None;
+    let page = text(app.timeline_now(&only_to));
+    assert!(page.contains("2026-11-25 09:30:00..10:30:00 UTC"), "{page}");
+
+    let mut app = app_with_source("max_window = \"10m\"\n");
+    assert_eq!(
+        text(app.timeline_now(&request("store", "1042"))),
+        "error: window 30m is wider than max_window 10m of source app; narrow it"
+    );
+}
+
+#[test]
+fn max_messages_comes_from_the_source() {
+    let mut app = app_with_source("max_messages = 5\n");
+    assert_eq!(
+        text(app.timeline_now(&request("store", "1042"))),
+        "error: fetch refused: 19 messages > max_messages 5; narrow the window"
+    );
+}
+
 #[test]
 fn times_are_iso_8601_and_utc_without_a_zone() {
     let ten = at("2026-11-25T10:00:00Z");

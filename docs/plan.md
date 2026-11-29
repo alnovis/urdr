@@ -127,11 +127,13 @@ the key store of phase 5.
 - Declarative HTTP source: request templates, escaping (`lucene`, `logql`,
   `json`, `sql-param`), auth from the key store, TLS pinning, paging (offset,
   cursor, time with the stall guard), `jaq` mapping, `tz`, request timeout.
-- Search by field, `filter_search`, `max_messages`, `max_window`.
+- Search by field, `filter_search`, `max_messages`, `max_window`. A source
+  that falls back from a field search to `contains` says so in the header
+  (the notice arrives with the first HTTP source).
 - Expansion: values validated by `match`, batches, one level, notices in the
-  header.
+  header; `bind = "expand"` comes with it, not before.
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
-  `grafana-prometheus`, `files`.
+  `grafana-prometheus`, `files`; the HTTP presets set a `max_window` (7d).
 - `urd sources --check`.
 
 Done when: acceptance checks 3 and 5 pass -- Graylog rows and Grafana frames

@@ -18,6 +18,12 @@ use urdr_model::message::Message;
 pub enum Term {
     Contains(String),
     Prefix(String),
+    /// The field at `path` (dotted, the longest existing key at every
+    /// level) written as text equals `value`.
+    Field {
+        path: String,
+        value: String,
+    },
 }
 
 /// A profile's search terms with `key` put in for `{key}`.
@@ -27,6 +33,10 @@ pub fn terms(search: &[Search], key: &str) -> Vec<Term> {
         .map(|s| match s {
             Search::Contains(template) => Term::Contains(template.replace("{key}", key)),
             Search::Prefix(template) => Term::Prefix(template.replace("{key}", key)),
+            Search::Field { field, equals } => Term::Field {
+                path: field.clone(),
+                value: equals.replace("{key}", key),
+            },
         })
         .collect()
 }

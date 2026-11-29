@@ -3,6 +3,7 @@
 //! configured is not echoed, and a backend's own error text is never passed
 //! on (architecture.md, "Errors").
 
+use jiff::SignedDuration;
 use urdr_config::text::ConfigText;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
@@ -31,6 +32,12 @@ pub enum AppError {
         profile: ConfigText,
     },
     EmptyWindow,
+    /// A window the caller set wider than the source's `max_window`.
+    WindowTooWide {
+        source: ConfigText,
+        asked: SignedDuration,
+        max: SignedDuration,
+    },
     /// `from` or `to` is not an ISO-8601 time.
     Time {
         name: &'static str,
@@ -62,6 +69,30 @@ pub enum AppError {
         messages: usize,
     },
     Level,
+}
+
+/// A length as days, hours, minutes and seconds, the units that are not
+/// zero: `7d`, `1d 12h`, `45m`.
+fn span(length: SignedDuration) -> SafeText {
+    let mut left = length.as_secs().max(0).unsigned_abs();
+    let mut out = SafeText::default();
+    for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)] {
+        let count = left / size;
+        left %= size;
+        if count > 0 {
+            if !out.as_str().is_empty() {
+                out.push(&SafeText::literal(" "));
+            }
+            out.push(&safe_format!(
+                SafeText::from(count),
+                SafeText::literal(unit)
+            ));
+        }
+    }
+    if out.as_str().is_empty() {
+        out = SafeText::literal("0s");
+    }
+    out
 }
 
 fn names(known: &[ConfigText]) -> SafeText {
@@ -112,6 +143,15 @@ impl AppError {
                 "profile ",
                 SafeText::from(profile.clone()),
                 " does not fit config.toml: run urd profile check"
+            ),
+            AppError::WindowTooWide { source, asked, max } => safe_format!(
+                "window ",
+                span(*asked),
+                " is wider than max_window ",
+                span(*max),
+                " of source ",
+                SafeText::from(source.clone()),
+                "; narrow it"
             ),
             AppError::EmptyWindow => {
                 SafeText::literal("the window is empty: from must be before to")

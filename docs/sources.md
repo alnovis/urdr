@@ -34,7 +34,17 @@ search = [{ field = "demo.order.id", equals = "{key}" }, { contains = "{key}" }]
 The source maps the normalized field name back to its own (a term query on
 `attributes.demo.order.id` in OpenSearch, `field:"value"` in Lucene, a
 structured-metadata filter in Loki). A source that cannot search by field
-falls back to `contains`: extra messages are fine, the core matches exactly.
+falls back to `contains`: extra messages are fine, the core matches exactly,
+and the header says so, since `contains` on an ID may fetch many more
+messages.
+
+Equal means the field's value written as text, as the source gives it: the
+JSON number `1042` equals `"1042"`, the string `"01042"` does not. The file
+source does exactly this and is the reference; every preset's test checks
+the same equality. The field name goes into the backend's query, so it may
+hold only dotted names of letters, digits, `_` and `-`, checked at load;
+`equals` must use `{key}` in `search` and the filter's group in
+`filter_search`.
 
 ## Expansion
 
@@ -59,11 +69,15 @@ expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
 
 ## Limits
 
-- `max_messages` per fetch (default 10 000). Above it the fetch stops and the
-  tool answers with the count and a hint: narrow the window or use a filter
-  (mcp.md, "Errors"). Never a silent cut.
-- Request timeout per source.
-- `max_window` per source; a wider window is refused.
+- `max_messages` per source (default 10 000). Above it the fetch stops and
+  the tool answers with the count and a hint to narrow the window (mcp.md,
+  "Errors"). Never a silent cut.
+- `max_window` per source (`30m`, `24h`, `7d`), optional in the schema; the
+  HTTP presets set one, since a month of a production backend is what the
+  limits are there to stop. It shortens the default window: no window means
+  the last `min(24h, max_window)`. A window the caller set wider is refused.
+- Request timeout per HTTP source.
+- `expand.max_values` is at most 1000: every value goes into a query.
 
 ## Key safety
 

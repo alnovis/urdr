@@ -123,11 +123,48 @@ pub fn matches(message: &Message, terms: &[Term]) -> bool {
     terms.is_empty() || terms.iter().any(|t| mentions(message, t))
 }
 
-/// A coarse match, as a backend would do it: a prefix is looked for anywhere.
+/// A coarse match, as a backend would do it: a prefix is looked for
+/// anywhere. A field term is exact, the reference for every source: the
+/// field's value written as text, as the source gives it, equals the term
+/// (the JSON number 1042 equals "1042", "01042" does not).
 fn mentions(message: &Message, term: &Term) -> bool {
-    let (Term::Contains(needle) | Term::Prefix(needle)) = term;
-    message.text.contains(needle.as_str())
-        || message.fields.values().any(|v| value_mentions(v, needle))
+    match term {
+        Term::Contains(needle) | Term::Prefix(needle) => {
+            message.text.contains(needle.as_str())
+                || message.fields.values().any(|v| value_mentions(v, needle))
+        }
+        Term::Field { path, value } => {
+            let parts: Vec<&str> = path.split('.').collect();
+            let top = |key: &str| message.fields.get(key);
+            field(&top, &parts).and_then(as_text).as_deref() == Some(value.as_str())
+        }
+    }
+}
+
+/// The value at dotted `parts`, by the longest existing key at every level;
+/// `get` looks a key up in the current object.
+fn field<'v>(get: &dyn Fn(&str) -> Option<&'v Value>, parts: &[&str]) -> Option<&'v Value> {
+    (1..=parts.len()).rev().find_map(|taken| {
+        let value = get(&parts[..taken].join("."))?;
+        if taken == parts.len() {
+            return Some(value);
+        }
+        match value {
+            Value::Object(inner) => field(&|key: &str| inner.get(key), &parts[taken..]),
+            _ => None,
+        }
+    })
+}
+
+/// A scalar as it is written: strings as they are, numbers and booleans in
+/// their JSON form.
+fn as_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        Value::Array(_) | Value::Object(_) | Value::Null => None,
+    }
 }
 
 fn value_mentions(value: &Value, needle: &str) -> bool {
@@ -356,6 +393,37 @@ mod tests {
     }
 
     #[test]
+    fn a_field_term_compares_the_text_of_the_value_exactly() {
+        let messages = parse(concat!(
+            r#"{"time":"2026-11-28T10:01:00Z","service":"a","text":"number","fields":{"store":{"id":1042}}}"#,
+            "\n",
+            r#"{"time":"2026-11-28T10:02:00Z","service":"a","text":"padded","fields":{"store":{"id":"01042"}}}"#,
+            "\n",
+            r#"{"time":"2026-11-28T10:03:00Z","service":"a","text":"dotted key","fields":{"store.id":"1042"}}"#,
+            "\n",
+            r#"{"time":"2026-11-28T10:04:00Z","service":"a","text":"only in text 1042"}"#,
+        ))
+        .unwrap();
+        let term = |value: &str| Term::Field {
+            path: "store.id".into(),
+            value: value.into(),
+        };
+        let found = select(messages.clone(), &request(vec![term("1042")], 10)).unwrap();
+        assert_eq!(texts(found), ["number", "dotted key"]);
+        let found = select(messages.clone(), &request(vec![term("01042")], 10)).unwrap();
+        assert_eq!(texts(found), ["padded"]);
+        let missing = Term::Field {
+            path: "store.name".into(),
+            value: "1042".into(),
+        };
+        assert!(
+            select(messages, &request(vec![missing], 10))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn too_many_messages_are_refused_with_the_count() {
         let refused = select(sample(), &request(vec![], 2)).unwrap_err();
         assert!(matches!(refused, FetchError::TooMany { count: 3, max: 2 }));
@@ -378,6 +446,8 @@ mod tests {
             format: FileFormat::Lines,
             pattern: Some(LINE.into()),
             tz: "Asia/Tokyo".into(),
+            max_messages: 10,
+            max_window: None,
         })
         .unwrap();
         let found = block_on(source.fetch(&request(vec![Term::Contains("1042".into())], 10)));

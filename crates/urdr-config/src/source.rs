@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -31,10 +32,64 @@ pub struct FileSource {
     /// Zone of timestamps written without one.
     #[serde(default = "utc")]
     pub tz: String,
+    /// More messages than this in one fetch refuse it.
+    #[serde(default = "default_max_messages")]
+    pub max_messages: usize,
+    /// The widest window a request may ask for.
+    pub max_window: Option<Span>,
 }
 
 fn utc() -> String {
     "UTC".into()
+}
+
+/// The messages one fetch may return unless a source sets its own.
+pub const MAX_MESSAGES: usize = 10_000;
+
+fn default_max_messages() -> usize {
+    MAX_MESSAGES
+}
+
+impl Source {
+    pub fn max_messages(&self) -> usize {
+        match self {
+            Source::File(file) => file.max_messages,
+        }
+    }
+
+    pub fn max_window(&self) -> Option<Span> {
+        match self {
+            Source::File(file) => file.max_window,
+        }
+    }
+}
+
+/// A window length written as `30m`, `24h` or `7d`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Span(pub Duration);
+
+impl TryFrom<String> for Span {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let split = text
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len());
+        let (number, unit) = text.split_at(split);
+        let problem = || format!("window '{text}': expected a number and m, h or d");
+        let number: u64 = number.parse().map_err(|_| problem())?;
+        let seconds = match unit {
+            "m" => 60,
+            "h" => 3600,
+            "d" => 86_400,
+            _ => return Err(problem()),
+        };
+        if number == 0 {
+            return Err(format!("window '{text}': must be longer than zero"));
+        }
+        Ok(Self(Duration::from_secs(number * seconds)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -73,6 +128,9 @@ impl FileSource {
     fn check(&self, name: &str, problems: &mut Vec<String>) {
         if jiff::tz::TimeZone::get(&self.tz).is_err() {
             problems.push(format!("source {name}: unknown time zone '{}'", self.tz));
+        }
+        if self.max_messages == 0 {
+            problems.push(format!("source {name}: max_messages must be at least 1"));
         }
         match (self.format, &self.pattern) {
             (FileFormat::Jsonl, Some(_)) => problems.push(format!(
@@ -163,5 +221,35 @@ mod tests {
         assert!(found[0].contains("unknown field `colour`"), "{found:?}");
         let found = problems("[source.a]\ntype = \"ftp\"\n");
         assert!(found[0].contains("unknown variant `ftp`"), "{found:?}");
+    }
+
+    #[test]
+    fn limits_parse_with_defaults() {
+        let file = "[source.a]\ntype = \"file\"\npath = \"a.jsonl\"\nformat = \"jsonl\"\n";
+        let sources = sources_from_toml(file).unwrap();
+        assert_eq!(sources["a"].max_messages(), MAX_MESSAGES);
+        assert_eq!(sources["a"].max_window(), None);
+        let limited = format!("{file}max_messages = 500\nmax_window = \"7d\"\n");
+        let sources = sources_from_toml(&limited).unwrap();
+        assert_eq!(sources["a"].max_messages(), 500);
+        assert_eq!(
+            sources["a"].max_window(),
+            Some(Span(Duration::from_secs(7 * 86_400)))
+        );
+        assert_eq!(
+            problems(&format!("{file}max_messages = 0\n")),
+            ["source a: max_messages must be at least 1"]
+        );
+    }
+
+    #[test]
+    fn spans_take_minutes_hours_and_days() {
+        let span = |text: &str| Span::try_from(text.to_string()).map(|s| s.0.as_secs());
+        assert_eq!(span("30m"), Ok(1800));
+        assert_eq!(span("24h"), Ok(86_400));
+        assert_eq!(span("7d"), Ok(604_800));
+        for bad in ["7", "d", "1w", "0h", "1.5h"] {
+            assert!(span(bad).is_err(), "{bad}");
+        }
     }
 }

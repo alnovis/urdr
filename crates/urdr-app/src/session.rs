@@ -29,8 +29,9 @@ use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
 use crate::row_links::row_links;
 
-/// The most messages one fetch may return (mcp.md, "Cache and handles").
-pub const MAX_MESSAGES: usize = 10_000;
+/// The most messages one fetch may return unless the source sets its own
+/// (mcp.md, "Cache and handles").
+pub const MAX_MESSAGES: usize = urdr_config::source::MAX_MESSAGES;
 /// Cards of `messages` by default and at most.
 pub const LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
@@ -206,7 +207,16 @@ impl App {
                     .is_none()
                     .then(|| profile.example.clone()),
             })?;
-        let window = window(request.from, request.to, request.now)?;
+        let max_window = source
+            .max_window()
+            .map(|span| SignedDuration::try_from(span.0).unwrap_or(SignedDuration::MAX));
+        let window = window(
+            request.from,
+            request.to,
+            request.now,
+            max_window,
+            source_name,
+        )?;
         let fetched = fetch(source_name, source, profile, &key, window).await?;
         let analysis = Analysis {
             id,
@@ -545,23 +555,34 @@ pub fn parse_time(name: &'static str, text: &str) -> Result<Timestamp, AppError>
 }
 
 /// The window by mcp.md, "Time": none -> the last 24 hours; only `from` ->
-/// until now; only `to` -> 24 hours before it.
+/// until now; only `to` -> 24 hours before it. A source's `max_window`
+/// shortens the default span; a window the caller set wider is refused.
 fn window(
     from: Option<Timestamp>,
     to: Option<Timestamp>,
     now: Timestamp,
+    max: Option<SignedDuration>,
+    source: &ConfigText,
 ) -> Result<(Timestamp, Timestamp), AppError> {
     let day = SignedDuration::from_hours(24);
+    let span = max.map_or(day, |max| max.min(day));
     let (from, to) = match (from, to) {
         (Some(from), Some(to)) => (from, to),
         (Some(from), None) => (from, now),
-        (None, Some(to)) => (to - day, to),
-        (None, None) => (now - day, now),
+        (None, Some(to)) => (to - span, to),
+        (None, None) => (now - span, now),
     };
-    if from < to {
-        Ok((from, to))
-    } else {
-        Err(AppError::EmptyWindow)
+    if from >= to {
+        return Err(AppError::EmptyWindow);
+    }
+    let asked = to.duration_since(from);
+    match max {
+        Some(max) if asked > max => Err(AppError::WindowTooWide {
+            source: source.clone(),
+            asked,
+            max,
+        }),
+        _ => Ok((from, to)),
     }
 }
 
@@ -624,13 +645,14 @@ async fn fetch(
         source: name.clone(),
         step,
     };
+    let max_messages = source.max_messages();
     let SourceConfig::File(config) = source;
     let source = FileSource::new(config).map_err(|_| failed("configuration"))?;
     let request = Request {
         terms: urdr_source::terms(&profile.search, key),
         from: window.0,
         to: window.1,
-        max_messages: MAX_MESSAGES,
+        max_messages,
     };
     source
         .fetch(&request)
