@@ -102,18 +102,61 @@ Everything below the core is reduced to:
 
 Most log backends speak JSON over HTTP. A source is described by:
 
-- request: method, path, body template or query parameters;
-- escaping of the key, from a fixed built-in set: `lucene`, `logql`, `json`,
-  `sql-param`;
-- auth, from a built-in set: basic, bearer, header, cookie; secrets come from
-  the key store (threat-model.md), environment variables only as a fallback;
-  optional TLS certificate pinning;
+- request: `method`, `path`, `params`, fixed `headers`, and a JSON `body`
+  written as a TOML table;
+- the query language of `{query}`: `lucene`, `logql` or `sql`;
+- auth, from a built-in set: `basic`, `bearer`, `header`, `cookie`; secrets
+  come from the key store (threat-model.md), environment variables only as a
+  fallback; TLS with a private CA and key pins;
 - paging, from a built-in set: `offset` (Graylog, ClickHouse), `cursor`
   (OpenSearch `search_after`), `time` (Loki: move the window start to the
   last timestamp, drop duplicates at the boundary);
 - mapping of the response to normalized messages, as one jq expression
   (`jaq`). This is what makes the scheme general: nested or columnar
   responses are flattened without code.
+
+Values reach a request in two layers. The language escapes the profile's
+search terms into `{query}`, joined with OR:
+
+| Language | `contains` | `prefix` | `field` | `{key}` |
+|---|---|---|---|---|
+| `lucene` | `"v"`, a phrase | `v*`, every query character escaped | `path:"v"` | a term, escaped |
+| `logql` | one `\|~ "..."` regex alternative | the same (coarse; the core matches exactly) | falls back to `contains` | the body of a LogQL string |
+| `sql` | no `{query}`: the key goes as a parameter (`{key:String}` in the SQL, `param_key` in the URL) | falls back to `contains` | falls back to `contains` | the plain value, as a parameter only |
+
+LogQL escapes twice: RE2 first, then the string literal. The place adds the
+second layer: a parameter value is URL-encoded; a body is parsed as a tree
+and only its string leaves take placeholders, as JSON string content, so a
+value can never leave its string. A leaf that is exactly `{from}` or `{to}`
+becomes a number when `time_format` is `epoch_s`, `epoch_ms` or `epoch_ns`
+(Grafana and OpenSearch range queries want numbers); otherwise times are
+RFC 3339 in UTC. The path and headers take no placeholders at all, so
+nothing from a key or a log reaches them. Placeholders are `{query}`,
+`{key}`, `{from}` and `{to}` (paging adds its own); `{{` and `}}` are
+literal braces. A request that uses neither `{query}` nor `{key}` is refused:
+it would fetch every message.
+
+Auth secrets come from environment variables named after the source:
+`URDR_SOURCE_<NAME>_TOKEN` for `bearer`, `header` and `cookie`,
+`..._USER` and `..._PASSWORD` for `basic`, the name upper-cased with `-`
+as `_`. Two sources whose names give the same variables (`graylog-qa` and
+`graylog_qa`) are refused at load: credentials of one environment must never
+reach another. A missing variable is named in the error, never its value.
+Credentials over plain `http` are allowed only to localhost.
+
+The client never follows a redirect: a 3xx from a log backend is a
+configuration error, and following it could hand credentials to another
+host. It uses no proxy: `HTTPS_PROXY` and the like are ignored on purpose,
+and a proxy will be set only by an explicit field of the source, which does
+not exist yet. It has a `timeout` (default `30s`), and reads at most
+`max_page_bytes` (default 8 MiB) of a response, counted after decompression;
+a larger page is refused with a hint to lower the page size. TLS checks the
+chain against the system roots and `ca` (a private CA, or a self-signed
+certificate), and the host name; `pins` adds a list of SHA-256 hashes of the
+server key's SubjectPublicKeyInfo, as curl writes them (`sha256//<base64>`),
+one of which must match. The pin is checked in the TLS handshake, before any
+request is sent, and a list lets a key be rotated without downtime. Errors
+say which step failed and the HTTP status, never what the backend answered.
 
 Time paging has a trap: if more than `limit` messages share one timestamp,
 the window start does not move. The engine detects a page that does not
@@ -127,9 +170,13 @@ Example (Loki):
 type = "http"
 url = "https://loki.example"
 tz = "UTC"
+query = "logql"
+time_format = "epoch_ns"
+max_window = "7d"
+auth = { kind = "bearer" }          # URDR_SOURCE_LOKI_DEV_TOKEN
 request = { method = "GET", path = "/loki/api/v1/query_range",
-            params = { query = '{job=~".+"} |= {term}', direction = "forward" } }
-escape = "logql"
+            params = { query = '{{job=~".+"}} {query}', start = "{from}",
+                       end = "{to}", direction = "forward" } }
 paging = { time = { limit = 1000 } }
 map = '''
   .data.result[] | .stream as $s | .values[]

@@ -7,6 +7,7 @@
 pub mod catalog;
 pub mod config;
 pub mod error;
+pub mod http;
 pub mod path;
 pub mod pattern;
 pub mod profile;

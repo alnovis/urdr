@@ -124,9 +124,11 @@ the key store of phase 5.
 
 ## 4. HTTP sources (M)
 
-- Declarative HTTP source: request templates, escaping (`lucene`, `logql`,
-  `json`, `sql-param`), auth from the key store, TLS pinning, paging (offset,
-  cursor, time with the stall guard), `jaq` mapping, `tz`, request timeout.
+- Declarative HTTP source: request templates, query languages (`lucene`,
+  `logql`, `sql`) with the place adding URL or JSON escaping, auth from
+  environment variables until the key store, TLS with a CA and key pins, no
+  redirects, a page size limit, paging (offset, cursor, time with the stall
+  guard), `jaq` mapping, `tz`, request timeout.
 - Search by field, `filter_search`, `max_messages`, `max_window`. A source
   that falls back from a field search to `contains` says so in the header
   (the notice arrives with the first HTTP source).

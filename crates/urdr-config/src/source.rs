@@ -1,5 +1,4 @@
-//! Source config (docs/sources.md). The file source only so far; HTTP
-//! sources come with phase 4.
+//! Source config (docs/sources.md): files and declarative HTTP.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -7,6 +6,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::http::{HttpSource, env_prefix};
 use crate::pattern;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -20,6 +20,7 @@ struct SourcesFile {
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Source {
     File(FileSource),
+    Http(Box<HttpSource>),
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -46,7 +47,7 @@ fn utc() -> String {
 /// The messages one fetch may return unless a source sets its own.
 pub const MAX_MESSAGES: usize = 10_000;
 
-fn default_max_messages() -> usize {
+pub(crate) fn default_max_messages() -> usize {
     MAX_MESSAGES
 }
 
@@ -54,12 +55,14 @@ impl Source {
     pub fn max_messages(&self) -> usize {
         match self {
             Source::File(file) => file.max_messages,
+            Source::Http(http) => http.max_messages,
         }
     }
 
     pub fn max_window(&self) -> Option<Span> {
         match self {
             Source::File(file) => file.max_window,
+            Source::Http(http) => http.max_window,
         }
     }
 }
@@ -113,9 +116,22 @@ pub enum SourceError {
 pub fn sources_from_toml(text: &str) -> Result<BTreeMap<String, Source>, SourceError> {
     let file: SourcesFile = toml::from_str(text).map_err(|e| SourceError::Toml(e.to_string()))?;
     let mut problems = Vec::new();
+    // Credentials of one environment must never reach another: two sources
+    // whose names give the same environment variables are refused.
+    let mut prefixes: BTreeMap<String, &str> = BTreeMap::new();
     for (name, source) in &file.source {
-        let Source::File(file_source) = source;
-        file_source.check(name, &mut problems);
+        match source {
+            Source::File(file_source) => file_source.check(name, &mut problems),
+            Source::Http(http) => {
+                http.check(name, &mut problems);
+                if let Some(other) = prefixes.insert(env_prefix(name), name) {
+                    problems.push(format!(
+                        "sources {other} and {name} read the same environment variables {}_*; rename one",
+                        env_prefix(name)
+                    ));
+                }
+            }
+        }
     }
     if problems.is_empty() {
         Ok(file.source)
@@ -186,9 +202,13 @@ mod tests {
             "#,
         )
         .unwrap();
-        let Source::File(saved) = &sources["saved"];
+        let Source::File(saved) = &sources["saved"] else {
+            panic!("a file source");
+        };
         assert_eq!(saved.tz, "UTC");
-        let Source::File(app) = &sources["app"];
+        let Source::File(app) = &sources["app"] else {
+            panic!("a file source");
+        };
         assert_eq!(app.format, FileFormat::Lines);
     }
 

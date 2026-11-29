@@ -646,7 +646,11 @@ async fn fetch(
         step,
     };
     let max_messages = source.max_messages();
-    let SourceConfig::File(config) = source;
+    let config = match source {
+        SourceConfig::File(config) => config,
+        // Wired with the response mapping of the next step.
+        SourceConfig::Http(_) => return Err(failed("fetching over HTTP, not available yet")),
+    };
     let source = FileSource::new(config).map_err(|_| failed("configuration"))?;
     let request = Request {
         terms: urdr_source::terms(&profile.search, key),

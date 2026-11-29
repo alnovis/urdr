@@ -116,8 +116,19 @@ enum ProfileCommand {
 /// urdr's own logs go to stderr (stdout is the MCP channel in stdio mode),
 /// at the level of `URDR_LOG`, by default `warn`.
 fn logs() {
-    let filter = tracing_subscriber::EnvFilter::try_from_env("URDR_LOG")
+    let mut filter = tracing_subscriber::EnvFilter::try_from_env("URDR_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    // The HTTP stack logs requests at debug and trace; whatever URDR_LOG
+    // says, it stays at warn, so headers never reach the logs.
+    for directive in [
+        "reqwest=warn",
+        "hyper=warn",
+        "hyper_util=warn",
+        "h2=warn",
+        "rustls=warn",
+    ] {
+        filter = filter.add_directive(directive.parse().expect("a fixed directive"));
+    }
     tracing_subscriber::fmt()
         .with_env_filter(filter)
         .with_writer(std::io::stderr)

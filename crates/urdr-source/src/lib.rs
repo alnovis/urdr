@@ -6,7 +6,9 @@
 //! `urdr-sanitize`, `urdr-engine` or `urdr-render`.
 
 pub mod file;
+pub mod http;
 pub mod level;
+pub mod query;
 pub mod time;
 
 use jiff::Timestamp;

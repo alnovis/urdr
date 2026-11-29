@@ -24,22 +24,31 @@ urdr-sanitize = { path = "crates/urdr-sanitize", version = "0.1.0" }
 urdr-source = { path = "crates/urdr-source", version = "0.1.0" }
 
 base64 = "0.22.1"
+flate2 = "1.1.11"
 clap = { version = "4.6.10", features = ["derive"] }
 getrandom = "0.4.3"
 hmac = "0.12.1"
 insta = "1.49.0"
 jiff = { version = "1.0.3", features = ["serde"] }
+log = { version = "0.4.35", features = ["std"] }
 percent-encoding = "2.3.2"
 # Pinned: its metadata decides phone tokens (obfuscation.md, "Token scheme version").
 phonenumber = "=0.3.10"
 proptest = "1.11.0"
+rcgen = "0.13.2"
 regex = "1.13.2"
+# rustls with ring: no C build (aws-lc-rs), and our own verifier for pins.
+reqwest = { version = "0.13.2", default-features = false, features = ["gzip", "query", "rustls-no-provider"] }
+rustls = { version = "0.23.43", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-native-certs = "0.8.4"
+rustls-pki-types = "1.15.1"
 regex-syntax = "0.8.12"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10.9"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["rt"] }
+tokio-rustls = { version = "0.26.5", default-features = false, features = ["ring", "tls12"] }
 toml = "1.2.3"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["env-filter", "fmt", "std"] }
