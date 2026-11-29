@@ -36,11 +36,12 @@ For every message and every string that reaches output:
    listed, see "Allow-list paths".
 5. **Detectors and path categories** replace values with token nodes, `<key>`
    or `<opaque>`.
-6. **Render** from the tree only. The encoded source of a decoded value
-   reaches output only when decoding found nothing to change -- no structure
-   and no detected value (see "Decoding candidates") -- so an allowlist cannot
-   be bypassed by keys that stay inside base64. Token nodes become text here;
-   data blocks escape their closing delimiter (mcp.md, "Sanitizing").
+6. **Render** from the tree only. The encoded source of a decoded value never
+   reaches output: the model reads base64 and URL encoding almost as plain
+   text, so an original left in the output would carry everything detectors
+   cannot catch (names, addresses, keys not allowed). The sanitized tree has
+   no node that could hold one. Token nodes become text here; data blocks
+   escape their closing delimiter (mcp.md, "Sanitizing").
 
 Tokens, `<key>` and `<opaque>` are tree nodes until step 6, so step 3 cannot
 touch them. Strings from the analysis lane -- group values in labels, service
@@ -170,17 +171,18 @@ Every run of 8 or more base64 characters (6 decoded bytes, `a@b.co`) is tried.
 The threshold sits far below the opaque detector's 20 characters on purpose:
 `+79135551234` is 16 characters in base64.
 
-- **Decodes to printable UTF-8** (at least 90% printable characters): the
-  text goes through decoding and detectors like any other. If it holds a
-  detected value or structure (JSON), output shows the decoded tree with its
-  tokens. If it holds neither, the original string stays: it tells the model
-  nothing the decoded text would not, and an identifier that decodes to
-  printable text by chance keeps its readable form.
-- **Decodes to binary bytes:** the printable runs inside the bytes (as
-  `strings` finds them) go through the detectors. A hit replaces the whole
-  run with `<opaque>`; otherwise the original string stays.
-  `NullPointerException` and `OrderServiceImpl` are valid base64 that decodes
-  to binary bytes, and they stay as they are.
+- **Decodes to printable UTF-8** (at least 90% printable characters): it is a
+  candidate. Output shows its decoded tree after the allowlist and detectors,
+  never the original.
+- **Decodes to binary bytes:** it is not a candidate and stays text for the
+  ordinary detectors. `NullPointerException` and `OrderServiceImpl` are valid
+  base64 that decodes to binary bytes, and they pass as they are; a long
+  binary blob (binary protobuf without a schema, an archive) is caught by the
+  opaque detector by length and entropy and becomes `<opaque>` whole. The
+  printable runs inside the bytes (as `strings` finds them) only feed the
+  counts in the header, never the decision what to output.
+- **Still decodable at depth 3:** a string that decodes to printable text
+  after three layers becomes `<opaque>`; no deeper layer is tried.
 - High-entropy strings of 20 characters and more still become `<opaque>`
   (see "Tokens"), whatever they decode to.
 
@@ -189,7 +191,8 @@ values read): of about 600 000 runs of 6 to 11 decoded bytes, none decoded to
 printable text, although random bytes would have given about 600, because
 identifiers made of letters decode to invalid UTF-8; printable results of any
 length were three distinct values, none with a detected value inside. So the
-low threshold costs no readability. Turning every binary result into
+low threshold costs no readability, and replacing a candidate by its decoded
+form does not turn ordinary words into garbage. Turning every binary result into
 `<opaque>` was rejected by the same count: runs with digits and both cases
 alone gave about 28 000 occurrences the entropy rule does not catch, mostly
 short identifiers in three fields; whether such a field may pass is the
@@ -391,7 +394,10 @@ A fixture with planted values of every category and a test that runs every
 tool over it and fails if any planted value appears in any output, including
 error texts. It covers:
 
-- encoded values (URL, escaped JSON, base64, nested, and past depth 3);
+- encoded values (URL, escaped JSON, base64, nested), and a value encoded
+  four times, which must come out as `<opaque>`, neither the value nor any
+  of its encoded forms;
+- `text = "rules-only"`: not a single data block in the output;
 - spelling variants of one value, which must give one token;
 - hidden characters inside values: zero-width, bidi, also URL-encoded;
 - homoglyphs and digits of other scripts (full-width, Arabic-Indic,

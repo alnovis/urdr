@@ -86,42 +86,30 @@ difference in the divergence file.
 
 ## 3. Sanitizing (L)
 
-- `urdr-model`: `Tree<T>` and the node kinds the sanitizer needs (an
-  original next to its decoded form, printable runs of a binary result, text
-  mixed with decoded payloads), designed together with their consumer.
-- `urdr-decode`: URL encoding, JSON escapes, base64 by the decided rules,
-  JSON inside text, depth 3, the Unicode step after every layer. Patterns of
-  profiles still run over the normalized source text; the tree feeds only
-  paths and the output lane, so phase 2 snapshots stay as they are.
-- `urdr-sanitize`: `SafeText` and `safe_format!`; forged-token escaping;
-  allowlist with `*`; built-in detectors with Unicode classes and digits of
-  any script; checksum primitives; canonical forms; HMAC tokens with 48 bits
-  and extension on collision; epochs; `<key>`; `<opaque>`; `text =
-  "rules-only"`.
-- Sanitizing of `Report<Raw>` by origin: group types, categories, `text`.
-- `[[category]]` in config, and the `key_category` checks of `urd profile
-  check` (the category exists, the example passes its detector, a
-  `credential` category cannot start locally, a warning when detectors hit an
-  example without `key_category`).
-- Row links: `row_links` in its own module of `urdr-app`, a pure function of
-  the sanitized report and messages over tokens of the `correlate`
-  categories.
-- `urd profile test`: golden output of a profile over its file fixture,
-  sanitized and rendered.
-- `urdr-render`: section order, budget, truncation lines, data blocks with the
-  closing delimiter escaped, message cards.
-- `urdr-app` (first part): session, handles, byte-bounded cache;
-  `timeline`, `messages`, `message` over the file source.
-- CLI: `urd timeline`, `urd messages`, `urd message`.
-- Canary fixture covering every category, encodings, spelling variants,
-  homoglyphs, digits of other scripts, full-width angle brackets, forged
-  tokens, injected instructions in fields that reach labels; the test checks
-  output, error texts and logs.
-- Property tests and fuzz targets for decode and sanitize.
+| # | Step | Crate | Check |
+|---|---|---|---|
+| 1 | `Tree<T>` and the node kinds the sanitizer needs: objects, arrays, text, numbers; text joined with decoded payloads; a decoded payload with its original (raw tree only: the sanitized tree has no variant that can hold an original); a payload to be output as `<opaque>` (past depth 3, or a payload that did not decode), with its original for the token. A string that decodes to binary bytes stays text; its printable runs only feed header counts, kept by the decoder | `urdr-model` | unit tests of construction, traversal, `map` |
+| 2 | Decoding: JSON inside text (the common case in the QA sample), JSON escapes, URL, base64 by the decided rules, depth 3, the Unicode step after every layer; `Input::value` moves onto the tree, rules stay as they are | `urdr-decode`, `urdr-engine` | unit tests; a test that patterns run over the normalized source text (a `\"` in the body, a rule matching only the unparsed form); phase 2 snapshots unchanged; a local run over the QA sample: no panic, decoding twice changes nothing |
+| 3 | Config: `[[category]]` (regex, checksum, canonical form, class), the path type with `*` and `[]`, `allow`, `[categories]`, `text = "rules-only"` | `urdr-config` | schema and error tests |
+| 4 | Sanitizer core: `SafeText` and `safe_format!`; tokens (48 bits, extended on a collision within one response, `master -> epoch_key = HMAC(master, epoch_id)` with a random master per process until the key store of phase 5); canonical forms; checksums (Luhn, mod-97, weighted) | `urdr-sanitize` | unit tests; spelling variants give one token |
+| 5 | Built-in detectors: email with `\p{L}`; phone (`phonenumber`): `+`, phone-shaped separators, or valid for `phone_region` with the national prefix, never bare digits, detection without `phone_region` and canonical form then just digits; card, IBAN, JWT, bearer, connection string, `opaque` for long high-entropy and hex strings; priorities and overlaps, `<key>`, forged-token escaping on text nodes | `urdr-sanitize` | a test per detector, homoglyphs and digits of other scripts included |
+| 6 | Sanitizing the tree: allow-lists by path with `*`, categories by path, the output rules of decoding candidates (obfuscation.md: decoded printable text is output as its filtered tree and never as the original; a binary result is not a candidate; past depth 3 `<opaque>`), `SafeMessage`; `text = "rules-only"` gives no message text at all | `urdr-sanitize` | tests; a local run over the QA sample with counts by field name |
+| 7 | Sanitizing `Report<Raw>` by origin: group types (`<invalid>`), `<key>`, services, fields | `urdr-sanitize` | a test per origin |
+| 8 | `[[category]]` checks and `key_category` in `urd profile check` (the category exists, the example passes its detector, a `credential` category cannot start locally, a warning when detectors hit an example without `key_category`) | `urdr-config`, `urdr` | CLI tests |
+| 9 | Rendering: section order; columns (templates, `enum`, `money`, `default`); the trace with `start`, `-`, `skew?`, `rejected`, `(ambiguous)`; checks; budget and truncation lines; data blocks with the closing delimiter escaped; message cards; `text = "rules-only"` without data blocks | `urdr-render` | `insta` snapshots |
+| 10 | The app: session (epoch, tokens, token map), handles, byte-bounded cache, `timeline`, `messages`, `message` over the file source, `row_links` in its own module; error texts from fixed templates (mcp.md, "Errors"), a backend's error body never passed on | `urdr-app` | scenario tests, error texts included |
+| 11 | CLI: `urd timeline`, `urd messages`, `urd message`, `urd profile test` (golden); golden output of the store profile | `urdr` | CLI and golden tests |
+| 12 | Canary fixture (obfuscation.md, "Check: the canary fixture"), a value encoded four times, a `rules-only` run with no data block; the test covers output, error texts and urdr's logs (`tracing`) | `fixtures/canary`, `urdr` | acceptance check 2 |
+| 13 | Property tests (`proptest`) and `cargo-fuzz` targets for decoding and sanitizing | `fuzz/` | an hour of fuzzing without findings, run by a person |
+
+The QA sample of other services (counts only, data in the work repository)
+is read by a local `xtask` subcommand, like parity.
 
 Done when: acceptance check 2 passes; fuzzing runs an hour without findings.
 **First release, 0.1.0**: a sanitizing CLI over log files. It claims `urdr`
-and the `urdr-*` names with genuine functionality.
+and the `urdr-*` names with genuine functionality. Its README says that
+tokens cannot be revealed yet: the master secret is random per process until
+the key store of phase 5.
 
 ## 4. HTTP sources (M)
 
