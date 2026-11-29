@@ -7,17 +7,18 @@
 mod checks;
 mod entity;
 mod identity;
+mod input;
 mod rule;
 mod trace;
 
-use std::borrow::Cow;
+use input::Input;
+
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
 use urdr_config::pattern;
 use urdr_config::profile::{self, Bind, Create, Profile};
 use urdr_config::template::{Piece, pieces};
-use urdr_decode::unicode::normalize;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::raw::{Origin, Raw};
@@ -88,24 +89,16 @@ impl<'p> Engine<'p> {
     pub fn run(&self, messages: Vec<Message>) -> Report<Raw> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
-        let normalized: Vec<Cow<str>> = messages.iter().map(|m| normalize(&m.text)).collect();
-        let texts: Vec<&str> = normalized.iter().map(|t| capped(t)).collect();
-        let cut = normalized
+        let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m)).collect();
+        let cut = inputs.iter().filter(|i| i.cut()).count();
+        let matched: Vec<Option<(usize, Groups)>> =
+            inputs.iter().map(|i| self.first_rule(i)).collect();
+        let mentions: Vec<Vec<Groups>> = inputs
             .iter()
-            .zip(&texts)
-            .filter(|(full, matched)| full.len() != matched.len())
-            .count();
-        let matched: Vec<Option<(usize, Groups)>> = messages
-            .iter()
-            .zip(&texts)
-            .map(|(m, text)| self.first_rule(&m.service, text))
-            .collect();
-        let mentions: Vec<Vec<Groups>> = texts
-            .iter()
-            .map(|text| {
+            .map(|i| {
                 self.entity
                     .as_ref()
-                    .map(|e| e.mentions(text))
+                    .map(|e| e.mentions(i.text()))
                     .unwrap_or_default()
             })
             .collect();
@@ -227,11 +220,11 @@ impl<'p> Engine<'p> {
     }
 
     /// The first rule that applies decides what the message is.
-    fn first_rule(&self, service: &str, text: &str) -> Option<(usize, Groups)> {
+    fn first_rule(&self, input: &Input) -> Option<(usize, Groups)> {
         self.rules
             .iter()
             .enumerate()
-            .find_map(|(i, r)| r.groups(service, text).map(|g| (i, g)))
+            .find_map(|(i, r)| r.groups(input).map(|g| (i, g)))
     }
 
     /// The fixed rule among rows of the same entity: a rejection goes to the
@@ -305,18 +298,6 @@ impl<'p> Engine<'p> {
     fn same(&self, a: &Groups, b: &Groups) -> bool {
         identity::same(a, b, &self.profile.row.identity, &self.profile.types)
     }
-}
-
-/// The text cut to `MATCH_LIMIT` bytes at a character boundary.
-fn capped(text: &str) -> &str {
-    if text.len() <= MATCH_LIMIT {
-        return text;
-    }
-    let mut end = MATCH_LIMIT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
 }
 
 fn distinct(mentions: &[Groups]) -> Vec<&Groups> {

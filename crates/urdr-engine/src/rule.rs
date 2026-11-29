@@ -7,6 +7,7 @@ use urdr_config::pattern;
 use urdr_config::profile::{self, Role};
 
 use crate::EngineError;
+use crate::input::Input;
 
 pub(crate) struct Rule {
     service: Option<String>,
@@ -63,11 +64,12 @@ impl Rule {
     }
 
     /// The named groups of the match and the first match of every field
-    /// regex in `text`, or `None` when the rule does not apply.
-    pub(crate) fn groups(&self, service: &str, text: &str) -> Option<BTreeMap<String, String>> {
-        if self.service.as_ref().is_some_and(|s| s != service) {
+    /// regex, or `None` when the rule does not apply.
+    pub(crate) fn groups(&self, input: &Input) -> Option<BTreeMap<String, String>> {
+        if self.service.as_ref().is_some_and(|s| s != input.service()) {
             return None;
         }
+        let text = input.text();
         let caps = self.pattern.captures(text)?;
         let mut groups: BTreeMap<String, String> = self
             .pattern

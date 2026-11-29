@@ -256,6 +256,13 @@ seconds. Messages are capped before matching (default 64 KB, the cut is
 marked), and patterns are built with `RegexBuilder::size_limit` and
 `dfa_size_limit`.
 
+Every pattern of a profile -- `match`, regex `fields`, the entity, `each` --
+runs over the message text after the Unicode step (obfuscation.md,
+"Pipeline"), which is the text a profile author sees in the logs; decoded
+payloads (unescaped JSON, base64, URL encoding) are reached only through
+paths, never by these patterns. Decoding added to the pipeline therefore
+never shifts what a pattern matches.
+
 ## Tools for profile authors
 
 This is where outside users come in, so it gets its own tooling:
