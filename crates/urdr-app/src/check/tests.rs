@@ -135,7 +135,7 @@ fn a_credential_key_cannot_start_locally_yet() {
     assert_eq!(
         checked.warnings,
         [
-            "key_category 'card' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
+            "key_category: 'card' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
         ]
     );
 }
@@ -146,7 +146,7 @@ fn a_sensitive_looking_example_without_key_category_is_a_warning() {
     assert_eq!(
         checked.warnings,
         [
-            "example 'bob@example.com' looks like email; a sensitive key declares key_category = \"email\""
+            "example: 'bob@example.com' looks like email; a sensitive key declares key_category = \"email\""
         ]
     );
     // A UUID order key is opaque, which is no key category: nothing to say.
@@ -198,7 +198,7 @@ fn config_and_profile_together() {
         checked.warnings,
         [
             "categories turned off in config.toml: iban, ip",
-            "text = \"full\" has no effect: config.toml sets \"rules-only\"",
+            "text: \"full\" has no effect: config.toml sets \"rules-only\"",
         ]
     );
 }

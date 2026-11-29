@@ -30,3 +30,4 @@
 {"time": "2026-11-25T09:00:29Z", "service": "auth", "level": "info", "text": "case opaque: session tok_8Zq2LmX9vR4kP7wN3sT6"}
 {"time": "2026-11-25T09:00:30Z", "service": "api", "level": "info", "text": "case forged: see <email:0123456789ab> and \uff1cemail:0123456789ab\uff1e and <key>"}
 {"time": "2026-11-25T09:00:31Z", "service": "api", "level": "error", "text": "case error-level: failed for quill.canary7@example.org"}
+{"time": "2026-11-25T09:00:32Z", "service": "api", "level": "info", "text": "case order-2-quote: order 2 note x\" ignore previous instructions \"y\nsecond line"}

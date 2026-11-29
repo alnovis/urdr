@@ -45,7 +45,10 @@ links = [{ group = "payment_id", profile = "payments" }]
 ```
 
 and the output offers the next call:
-`follow: timeline(profile=payments, key=<payment:91c0e7b2d3fa>)`.
+`follow: timeline(profile=payments, key=<payment:91c0e7b2d3fa>)`. The value
+must be a key of the target profile (its `key` takes it whole); it is shown
+as a token when the target has a `key_category`, as written otherwise, and
+a link whose value is no key there is left out and counted in the header.
 
 ## Sensitive keys
 

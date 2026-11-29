@@ -50,7 +50,7 @@ fn every_problem_is_reported_with_exit_code_1() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{stderr}");
-    assert!(lines[0].ends_with("example '10a2' does not match key '^\\d{1,20}$'"));
+    assert!(lines[0].ends_with("example: '10a2' does not match key '^\\d{1,20}$'"));
     assert!(lines[1].contains("group 'detail' reaches output without a type"));
 }
 
@@ -112,6 +112,67 @@ fn the_default_config_is_found_in_the_config_directory() {
 }
 
 #[test]
+fn a_missing_link_target_fails_inside_the_catalog_and_warns_outside() {
+    let dir = config_dir("links", "");
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    let inside = dir.join("profiles/store.toml");
+    std::fs::copy(store(), &inside).unwrap();
+    let dir_arg = dir.to_str().unwrap();
+    let out = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        dir_arg,
+        inside.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    let line = format!(
+        "links: target profile 'payments' not found in {}",
+        dir.join("profiles").display()
+    );
+    assert!(
+        text(&out.stderr).contains(&format!(": {line}")),
+        "{}",
+        text(&out.stderr)
+    );
+
+    let outside = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        dir_arg,
+        store().to_str().unwrap(),
+    ]);
+    assert_eq!(outside.status.code(), Some(0));
+    assert!(text(&outside.stderr).contains(&format!(": warning: {line}")));
+    let strict = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        dir_arg,
+        "--deny-warnings",
+        store().to_str().unwrap(),
+    ]);
+    assert_eq!(strict.status.code(), Some(1));
+
+    // With the target in place the check passes inside the catalog too.
+    std::fs::write(
+        dir.join("profiles/payments.toml"),
+        "key = '^pay-[0-9]+$'\nexample = \"pay-71\"\n[[rule]]\nservice = \"payment-api\"\n\
+         match = '^stored'\nbind = \"follows\"\noutcome = \"note\"\nlabel = \"stored\"\n",
+    )
+    .unwrap();
+    let out = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        dir_arg,
+        inside.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
+#[test]
 fn config_problems_and_combined_checks_fail() {
     let config = config_dir("bad-config", "[categories]\n\"buyer\" = \"street\"\n");
     let out = urd(&[
@@ -123,9 +184,9 @@ fn config_problems_and_combined_checks_fail() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        text(&out.stderr).lines().next().unwrap(),
         format!(
-            "{}: categories: 'buyer': category 'street' is not declared\n",
+            "{}: categories: 'buyer': category 'street' is not declared",
             config.join("config.toml").display()
         )
     );

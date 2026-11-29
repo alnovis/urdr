@@ -106,6 +106,7 @@ fn shown(value: &SafeValue) -> String {
         SafeValue::Key => "<key>".into(),
         SafeValue::Invalid => "<invalid>".into(),
         SafeValue::Omitted => "(omitted)".into(),
+        SafeValue::Untyped => "(untyped)".into(),
     }
 }
 
@@ -157,7 +158,7 @@ fn a_category_type_gives_a_token_or_the_key() {
 
 #[test]
 fn a_group_without_a_type_is_omitted() {
-    assert_eq!(show(CONFIG, group("anything", "till")).0, "(omitted)");
+    assert_eq!(show(CONFIG, group("anything", "till")).0, "(untyped)");
 }
 
 #[test]

@@ -64,7 +64,7 @@ pub(crate) fn value(value: &SafeValue, widths: &Widths) -> SafeText {
                 SafeText::default()
             };
             if *quoted {
-                safe_format!("\"", text, ellipsis, "\"")
+                safe_format!("\"", text.escaped_for_quotes(), ellipsis, "\"")
             } else {
                 safe_format!(text, ellipsis)
             }
@@ -72,7 +72,8 @@ pub(crate) fn value(value: &SafeValue, widths: &Widths) -> SafeText {
         SafeValue::Token(token) => widths.text(token),
         SafeValue::Key => SafeText::literal("<key>"),
         SafeValue::Invalid => SafeText::literal("<invalid>"),
-        SafeValue::Omitted => SafeText::default(),
+        SafeValue::Omitted => SafeText::literal("<omitted>"),
+        SafeValue::Untyped => SafeText::default(),
     }
 }
 

@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use regex::Regex;
 use serde_json::Number;
 use urdr_config::config::{Config, TextMode};
 use urdr_config::path::{Part, Path};
@@ -93,6 +94,16 @@ pub struct Sanitizer<'a> {
     pub(crate) types: BTreeMap<String, GroupType>,
     pub(crate) text: TextMode,
     pub(crate) key: Option<NormText>,
+    pub(crate) links: BTreeMap<String, LinkTarget>,
+}
+
+/// What a link's value must be to be printed: a key of the target profile.
+#[derive(Debug, Clone)]
+pub struct LinkTarget {
+    /// The target profile's key format, matched against the whole value.
+    pub key: Regex,
+    /// The target's `key_category`: its key is printed as a token of it.
+    pub category: Option<String>,
 }
 
 impl<'a> Sanitizer<'a> {
@@ -134,7 +145,15 @@ impl<'a> Sanitizer<'a> {
             types: profile.types.clone(),
             text: config.text_for(profile),
             key: key.map(NormText::new),
+            links: BTreeMap::new(),
         })
+    }
+
+    /// The configured targets of the profile's links, by profile name; a
+    /// link to a profile not given here is not printed.
+    pub fn with_links(mut self, links: BTreeMap<String, LinkTarget>) -> Self {
+        self.links = links;
+        self
     }
 
     /// `text` and `fields` are the decoded text and fields of `message`;

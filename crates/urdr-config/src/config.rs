@@ -26,7 +26,7 @@ pub const BUILT_IN: &[&str] = &[
 ];
 
 /// Marks the output writes by itself; no category can have these names.
-pub const MARKS: &[&str] = &["key", "invalid", "start"];
+pub const MARKS: &[&str] = &["key", "invalid", "start", "omitted"];
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]

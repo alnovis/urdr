@@ -309,6 +309,49 @@ value = "{seq}"
     );
 }
 
+/// The store timeline with a `payments` profile of `head` in the catalog.
+fn with_payments(head: &str) -> String {
+    let payments = format!(
+        "{head}\n\n[[rule]]\nservice = \"payment-api\"\nmatch = '^stored'\n\
+         bind = \"follows\"\noutcome = \"note\"\nlabel = \"stored\"\n"
+    );
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    let mut app = App::new(
+        catalog(&fixture, &[("payments", &payments)]),
+        Tokenizer::new(b"master", [7; 8]),
+    )
+    .unwrap();
+    text(app.timeline(&request("store", "1042")))
+}
+
+#[test]
+fn a_link_value_is_printed_as_a_key_of_its_target() {
+    let page = with_payments("key = '^pay-[0-9]+$'\nexample = \"pay-71\"");
+    assert!(
+        page.contains("follow: timeline(profile=payments, key=pay-71) for r1\n"),
+        "{page}"
+    );
+    assert!(!page.contains("links dropped"), "{page}");
+}
+
+#[test]
+fn a_link_value_that_is_no_key_of_its_target_is_dropped_and_counted() {
+    let page = with_payments("key = '^pay-[0-9]$'\nexample = \"pay-7\"");
+    assert!(!page.contains("follow: "), "{page}");
+    assert!(page.contains("links dropped 2"), "{page}");
+}
+
+#[test]
+fn a_link_to_a_sensitive_key_is_a_token() {
+    let page =
+        with_payments("key = '^pay-[0-9]+$'\nexample = \"pay-71\"\nkey_category = \"email\"");
+    assert!(
+        page.contains("follow: timeline(profile=payments, key=<email:"),
+        "{page}"
+    );
+    assert!(!page.contains("key=pay-71"), "{page}");
+}
+
 #[test]
 fn search_terms_choose_what_is_fetched() {
     // 22 messages in the window; 19 mention the key, the rest are another

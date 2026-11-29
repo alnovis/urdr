@@ -48,7 +48,7 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
                 .collect();
             for category in found {
                 checked.warnings.push(format!(
-                    "example '{example}' looks like {category}; a sensitive key declares key_category = \"{category}\""
+                    "example: '{example}' looks like {category}; a sensitive key declares key_category = \"{category}\""
                 ));
             }
         }
@@ -68,7 +68,7 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
     if profile.text == Some(TextMode::Full) && config.text == Some(TextMode::RulesOnly) {
         checked
             .warnings
-            .push("text = \"full\" has no effect: config.toml sets \"rules-only\"".into());
+            .push("text: \"full\" has no effect: config.toml sets \"rules-only\"".into());
     }
     checked
 }
@@ -119,7 +119,7 @@ fn key_category(
     }
     if config.class_of(category) == Some(Class::Credential) {
         checked.warnings.push(format!(
-            "key_category '{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
+            "key_category: '{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
         ));
     }
 }

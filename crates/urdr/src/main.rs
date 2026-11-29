@@ -363,6 +363,9 @@ fn profile_check(dir: Option<&Path>, file: &Path, deny_warnings: bool) -> ExitCo
             None
         }
     };
+    if let Some(profile) = &profile {
+        link_targets(dir, file, profile, &mut problems, &mut warnings);
+    }
     if let (Some(config), Some(profile)) = (&config, &profile) {
         let checked = check::check(config, profile);
         problems.extend(
@@ -386,6 +389,53 @@ fn profile_check(dir: Option<&Path>, file: &Path, deny_warnings: bool) -> ExitCo
     }
     println!("{shown}: ok");
     ExitCode::SUCCESS
+}
+
+/// Link targets missing from `profiles/` of the config directory: an error
+/// for a file inside it, which is the configuration as it runs; a warning
+/// for a file checked before it is put there.
+fn link_targets(
+    explicit: Option<&Path>,
+    file: &Path,
+    profile: &Profile,
+    problems: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(profiles) = config_dir(explicit).ok().map(|dir| dir.join("profiles")) else {
+        return;
+    };
+    let names: Vec<String> = std::fs::read_dir(&profiles)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+                .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let inside = file
+        .canonicalize()
+        .ok()
+        .and_then(|f| f.parent().map(Path::to_path_buf))
+        .zip(profiles.canonicalize().ok())
+        .is_some_and(|(parent, dir)| parent == dir);
+    let shown = file.display();
+    for link in &profile.links {
+        if names.iter().any(|n| n == link.profile.as_str()) {
+            continue;
+        }
+        let line = format!(
+            "target profile '{}' not found in {}",
+            link.profile,
+            profiles.display()
+        );
+        if inside {
+            problems.push(format!("{shown}: links: {line}"));
+        } else {
+            warnings.push(format!("{shown}: warning: links: {line}"));
+        }
+    }
 }
 
 /// 0 when the output equals expected.txt (or was written with `--update`),

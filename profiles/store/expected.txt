@@ -1,5 +1,6 @@
 handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1
 key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 19 messages
+sanitized: links dropped 2
 
 ## Checks
 Repeated receipt numbers: 418 (7) in r2, r3; differ: total
@@ -33,10 +34,6 @@ r4   7     cash     9.00   <key>_7_421
 r5   7     card     4.50   <key>_7_422
 r6   8     voucher  3.00   <key>_8_5
   m18 rejected order is deduplicated
-
-## Row links
-follow: timeline(profile=payments) for r1 -- key hidden: its group has no type
-follow: timeline(profile=payments) for r2, r3 -- key hidden: its group has no type
 
 ## Services
 order-api 9 | ledger-etl 6 | dedup-worker 4

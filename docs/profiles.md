@@ -33,7 +33,7 @@ frozen (see "Validation").
 | Stages | `stages`; `stage` on a rule | Expected order of stages (services, or steps a rule names); used by `missing` and `latency`; the first columns of the trace (see "Trace") |
 | Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `category`, `missing`, `latency`; `rejected` and levels always on |
 | Row links | `correlate` | Which token categories are reported across rows |
-| Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call |
+| Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
 
 A message is tried against the rules in profile order, and the first rule
@@ -82,7 +82,7 @@ label, a column or a check reaches output only if `[types]` says what it is:
 |---|---|
 | `int` | An integer: an optional sign and ASCII digits, of any length (a 20-digit key is an integer), kept as written |
 | `decimal` | A decimal number, `-?[0-9]+(\.[0-9]+)?`; a comma as the decimal separator (`123,45`) is not accepted. `format.money` is for integers in minor units, this is for amounts written with a point |
-| `text` | An explicit allow: the value goes through detectors, quoted and capped at 80 visible characters, tokens counted at their widest and never cut; omitted in `text = "rules-only"` |
+| `text` | An explicit allow: the value goes through detectors, quoted and capped at 80 visible characters, tokens counted at their widest and never cut; inside the quotes `"`, `\`, newline, tab and carriage return are escaped as JSON escapes them, so a value cannot close its quotes or start a line; written `<omitted>` in `text = "rules-only"` |
 | `{ category = "name" }` | A token of that category, or `<key>` when it is the requested key |
 
 An `int` or `decimal` value still goes through the detectors: a card number
@@ -93,9 +93,11 @@ Strings of the profile that output prints as written -- label templates,
 rule categories and stages, rule services, `stages`, `compare` names, check
 categories, linked profile names -- must hold no control, bidi or
 zero-width character and nothing that reads as a token (`<name:hex>`,
-`<key>`, `<invalid>`); `urd profile check` rejects them, so a template copied
-from a log carries neither into output. A group used only for identity, binding, filters, `links` or
-`compare` needs no type: its value does not reach output. `urd profile check`
+`<key>`, `<invalid>`, `<omitted>`); `urd profile check` rejects them, so a template copied
+from a log carries neither into output. A group used only for identity, binding, filters or
+`compare` needs no type: its value does not reach output. A group of
+`links` needs none either: the target profile types it (the Links row of
+the table above). `urd profile check`
 rejects a profile in which a group without a type reaches a label, a column
 or a check.
 
@@ -326,7 +328,9 @@ This is where outside users come in, so it gets its own tooling:
   its own line, 2 when a file cannot be read; `--deny-warnings` makes
   warnings fail too, for CI. A TOML error is printed as
   `path:line:column: message`; a problem found after parsing as
-  `path: place: message`.
+  `path: place: message`, where the place is logical (`rule 3 label`,
+  `column 'Till' value`, `check 2 from`, `example`, `key_category`) until
+  positions arrive (plan.md, phase 6).
   - Problems: schema with `deny_unknown_fields`, regex compilation, the
     example key against `key`, fixed `type` names, a type for every group
     that reaches output, printed strings without hidden characters or token

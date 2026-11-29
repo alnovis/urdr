@@ -182,7 +182,7 @@ other categories (`postgres://u:p@host` holds something like an email):
 | 8 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
 | 9 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
 | 10 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
-| 11 | `opaque` | a UUID, or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run or the part | none |
+| 11 | `opaque` | a UUID, or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, not a name of words and numbers (see below), hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run or the part | none |
 
 - **Phone.** A number with `+` that `phonenumber` finds valid, needing no
   region; or a number in a phone shape: groups `(3) 3-2-2`, `(3) 3-4`,
@@ -214,8 +214,12 @@ other categories (`postgres://u:p@host` holds something like an email):
   only their hashes go. A run that is base64 is judged whole, since its
   pieces would be short enough to pass, and the model decodes base64 pieces
   too. Runs are never split at `-`: UUIDs, base64url and many hashes hold
-  dashes. Readable names with dashes rarely reach entropy 3.5; a pod name
-  with a hash becomes opaque whole, and links by it stay.
+  dashes. A name of words and numbers is not opaque: split at `-` and `_`,
+  every part is only letters or only digits (`http-nio-8080-exec-10`,
+  `pool-3-thread-12`), while random strings mix both inside one part. On
+  the QA sample this took `thread_name` from 1463 opaque tokens to 195 and
+  touched no hash field. A pod name with a hash becomes opaque whole, and
+  links by it stay.
 - **IP.** Internal addresses become tokens too, and so do version numbers
   of four parts up to 255; both cost readability only, and the links stay.
 - **Overlaps.** A match inside one of higher priority is dropped. A match
@@ -644,7 +648,7 @@ class = "contact"
   lower-case letters, digits or `_`: it is printed in tokens. The names of
   built-in categories (`email`, `phone`, `card`, `iban`, `jwt`, `bearer`,
   `connection`, `secret`, `ip`, `opaque`) and the marks the output writes (`key`, `invalid`,
-  `start`) are reserved. The list of built-in names is part of the stability
+  `start`, `omitted`) are reserved. The list of built-in names is part of the stability
   promise: a new built-in category arrives only in a minor version, with a
   note in the changelog, and a config whose category takes its name then
   fails to load with a hint to rename it. Refusing to load is better than a

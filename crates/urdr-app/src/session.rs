@@ -2,6 +2,8 @@
 //! handles, and the use cases `timeline`, `messages` and `message` over the
 //! configured sources.
 
+use std::collections::BTreeMap;
+
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::pattern;
@@ -17,7 +19,7 @@ use urdr_render::{BUDGET, Timeline};
 use urdr_sanitize::detect::Detectors;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
-use urdr_sanitize::sanitize::{Counts, SafeMessage, Sanitizer};
+use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
 use urdr_source::file::{FileError, FileSource};
 use urdr_source::{FetchError, Request, Source};
@@ -74,7 +76,12 @@ impl App {
     }
 
     /// A random master and epoch of this process (obfuscation.md, "Epochs").
+    /// A link to a profile the catalog lacks is a warning, not a refusal:
+    /// one broken link must not turn every profile off.
     pub fn for_process(catalog: Catalog) -> Result<Self, String> {
+        for (profile, target) in missing_link_targets(&catalog) {
+            tracing::warn!(%profile, %target, "link target profile not configured");
+        }
         let tokens =
             Tokenizer::for_process().map_err(|e| format!("no random bytes for the epoch: {e}"))?;
         Self::new(catalog, tokens)
@@ -201,7 +208,8 @@ impl App {
         )
         .map_err(|_| AppError::ProfileConfig {
             profile: name.clone(),
-        })?;
+        })?
+        .with_links(link_targets(&self.catalog, profile));
         let mut counts = Counts::default();
         let safe: Vec<SafeMessage> = messages
             .iter()
@@ -415,6 +423,37 @@ impl App {
     }
 }
 
+/// The targets of a profile's links that the catalog configures: their key
+/// format and key category.
+fn link_targets(catalog: &Catalog, profile: &Profile) -> BTreeMap<String, LinkTarget> {
+    profile
+        .links
+        .iter()
+        .filter_map(|link| {
+            let target = catalog.profiles.get(link.profile.as_str())?;
+            let key = pattern::compile(&target.key).ok()?;
+            let category = target.key_category.clone();
+            Some((link.profile.to_string(), LinkTarget { key, category }))
+        })
+        .collect()
+}
+
+/// Links to profiles the catalog does not configure; the server starts
+/// anyway and such links are dropped and counted at run time.
+fn missing_link_targets(catalog: &Catalog) -> Vec<(ConfigText, ConfigText)> {
+    catalog
+        .profiles
+        .iter()
+        .flat_map(|(name, profile)| {
+            profile
+                .links
+                .iter()
+                .filter(|link| !catalog.profiles.contains_key(link.profile.as_str()))
+                .map(move |link| (name.clone(), link.profile.clone()))
+        })
+        .collect()
+}
+
 fn profile<'c>(catalog: &'c Catalog, name: &ConfigText) -> Result<&'c Profile, AppError> {
     catalog
         .profiles
@@ -487,6 +526,7 @@ fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCou
         ("merged ", messages.merged + report.merged),
         ("invalid ", report.invalid),
         ("cut ", report.cut),
+        ("links dropped ", report.links_dropped),
         ("ambiguous paths ", messages.ambiguous),
         ("allowed objects ", messages.allow_on_object),
     ];

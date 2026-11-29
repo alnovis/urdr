@@ -240,6 +240,21 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
     }
 
     #[test]
+    fn names_of_words_and_numbers_are_not_opaque() {
+        for name in [
+            "http-nio-8080-exec-10",
+            "pool-3-thread-12-worker-77",
+            "kafka_consumer_7_partition_12",
+        ] {
+            assert_eq!(plain(name), name);
+        }
+        // A part that mixes letters and digits is not a word.
+        for random in ["tok_8Zq2LmX9vR4kP7wN3sT6", "worker-Xk9mQ2vL8pR4tY7wZ1nB3"] {
+            assert!(plain(random).contains("<opaque:"), "{random}");
+        }
+    }
+
+    #[test]
     fn opaque_runs_split_at_path_and_reference_separators() {
         let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b4f1b9f86d081884c7d659a2f";
         assert_eq!(
@@ -310,8 +325,8 @@ mod rules {
     #[test]
     fn forged_tokens_are_escaped_by_syntax() {
         assert_eq!(
-            plain("<email:000000000000> <foo_1:0123456789abcdef> <KEY> <invalid> <b:12>"),
-            "<!email:000000000000> <!foo_1:0123456789abcdef> <!KEY> <!invalid> <b:12>"
+            plain("<email:000000000000> <foo_1:0123456789abcdef> <KEY> <invalid> <omitted> <b:12>"),
+            "<!email:000000000000> <!foo_1:0123456789abcdef> <!KEY> <!invalid> <!omitted> <b:12>"
         );
     }
 

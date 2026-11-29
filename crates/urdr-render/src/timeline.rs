@@ -416,7 +416,7 @@ fn column(column: &urdr_config::profile::Column, row: &SafeRow, widths: &Widths)
                 let Some(raw) = row.values.get(&name) else {
                     continue;
                 };
-                if matches!(raw, SafeValue::Omitted) {
+                if matches!(raw, SafeValue::Untyped) {
                     continue;
                 }
                 found = true;
@@ -506,28 +506,16 @@ fn row_links(page: &Timeline, widths: &Widths) -> Section {
             row_list(&link.rows)
         )
     });
-    let follow = page
-        .report
-        .report
-        .links
-        .iter()
-        .map(|link| match &link.value {
-            SafeValue::Omitted => safe_format!(
-                "follow: timeline(profile=",
-                link.profile.clone(),
-                ") for ",
-                row_list(&link.rows),
-                " -- key hidden: its group has no type"
-            ),
-            key => safe_format!(
-                "follow: timeline(profile=",
-                link.profile.clone(),
-                ", key=",
-                value(key, widths),
-                ") for ",
-                row_list(&link.rows)
-            ),
-        });
+    let follow = page.report.report.links.iter().map(|link| {
+        safe_format!(
+            "follow: timeline(profile=",
+            link.profile.clone(),
+            ", key=",
+            value(&link.value, widths),
+            ") for ",
+            row_list(&link.rows)
+        )
+    });
     let lines = shared.chain(follow).collect();
     Section {
         title: "Row links",

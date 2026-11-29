@@ -173,6 +173,11 @@ Release 0.2.0.
   duplicates.
 - Fix whatever the profile cannot express, then freeze the format: from here
   on only additions.
+- `urd profile check` semantic problems carry `line:column`: the fields the
+  checks refer to (regexes, categories, stages, `key_category`) are parsed
+  as `toml::Spanned`. Until then every message starts with its logical place
+  (`rule 3 label: ...`), and the position is added in front without changing
+  the rest of the line.
 - `fields.<group> = { field, match }` and a rule's `root` work on the engine
   lane since phase 3. Still open: the engine reports which rule matched a
   message, so that a rule's `root` also names JSON for the allow list on the

@@ -40,8 +40,22 @@ fn write_catalog() -> PathBuf {
         dir.join("profiles/store.toml"),
     )
     .unwrap();
+    // The target of the store's links, so they print with their key.
+    std::fs::write(dir.join("profiles/payments.toml"), PAYMENTS).unwrap();
     dir
 }
+
+const PAYMENTS: &str = r#"
+key = '^pay-[0-9]+$'
+example = "pay-71"
+
+[[rule]]
+service = "payment-api"
+match = '^stored'
+bind = "follows"
+outcome = "note"
+label = "stored"
+"#;
 
 /// `urd --config-dir <catalog> <command> --profile store --key 1042
 /// --source app <rest>`.
@@ -61,6 +75,10 @@ fn timeline_prints_the_page_and_how_to_go_on() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(stdout.starts_with("handle: h-"), "{stdout}");
     assert!(stdout.contains(" | 19 messages\n"), "{stdout}");
+    assert!(
+        stdout.contains("follow: timeline(profile=payments, key=pay-71) for r1\n"),
+        "{stdout}"
+    );
     assert!(
         stdout.ends_with(
             "\n\nrerun: urd messages --profile store --key 1042 --source app \
@@ -123,7 +141,7 @@ fn refused_requests_exit_with_1_and_a_broken_catalog_with_2() {
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         text(&out.stderr),
-        "error: unknown profile; profiles: store\n"
+        "error: unknown profile; profiles: payments, store\n"
     );
     let out = store(&["timeline"], &["--from", "yesterday"]);
     assert_eq!(out.status.code(), Some(1));
@@ -194,7 +212,7 @@ fn a_difference_names_the_first_line_and_update_accepts_it() {
     assert_eq!(
         text(&out.stderr),
         format!(
-            "{}:6: differs\n  expected: Gaps in receipt numbering: missing 419 (7)\n  \
+            "{}:7: differs\n  expected: Gaps in receipt numbering: missing 419 (7)\n  \
              actual:   Gaps in receipt numbering: missing 419..420 (7)\n\
              --update accepts the actual output\n",
             expected.display()

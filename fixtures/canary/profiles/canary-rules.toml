@@ -22,10 +22,10 @@ fields.payment_id = '(?m)^payment: (\S+)'
 
 [[rule]]
 service = "api"
-match = '^case [a-z0-9-]+: order (?P<seq>\d+) note (?P<detail>.*)$'
+match = '(?s)^case [a-z0-9-]+: order (?P<seq>\d+) note (?P<detail>.*)$'
 bind = "group"
 outcome = "note"
-label = "note {detail}"
+label = "detail {detail}"
 
 [[column]]
 title = "Order"

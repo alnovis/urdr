@@ -351,7 +351,7 @@ impl Profile {
 
         match pattern::compile(&self.key) {
             Ok(key) if !key.is_match(&self.example) => problems.push(format!(
-                "example '{}' does not match key '{}'",
+                "example: '{}' does not match key '{}'",
                 self.example, self.key
             )),
             Ok(_) => {}
@@ -655,7 +655,7 @@ mod tests {
         assert!(
             found
                 .iter()
-                .any(|p| p.starts_with("example '10a2' does not match")),
+                .any(|p| p.starts_with("example: '10a2' does not match")),
             "{found:?}"
         );
         assert!(

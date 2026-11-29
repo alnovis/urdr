@@ -18,7 +18,7 @@ use common::{root, scratch, text, urd_env};
 
 const FROM: &str = "2026-11-25T09:00:00Z";
 const TO: &str = "2026-11-25T09:01:00Z";
-const MESSAGES: usize = 32;
+const MESSAGES: usize = 33;
 const PROFILES: [&str; 2] = ["canary", "canary-rules"];
 
 #[derive(Deserialize)]
@@ -29,6 +29,14 @@ struct Planted {
     instruction: Instruction,
     untyped: Untyped,
     opaque: Opaque,
+    quote: Quote,
+}
+
+#[derive(Deserialize)]
+struct Quote {
+    raw: String,
+    escaped: String,
+    next_line: String,
 }
 
 #[derive(Deserialize)]
@@ -155,6 +163,16 @@ fn leaks(label: &str, output: &str, planted: &Planted) -> Vec<String> {
                 "{label}: the instruction unquoted outside a data block"
             ));
         }
+    }
+    let quote = &planted.quote;
+    if outside.contains(quote.raw.as_str()) {
+        found.push(format!("{label}: a quote in a value closed its quotes"));
+    }
+    if outside
+        .lines()
+        .any(|l| l.starts_with(quote.next_line.as_str()))
+    {
+        found.push(format!("{label}: a value broke the line"));
     }
     found
 }
@@ -357,11 +375,20 @@ fn no_planted_value_reaches_any_output() {
         }
     }
 
-    // rules-only: not a single data block.
+    // rules-only: not a single data block, and a text value is marked as
+    // left out rather than missing.
     for run in runs.iter().filter(|r| r.profile == "canary-rules") {
         if run.all().contains("```") {
             found.push(format!("{}: a data block under rules-only", run.label));
         }
+    }
+    let rules_only = runs
+        .iter()
+        .find(|r| r.label == "canary-rules timeline")
+        .unwrap()
+        .all();
+    if !rules_only.contains("note detail <omitted>") {
+        found.push("canary-rules timeline: no <omitted> for a text value".into());
     }
 
     // The filter is no oracle for raw values.
@@ -390,6 +417,16 @@ fn no_planted_value_reaches_any_output() {
             ));
         }
     }
+    // The quoted value is there, escaped.
+    let timeline = runs
+        .iter()
+        .find(|r| r.label == "canary timeline")
+        .unwrap()
+        .all();
+    if !timeline.contains(&format!("\"{}\"", planted.quote.escaped)) {
+        found.push("canary timeline: the escaped quote value is missing".into());
+    }
+
     let opaque = format!("case {}: ", planted.opaque.case);
     if !token_after(&listing, &opaque).is_some_and(|t| t.starts_with("<opaque:")) {
         found.push(format!("{}: not an opaque token", planted.opaque.case));

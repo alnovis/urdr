@@ -74,7 +74,8 @@ impl<'de> Deserialize<'de> for ConfigText {
 }
 
 static TOKEN_LIKE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<(?:[a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid)>").unwrap()
+    Regex::new(r"(?i)<(?:[a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid|omitted)>")
+        .unwrap()
 });
 
 /// Why `text` cannot be printed as is, if it cannot: a hidden character, or
@@ -113,5 +114,6 @@ mod tests {
         assert!(problem("by <email:3fa91c0e7b2d>").is_some());
         assert!(problem("<KEY> done").is_some());
         assert!(problem("<invalid>").is_some());
+        assert!(problem("<omitted>").is_some());
     }
 }

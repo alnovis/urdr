@@ -12,7 +12,7 @@ use urdr_config::profile::{GroupType, SimpleType};
 use urdr_config::text::ConfigText;
 use urdr_model::norm::NormText;
 use urdr_model::raw::{Origin, Raw};
-use urdr_model::report::Report;
+use urdr_model::report::{Link, Report};
 
 use crate::detect::Piece;
 use crate::safe::SafeText;
@@ -36,9 +36,11 @@ pub enum SafeValue {
     Key,
     /// Did not parse as its declared type; written `<invalid>`.
     Invalid,
-    /// Must not reach output: a group without a type, or a `text` value in
-    /// `rules-only` mode.
+    /// A `text` value in `rules-only` mode; written `<omitted>`, so the
+    /// reader sees that a value was there.
     Omitted,
+    /// A group without a type: must not reach output, so nothing is written.
+    Untyped,
 }
 
 impl SafeValue {
@@ -113,6 +115,9 @@ pub struct ReportCounts {
     pub invalid: usize,
     pub cut: usize,
     pub merged: usize,
+    /// Links whose value is not a key of the target, or whose target is
+    /// not configured.
+    pub links_dropped: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -125,10 +130,41 @@ static INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?[0-9]+$").unwr
 static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?$").unwrap());
 
 impl Sanitizer<'_> {
-    pub fn report(&self, report: Report<Raw, ConfigText>) -> SafeReport {
+    pub fn report(&self, mut report: Report<Raw, ConfigText>) -> SafeReport {
         let mut counts = ReportCounts::default();
-        let report = report.map(|raw| self.value(raw, &mut counts), SafeText::from);
+        let links = std::mem::take(&mut report.links);
+        let mut report = report.map(|raw| self.value(raw, &mut counts), SafeText::from);
+        for link in links {
+            match self.link_value(link.profile.as_str(), &link.value.text) {
+                Some(value) => report.links.push(Link {
+                    profile: SafeText::from(link.profile),
+                    value,
+                    rows: link.rows,
+                }),
+                None => counts.links_dropped += 1,
+            }
+        }
         SafeReport { report, counts }
+    }
+
+    /// A link's value as a key of its target profile: as written when the
+    /// target's key format takes all of it, a token when the target has a
+    /// `key_category`; none when it is not a key there or the target is not
+    /// configured.
+    fn link_value(&self, profile: &str, text: &NormText) -> Option<SafeValue> {
+        let target = self.links.get(profile)?;
+        let key = SafeText::checked_key(text, &target.key)?;
+        Some(match &target.category {
+            Some(category) => {
+                let canonical = self.detectors.canonical_for(category, text);
+                SafeValue::Token(self.tokens.token(category, &canonical))
+            }
+            None => SafeValue::Text {
+                pieces: vec![Piece::Text(key)],
+                quoted: false,
+                cut: false,
+            },
+        })
     }
 
     fn value(&self, raw: Raw, counts: &mut ReportCounts) -> SafeValue {
@@ -142,7 +178,7 @@ impl Sanitizer<'_> {
             },
             Origin::Service => self.scanned(&text, counts),
             Origin::Group(group) => match self.types.get(&group) {
-                None => SafeValue::Omitted,
+                None => SafeValue::Untyped,
                 Some(GroupType::Simple(SimpleType::Int)) => self.checked(&INT, &text, counts),
                 Some(GroupType::Simple(SimpleType::Decimal)) => {
                     self.checked(&DECIMAL, &text, counts)

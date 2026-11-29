@@ -38,8 +38,8 @@ r6   8     voucher  3.00   <key>_8_5
   m18 rejected order is deduplicated
 
 ## Row links
-follow: timeline(profile=payments) for r1 -- key hidden: its group has no type
-follow: timeline(profile=payments) for r2, r3 -- key hidden: its group has no type
+follow: timeline(profile=payments, key=pay-71) for r1
+follow: timeline(profile=payments, key=pay-77) for r2, r3
 
 ## Services
 order-api 9 | ledger-etl 8 | dedup-worker 5

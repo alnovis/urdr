@@ -102,7 +102,8 @@ const BUILT_IN: &[Kind] = &[
 ];
 
 static FORGED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<([a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid)>").unwrap()
+    Regex::new(r"(?i)<([a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid|omitted)>")
+        .unwrap()
 });
 static JWT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*").unwrap()
@@ -676,11 +677,11 @@ fn base64_run(run: &str) -> bool {
     standard.decode(run).is_ok() || url_safe.decode(run).is_ok()
 }
 
-/// The opaque rule: not all digits; hex only with entropy of 3.0 or more,
-/// else a digit, a letter and entropy of 3.5 or more.
+/// The opaque rule: not all digits, not a name; hex only with entropy of
+/// 3.0 or more, else a digit, a letter and entropy of 3.5 or more.
 fn high_entropy(run: &str) -> bool {
     let body = run.trim_end_matches('=');
-    if body.bytes().all(|b| b.is_ascii_digit()) {
+    if body.bytes().all(|b| b.is_ascii_digit()) || name_like(body) {
         return false;
     }
     if body.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -689,6 +690,16 @@ fn high_entropy(run: &str) -> bool {
     body.bytes().any(|b| b.is_ascii_digit())
         && body.bytes().any(|b| b.is_ascii_alphabetic())
         && entropy(body) >= 3.5
+}
+
+/// A name built of words and numbers, as thread and pool names are
+/// (`http-nio-8080-exec-10`): split at `-` and `_`, every part is only
+/// letters or only digits. Random strings mix both inside one part.
+fn name_like(text: &str) -> bool {
+    let mut parts = text.split(['-', '_']);
+    let all = |part: &str, f: fn(&u8) -> bool| !part.is_empty() && part.bytes().all(|b| f(&b));
+    text.contains(['-', '_'])
+        && parts.all(|p| all(p, u8::is_ascii_alphabetic) || all(p, u8::is_ascii_digit))
 }
 
 fn entropy(text: &str) -> f64 {
