@@ -105,7 +105,18 @@ difference in the divergence file.
 The QA sample of other services (counts only, data in the work repository)
 is read by a local `xtask` subcommand, like parity.
 
-Done when: acceptance check 2 passes; fuzzing runs an hour without findings.
+Fuzzing, an hour per target (`cargo install cargo-fuzz` once):
+
+```
+cargo +nightly fuzz run decode -- -max_total_time=3600
+cargo +nightly fuzz run sanitize -- -max_total_time=3600
+```
+
+A finding lands in `fuzz/artifacts/<target>/`; it becomes a regression test
+before the fix.
+
+Done when: acceptance check 2 passes; fuzzing runs an hour per target
+without findings.
 **First release, 0.1.0**: a sanitizing CLI over log files. It claims `urdr`
 and the `urdr-*` names with genuine functionality. Its README says that
 tokens cannot be revealed yet: the master secret is random per process until

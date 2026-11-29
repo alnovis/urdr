@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 358784f0c20f48c4ae0844911e563c825664afe175e28731a415a6e830d66908 # shrinks to (kind, value) = (0, "icvaisna.aaa1@aaaa.org"), spelling = Spelling { upper: true, separator: 0, script: 0, hidden: [] }

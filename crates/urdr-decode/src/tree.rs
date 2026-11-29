@@ -148,14 +148,21 @@ fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<Norm
     let mut i = 0;
     while i < text.len() {
         let rest = &text[i..];
-        let at_start = text[..i].chars().next_back().is_none_or(|c| !word(c));
-        if at_start {
-            let found = if after_basic(&text[..i]) {
+        let before = text[..i].chars().next_back();
+        let at_start = before.is_none_or(|c| !word(c));
+        let in_path = before == Some('/');
+        if at_start || in_path {
+            let found = if at_start && token_left(before) && after_basic(&text[..i]) {
                 basic(rest, depth, ctx)
             } else {
                 None
             }
-            .or_else(|| candidate(rest, depth, ctx));
+            .or_else(|| {
+                at_start
+                    .then(|| candidate(rest, token_left(before), depth, ctx))
+                    .flatten()
+            })
+            .or_else(|| in_path.then(|| path_segment(rest, depth, ctx)).flatten());
             if let Some((tree, len)) = found {
                 push_text(parts, &text[plain..i]);
                 parts.push(tree);
@@ -163,8 +170,11 @@ fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<Norm
                 plain = i;
                 continue;
             }
+            // Skip the run so no candidate starts inside it, but stop at a
+            // `/`: a path segment after it is a candidate of its own.
             let run = base64_run(rest);
-            if run > 0 {
+            let run = rest[..run].find('/').map_or(run, |slash| slash.max(1));
+            if at_start && run > 0 {
                 i += run;
                 continue;
             }
@@ -175,8 +185,14 @@ fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<Norm
 }
 
 /// A URL stretch, a JWT or a printable base64 run at the start of `rest`,
-/// with its length.
-fn candidate(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<NormText>, usize)> {
+/// with its length; base64 only as a whole token (`token` says the left
+/// side bounds one).
+fn candidate(
+    rest: &str,
+    token: bool,
+    depth: usize,
+    ctx: &mut Ctx,
+) -> Option<(Tree<NormText>, usize)> {
     let url = rest.find(url_end).unwrap_or(rest.len());
     match percent_decoded(&rest[..url]) {
         Some(Some(decoded)) => {
@@ -201,22 +217,107 @@ fn candidate(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<NormText>,
         return Some((tree, len));
     }
     let run = base64_run(rest);
-    if rest[..run].trim_end_matches('=').len() < MIN_BASE64 {
+    if !token || !token_right(&rest[run..]) || rest[..run].trim_end_matches('=').len() < MIN_BASE64
+    {
         return None;
     }
     let bytes = base64_decoded(&rest[..run])?;
     match printable(&bytes) {
-        Some(decoded) => {
-            let tree = layer(Layer::Base64, &rest[..run], depth, |d| {
-                decode(&decoded, d, ctx)
-            });
-            Some((tree, run))
-        }
+        Some(decoded) => base64_layer(&rest[..run], &decoded, depth, ctx).map(|tree| (tree, run)),
         None => {
             ctx.binary.push(printable_runs(&bytes));
             None
         }
     }
+}
+
+/// A URL path segment of base64url (`/` before it, `/`, `?`, `#` or the
+/// end of the URL after it), as unsubscribe and reset links carry one.
+fn path_segment(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<NormText>, usize)> {
+    let run = rest
+        .bytes()
+        .take_while(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        .count();
+    let after = rest[run..].chars().next();
+    let ends = after.is_none_or(|c| matches!(c, '/' | '?' | '#') || url_end(c));
+    if !ends || run < MIN_BASE64 {
+        return None;
+    }
+    let bytes = URL_SAFE.decode(&rest[..run]).ok()?;
+    let decoded = printable(&bytes)?;
+    base64_layer(&rest[..run], &decoded, depth, ctx).map(|tree| (tree, run))
+}
+
+/// A decoded base64 run as a layer, unless the text says nothing: it must
+/// be mostly letters and digits, decode further, or sit too deep to look
+/// at. A word that happens to decode to printable noise stays text.
+fn base64_layer(
+    original: &str,
+    decoded: &str,
+    depth: usize,
+    ctx: &mut Ctx,
+) -> Option<Tree<NormText>> {
+    let tree = layer(Layer::Base64, original, depth, |d| decode(decoded, d, ctx));
+    let deeper = match &tree {
+        Tree::Decoded { decoded, .. } => layered(decoded),
+        _ => true,
+    };
+    (deeper || meaningful(decoded)).then_some(tree)
+}
+
+/// Whether a tree holds a decoded or opaque payload anywhere.
+fn layered(tree: &Tree<NormText>) -> bool {
+    match tree {
+        Tree::Decoded { .. } | Tree::Opaque { .. } => true,
+        Tree::Join(parts) | Tree::Array(parts) => parts.iter().any(layered),
+        Tree::Object(items) => items.iter().any(|(_, v)| layered(v)),
+        _ => false,
+    }
+}
+
+/// At least half of the characters other than spaces are letters or
+/// digits.
+fn meaningful(text: &str) -> bool {
+    let shown = text.chars().filter(|c| !c.is_whitespace()).count();
+    let alnum = text.chars().filter(|c| c.is_alphanumeric()).count();
+    alnum * 2 >= shown
+}
+
+/// What may stand before a base64 token: the start, a space, a quote, a
+/// bracket, or a separator of a key, a list or a query.
+fn token_left(before: Option<char>) -> bool {
+    before.is_none_or(|c| c.is_whitespace() || token_edge(c))
+}
+
+/// What may stand after one: the same, or a full stop that ends a sentence.
+fn token_right(after: &str) -> bool {
+    let mut chars = after.chars();
+    match chars.next() {
+        None => true,
+        Some('.') => chars.next().is_none_or(char::is_whitespace),
+        Some(c) => c.is_whitespace() || token_edge(c),
+    }
+}
+
+fn token_edge(c: char) -> bool {
+    matches!(
+        c,
+        '"' | '\''
+            | '`'
+            | '='
+            | ':'
+            | ','
+            | '&'
+            | ';'
+            | '('
+            | ')'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | '<'
+            | '>'
+    )
 }
 
 /// Whether `before` ends with the word `basic` and spaces.

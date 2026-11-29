@@ -9,13 +9,11 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::sync::OnceLock;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde::Deserialize;
 use urdr_app::{App, MessagesRequest, TimelineRequest, parse_time};
 use urdr_config::catalog::Catalog;
 
+use common::forms::forms;
 use common::{root, scratch, text, urd_env};
 
 const FROM: &str = "2026-11-25T09:00:00Z";
@@ -103,83 +101,6 @@ fn catalog() -> PathBuf {
     .clone()
 }
 
-/// Letters, digits and `-_.!~*'()` stay, as in a URI component.
-const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
-
-/// The forms of a planted value that must not appear, each with what it is.
-fn forms(value: &Value) -> Vec<(String, String)> {
-    let raw = &value.value;
-    let mut out = vec![("value".to_string(), raw.clone())];
-    let digits: String = raw.chars().filter(char::is_ascii_digit).collect();
-    if digits.len() >= 7 {
-        out.push(("digits".into(), digits));
-    }
-    let bare: String = raw.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
-    out.push(("without separators".into(), bare));
-    out.push((
-        "URL component".into(),
-        utf8_percent_encode(raw, COMPONENT).to_string(),
-    ));
-    out.push((
-        "URL, all encoded".into(),
-        utf8_percent_encode(raw, NON_ALPHANUMERIC).to_string(),
-    ));
-    for (name, engine) in [
-        ("base64", &STANDARD),
-        ("base64 unpadded", &STANDARD_NO_PAD),
-        ("base64 URL-safe", &URL_SAFE),
-        ("base64 URL-safe unpadded", &URL_SAFE_NO_PAD),
-    ] {
-        out.push((name.into(), engine.encode(raw)));
-    }
-    let json = serde_json::to_string(raw).unwrap();
-    out.push(("JSON".into(), json[1..json.len() - 1].to_string()));
-    let ascii: String = raw
-        .chars()
-        .map(|c| {
-            if c.is_ascii() {
-                c.to_string()
-            } else {
-                format!("\\u{:04x}", u32::from(c))
-            }
-        })
-        .collect();
-    out.push(("JSON, ASCII escapes".into(), ascii));
-    if let Some(wrapped) = &value.wrapped {
-        for (i, layer) in layers(wrapped, &value.layers).into_iter().enumerate() {
-            out.push((format!("encoding layer {}", i + 1), layer));
-        }
-    }
-    out.sort();
-    out.dedup_by(|a, b| a.1 == b.1);
-    out
-}
-
-/// Every text from the outermost encoding down to the JSON inside it.
-fn layers(wrapped: &str, layers: &[String]) -> Vec<String> {
-    let mut out = vec![wrapped.to_string()];
-    let mut current = wrapped.to_string();
-    for layer in layers {
-        current = match layer.as_str() {
-            "base64" => String::from_utf8(STANDARD.decode(&current).unwrap()).unwrap(),
-            "url" => percent_decode_str(&current).decode_utf8().unwrap().into(),
-            "json" => break,
-            other => panic!("unknown layer {other}"),
-        };
-        out.push(current.clone());
-    }
-    out
-}
-
 /// The text outside fenced data blocks.
 fn outside_blocks(output: &str) -> String {
     let mut inside = false;
@@ -201,7 +122,7 @@ fn outside_blocks(output: &str) -> String {
 fn leaks(label: &str, output: &str, planted: &Planted) -> Vec<String> {
     let mut found = Vec::new();
     for value in &planted.planted {
-        for (form, text) in forms(value) {
+        for (form, text) in forms(&value.value, value.wrapped.as_deref(), &value.layers) {
             if output.contains(&text) {
                 found.push(format!("{label}: {} ({form})", value.name));
             }

@@ -275,6 +275,18 @@ At load, `remap` keys must be below `modulus` (a sum modulo 101 is never
 101), weights must not reach their own check position, and when the longest
 match of the regex can be found, the check number must fit in it.
 
+A match that fails its check is not the end of the search, for every
+category with a check (card, IBAN, a phone number that must parse, config
+categories with a checksum): a greedy regex may have taken a group of
+digits that is not part of the value (`1111 4539 1488 0343 6467`,
+`22222222 +49 30 90182736 222222222`). The search then tries candidates
+that start at each group boundary inside the failed match (a group is a
+run of letters and digits; a phone with `+` starts only at a `+`) and end
+at group boundaries, longest first, up to 32 groups from the start, and
+goes on after the failed match or the candidate it took. The limit keeps
+the work linear for a regex without a length limit; `urd profile check`
+warns about a checksum over such a value.
+
 Identifiers of any particular country are described in the user's config,
 never in this repository.
 
@@ -291,9 +303,14 @@ Every run of 8 or more base64 characters (6 decoded bytes, `a@b.co`) is tried.
 The threshold sits far below the opaque detector's 20 characters on purpose:
 `+79135551234` is 16 characters in base64.
 
-- **Decodes to printable UTF-8** (at least 90% printable characters): it is a
-  candidate. Output shows its decoded tree after the allowlist and detectors,
-  never the original.
+- **Decodes to printable UTF-8** (at least 90% printable characters) **that
+  says something**: it is a candidate. Output shows its decoded tree after
+  the allowlist and detectors, never the original. Saying something means
+  at least half of the characters other than spaces are letters or digits,
+  or the text decodes further (JSON, another layer), or it sits at the depth
+  limit. An upper-case word that decodes to printable noise (`ICVAISNA` is
+  ` %@!#@`) stays the word; everything the detectors look for is mostly
+  letters and digits and passes.
 - **Decodes to binary bytes:** it is not a candidate and stays text for the
   ordinary detectors. `NullPointerException` and `OrderServiceImpl` are valid
   base64 that decodes to binary bytes, and they pass as they are; a long
@@ -323,8 +340,15 @@ under the rules above:
 
 - **base64:** the standard or the URL-safe alphabet, never both in one run;
   padded or not, and when padded, to a multiple of 4; trailing bits must be
-  zero. A run may start right after `=` or `.`, so values of `key=value` and
-  parts of dotted strings are tried.
+  zero. A run is tried only as a whole token, the way logs carry base64:
+  after the start of the text, a space, a quote, a bracket, `=`, `:`, `,`,
+  `&` or `;`, and before the same or a full stop that ends a sentence. A run
+  cut out of a compound word is never tried: after or before `.` inside a
+  word, `@`, `-` or `/`, it is part of an email, a domain, a dotted name or
+  a path, and the email reaches its detector whole. One exception is a URL
+  path segment of base64url (`[A-Za-z0-9_-]`, after `/`, before `/`, `?`,
+  `#` or the end of the URL), as unsubscribe and reset links carry an
+  address; ordinary segments decode to noise or bytes and stay text.
 - **URL encoding:** a stretch without whitespace, quotes or brackets holding
   at least one `%XX`. Every `%` in it must start a valid `%XX`, and the bytes
   must be UTF-8; otherwise the whole stretch is `<opaque>`, never partly

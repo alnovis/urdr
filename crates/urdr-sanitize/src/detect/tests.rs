@@ -484,3 +484,50 @@ mod nodes {
         assert_eq!(node_token(&Tree::Text("x".into()), &tokens()), None);
     }
 }
+
+/// A checked category whose regex took more than the value (found by the
+/// fuzz target `sanitize`).
+mod checked {
+    use super::*;
+
+    #[test]
+    fn a_phone_between_numbers() {
+        assert_eq!(
+            plain("22222222 +493090182736 222222222"),
+            format!("22222222 {} 222222222", token("phone", "+493090182736"))
+        );
+    }
+
+    #[test]
+    fn a_card_after_a_group_of_digits() {
+        let card = token("card", "4539148803436467");
+        assert_eq!(plain("1111 4539 1488 0343 6467"), format!("1111 {card}"));
+        assert_eq!(plain("4539 1488 0343 6467 1111"), format!("{card} 1111"));
+    }
+
+    const TAX: &str = r#"
+[[category]]
+name = "tax_id"
+regex = '[0-9][0-9 ]*[0-9]'
+checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, remap = { 10 = 0 }, at = 9 }] }
+"#;
+
+    #[test]
+    fn a_config_category_with_a_greedy_regex() {
+        let tax = detectors(TAX);
+        let expected = token("tax_id", "1234567894");
+        assert_eq!(out(&tax, "77 1234567894", None), format!("77 {expected}"));
+    }
+
+    // The checksum reads the positions up to `at`; a longer candidate that
+    // passes is covered whole, more than the value but nothing less.
+    #[test]
+    fn an_unbounded_regex_over_many_groups_ends_and_hides_the_value() {
+        let tax = detectors(TAX);
+        let text = format!("{}1234567894", "1 ".repeat(5_000));
+        let shown = out(&tax, &text, None);
+        assert!(shown.starts_with("1 1 1 "));
+        assert!(!shown.contains("1234567894"));
+        assert!(shown.ends_with('>') && shown.contains("<tax_id:"));
+    }
+}

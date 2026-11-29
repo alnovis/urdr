@@ -342,7 +342,10 @@ This is where outside users come in, so it gets its own tooling:
     an E.164 example without a country code and no `phone_region` gives a
     digit-string token; an example the detectors recognize without
     `key_category` (opaque aside); built-in categories turned off;
-    `text = "full"` under a `rules-only` config.
+    `text = "full"` under a `rules-only` config; a config category with a
+    checksum over a value whose regex has no length limit (candidates after
+    a failed check are cut at 32 groups, obfuscation.md, "Checksum
+    primitives").
 - `urd profile explain --profile <name> <message-file>`: which rules matched,
   with groups, and why each other rule did not.
 - `urd profile test [--config-dir <dir>] <dir> [--update]`: a golden test.

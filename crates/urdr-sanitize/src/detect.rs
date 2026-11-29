@@ -415,20 +415,18 @@ impl Detectors {
             Kind::Connection => group(&CONNECTION),
             Kind::Secret => secrets(text),
             Kind::Email => whole(&EMAIL),
-            Kind::Iban => whole(&IBAN)
-                .into_iter()
-                .filter(|&(s, e)| {
-                    let iban = canonical::iban(&text[s..e]);
-                    (15..=34).contains(&iban.len()) && checksum::mod97(&iban)
-                })
-                .collect(),
-            Kind::Card => whole(&CARD)
-                .into_iter()
-                .filter(|&(s, e)| {
-                    let digits = checksum::digits(&text[s..e]);
-                    (13..=19).contains(&digits.len()) && checksum::luhn(&digits)
-                })
-                .collect(),
+            Kind::Iban => checked(text, &IBAN, |c| {
+                let m = c.get(0)?;
+                let iban = canonical::iban(m.as_str());
+                ((15..=34).contains(&iban.len()) && checksum::mod97(&iban))
+                    .then_some((m.start(), m.end()))
+            }),
+            Kind::Card => checked(text, &CARD, |c| {
+                let m = c.get(0)?;
+                let digits = checksum::digits(m.as_str());
+                ((13..=19).contains(&digits.len()) && checksum::luhn(&digits))
+                    .then_some((m.start(), m.end()))
+            }),
             Kind::Phone => self.phones(text),
             Kind::Ip => {
                 let mut found: Vec<_> = whole(&IPV4)
@@ -451,18 +449,15 @@ impl Detectors {
                 let Some(regex) = &custom.regex else {
                     return Vec::new();
                 };
-                regex
-                    .captures_iter(text)
-                    .filter_map(|c| {
-                        let whole = c.get(0)?;
-                        let value = c.name("value").unwrap_or(whole);
-                        let passes = custom
-                            .checksum
-                            .as_ref()
-                            .is_none_or(|sum| checksum::passes(sum, value.as_str()));
-                        passes.then_some((value.start(), value.end()))
-                    })
-                    .collect()
+                checked(text, regex, |c| {
+                    let whole = c.get(0)?;
+                    let value = c.name("value").unwrap_or(whole);
+                    let passes = custom
+                        .checksum
+                        .as_ref()
+                        .is_none_or(|sum| checksum::passes(sum, value.as_str()));
+                    passes.then_some((value.start(), value.end()))
+                })
             }
             Kind::Opaque => {
                 let mut found: Vec<_> = whole(&OPAQUE)
@@ -476,14 +471,12 @@ impl Detectors {
     }
 
     fn phones(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut found: Vec<_> = PHONE_PLUS
-            .find_iter(text)
-            .filter(|m| {
-                phonenumber::parse(None, m.as_str()).is_ok_and(|n| n.is_valid())
-                    && apart(text, m.start(), m.end(), '-')
-            })
-            .map(|m| (m.start(), m.end()))
-            .collect();
+        let mut found = checked(text, &PHONE_PLUS, |c| {
+            let m = c.get(0)?;
+            (phonenumber::parse(None, m.as_str()).is_ok_and(|n| n.is_valid())
+                && apart(text, m.start(), m.end(), '-'))
+            .then_some((m.start(), m.end()))
+        });
         found.extend(
             PHONE_SHAPES
                 .find_iter(text)
@@ -494,20 +487,116 @@ impl Detectors {
         );
         if let Some(region) = &self.region {
             if let Some(prefix) = &region.prefix {
-                found.extend(
-                    DIGIT_RUN
-                        .find_iter(text)
-                        .filter(|m| {
-                            m.as_str().starts_with(prefix.as_str())
-                                && phonenumber::parse(Some(region.id), m.as_str())
-                                    .is_ok_and(|n| n.is_valid())
-                        })
-                        .map(|m| (m.start(), m.end())),
-                );
+                found.extend(checked(text, &DIGIT_RUN, |c| {
+                    let m = c.get(0)?;
+                    (m.as_str().starts_with(prefix.as_str())
+                        && phonenumber::parse(Some(region.id), m.as_str())
+                            .is_ok_and(|n| n.is_valid()))
+                    .then_some((m.start(), m.end()))
+                }));
             }
         }
         found
     }
+}
+
+/// Groups one candidate of a checked category may span after a failed
+/// check; past it the search does not extend the candidate.
+pub const MAX_GROUPS: usize = 32;
+
+/// Values of a category checked after its regex matches (a checksum, a
+/// phone number that parses); `check` gives the span to cover or `None`.
+/// A match that fails is not the end of it: candidates start at every group
+/// boundary inside it (and at a `+` just before one) and end at group
+/// boundaries, longest first, at most `MAX_GROUPS` groups each, so a value
+/// next to other digits is still found and the work stays linear.
+fn checked(
+    text: &str,
+    regex: &Regex,
+    check: impl Fn(&regex::Captures) -> Option<(usize, usize)>,
+) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(caps) = regex.captures_at(text, at) {
+        let whole = caps.get(0).expect("group 0 is the match");
+        if let Some(span) = check(&caps) {
+            found.push(span);
+            at = past(text, whole.start(), whole.end());
+            continue;
+        }
+        let mut resume = whole.end();
+        let mut taken = whole.start();
+        for start in group_starts(text, whole.start(), whole.end()) {
+            if start < taken {
+                continue;
+            }
+            for end in group_ends(text, start).into_iter().rev() {
+                let Some(caps) = regex.captures_at(&text[..end], start) else {
+                    continue;
+                };
+                let m = caps.get(0).expect("group 0 is the match");
+                if m.start() != start || m.end() != end {
+                    continue;
+                }
+                if let Some(span) = check(&caps) {
+                    found.push(span);
+                    taken = end;
+                    resume = resume.max(end);
+                    break;
+                }
+            }
+        }
+        at = past(text, whole.start(), resume);
+    }
+    found
+}
+
+/// Where the search goes on: `end`, or one character on when a match was
+/// empty.
+fn past(text: &str, start: usize, end: usize) -> usize {
+    if end > start {
+        end
+    } else {
+        start + text[start..].chars().next().map_or(1, char::len_utf8)
+    }
+}
+
+/// Where groups of letters and digits start in `from..to`, with the `+`
+/// just before a group as a start of its own.
+fn group_starts(text: &str, from: usize, to: usize) -> Vec<usize> {
+    let mut starts = Vec::new();
+    let mut before: Option<char> = text[..from].chars().next_back();
+    for (i, c) in text[from..to].char_indices() {
+        let at = from + i;
+        if c.is_alphanumeric() && !before.is_some_and(char::is_alphanumeric) {
+            if before == Some('+') {
+                starts.push(at - 1);
+            }
+            starts.push(at);
+        }
+        before = Some(c);
+    }
+    starts
+}
+
+/// Where the first `MAX_GROUPS` groups from `start` end, nearest first.
+fn group_ends(text: &str, start: usize) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut inside = false;
+    for (i, c) in text[start..].char_indices() {
+        let alnum = c.is_alphanumeric();
+        if inside && !alnum {
+            ends.push(start + i);
+            if ends.len() == MAX_GROUPS {
+                return ends;
+            }
+        }
+        inside = alnum;
+    }
+    if inside {
+        ends.push(text.len());
+    }
+    ends
 }
 
 /// Forged tokens escaped so they cannot pass for real ones.

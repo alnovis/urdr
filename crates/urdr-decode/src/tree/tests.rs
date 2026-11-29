@@ -274,7 +274,7 @@ mod candidates {
     }
 
     #[test]
-    fn base64_runs_start_after_equals_and_dots() {
+    fn base64_runs_start_after_equals_not_after_dots() {
         let encoded = PADDED.encode("user@example.com");
         assert_eq!(
             check(&format!("token={encoded};")).tree,
@@ -284,13 +284,8 @@ mod candidates {
                 t(";"),
             ])
         );
-        assert_eq!(
-            check("x.Zm9vYmFy").tree,
-            Tree::Join(vec![
-                t("x."),
-                decoded(Layer::Base64, "Zm9vYmFy", t("foobar")),
-            ])
-        );
+        // After a dot a run is part of a dotted word, not a token.
+        assert_eq!(check("x.Zm9vYmFy").tree, t("x.Zm9vYmFy"));
     }
 
     #[test]
@@ -381,6 +376,72 @@ mod candidates {
                 ("user".into(), t("u1")),
             ])
         );
+    }
+}
+
+/// Base64 only as a whole token or a URL path segment (found by the
+/// property test of spelling variants: a run cut out of an email).
+mod tokens {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+    use super::*;
+
+    #[test]
+    fn no_run_inside_an_email() {
+        let email = "ICVAISNA.AAA1@AAAA.ORG";
+        assert_eq!(
+            check(&format!("value: {email} end")).tree,
+            t(&format!("value: {email} end"))
+        );
+    }
+
+    #[test]
+    fn a_word_that_decodes_to_noise_stays_text() {
+        // ICVAISNA decodes to " %@!#@".
+        assert_eq!(check("value ICVAISNA end").tree, t("value ICVAISNA end"));
+    }
+
+    #[test]
+    fn a_token_may_end_a_sentence_or_a_query_value() {
+        let encoded = PADDED.encode("user@example.com");
+        assert_eq!(
+            check(&format!("blob {encoded}.")).tree,
+            Tree::Join(vec![
+                t("blob "),
+                decoded(Layer::Base64, &encoded, t("user@example.com")),
+                t("."),
+            ])
+        );
+        assert_eq!(
+            check(&format!("?a=1&b={encoded}&c=2")).tree,
+            Tree::Join(vec![
+                t("?a=1&b="),
+                decoded(Layer::Base64, &encoded, t("user@example.com")),
+                t("&c=2"),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_path_segment_of_base64url_decodes() {
+        let encoded = URL_SAFE_NO_PAD.encode("ivan@mail.example");
+        let link = format!("https://shop.example/unsubscribe/{encoded}?x=1");
+        assert_eq!(
+            check(&link).tree,
+            Tree::Join(vec![
+                t("https://shop.example/unsubscribe/"),
+                decoded(Layer::Base64, &encoded, t("ivan@mail.example")),
+                t("?x=1"),
+            ])
+        );
+    }
+
+    #[test]
+    fn an_ordinary_path_stays_text() {
+        let path = "GET /api/v1/ordersList/details/summary";
+        let parsed = check(path);
+        assert_eq!(parsed.tree, t(path));
+        assert!(parsed.binary.is_empty());
     }
 }
 
@@ -495,12 +556,10 @@ mod jwt {
             check("at com.example.OrderService.store").tree,
             t("at com.example.OrderService.store")
         );
-        // Not a JWT: its segments are decoded as any base64 run.
+        // Not a JWT, and its dotted segments are parts of one word, not
+        // base64 tokens; long ones are left to the opaque detector.
         let five = format!("{}.YQ.YQ", token());
-        assert_eq!(
-            text(&five).tree.layers(),
-            [Layer::Base64, Layer::Json, Layer::Base64, Layer::Json]
-        );
+        assert_eq!(text(&five).tree.layers(), []);
     }
 
     #[test]

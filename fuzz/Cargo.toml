@@ -1,0 +1,38 @@
+[package]
+name = "urdr-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+base64 = "0.22.1"
+libfuzzer-sys = "0.4"
+percent-encoding = "2.3.2"
+serde_json = "1.0.154"
+urdr-config = { path = "../crates/urdr-config" }
+urdr-decode = { path = "../crates/urdr-decode" }
+urdr-model = { path = "../crates/urdr-model" }
+urdr-render = { path = "../crates/urdr-render" }
+urdr-sanitize = { path = "../crates/urdr-sanitize" }
+
+[[bin]]
+name = "decode"
+path = "fuzz_targets/decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sanitize"
+path = "fuzz_targets/sanitize.rs"
+test = false
+doc = false
+bench = false
+
+# Its own workspace, so the main one does not take it in.
+[workspace]
+members = ["."]

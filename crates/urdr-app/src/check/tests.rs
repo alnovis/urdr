@@ -158,6 +158,33 @@ fn a_sensitive_looking_example_without_key_category_is_a_warning() {
 }
 
 #[test]
+fn a_checksum_over_an_unbounded_regex_is_a_warning() {
+    let category = |regex: &str| {
+        format!(
+            "[[category]]\nname = \"tax_id\"\nregex = '{regex}'\n\
+             checksum = {{ weighted = [{{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, at = 9 }}] }}\n"
+        )
+    };
+    let profile = "key = '^[0-9]+$'\nexample = \"1042\"";
+    assert_eq!(
+        run(&category("[0-9][0-9 ]*[0-9]"), profile).warnings,
+        [
+            "category 'tax_id': its regex has no length limit; after a failed checksum, candidates are tried up to 32 groups long"
+        ]
+    );
+    assert!(
+        run(&category("[0-9][0-9 ]{9,12}[0-9]"), profile)
+            .warnings
+            .is_empty()
+    );
+    assert!(
+        run(&category(r"TAX\s*(?P<value>[0-9]{11})"), profile)
+            .warnings
+            .is_empty()
+    );
+}
+
+#[test]
 fn config_and_profile_together() {
     let checked = run(
         "disable = [\"iban\", \"ip\"]\ntext = \"rules-only\"",

@@ -305,7 +305,39 @@ fn longest_match(regex: &str) -> Option<usize> {
         .maximum_len()
 }
 
+/// The bound of `longest_match` for the group `value` when the regex has
+/// one, else for the whole match.
+fn longest_value(regex: &str) -> Option<usize> {
+    fn value(hir: &regex_syntax::hir::Hir) -> Option<&regex_syntax::hir::Hir> {
+        use regex_syntax::hir::HirKind;
+        match hir.kind() {
+            HirKind::Capture(c) if c.name.as_deref() == Some("value") => Some(hir),
+            HirKind::Capture(c) => value(&c.sub),
+            HirKind::Repetition(r) => value(&r.sub),
+            HirKind::Concat(subs) | HirKind::Alternation(subs) => subs.iter().find_map(value),
+            _ => None,
+        }
+    }
+    let hir = regex_syntax::ParserBuilder::new()
+        .unicode(false)
+        .build()
+        .parse(regex)
+        .ok()?;
+    value(&hir).unwrap_or(&hir).properties().maximum_len()
+}
+
 impl Category {
+    /// A checksum over a value with no upper bound on its length (the group
+    /// `value`, else the whole match): candidates after a failed check are
+    /// cut at a number of groups.
+    pub fn unbounded_check(&self) -> bool {
+        self.checksum.is_some()
+            && self
+                .regex
+                .as_deref()
+                .is_some_and(|regex| longest_value(regex).is_none())
+    }
+
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         let longest = match &self.regex {

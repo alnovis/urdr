@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use urdr_config::config::{Class, Config, MARKS, TextMode};
 use urdr_config::profile::Profile;
 use urdr_model::norm::NormText;
-use urdr_sanitize::detect::{Detectors, Piece};
+use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
 use urdr_sanitize::token::Tokenizer;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -57,6 +57,12 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
         checked.warnings.push(format!(
             "categories turned off in config.toml: {}",
             config.disable.join(", ")
+        ));
+    }
+    for category in config.custom.iter().filter(|c| c.unbounded_check()) {
+        checked.warnings.push(format!(
+            "category '{}': its regex has no length limit; after a failed checksum, candidates are tried up to {MAX_GROUPS} groups long",
+            category.name
         ));
     }
     if profile.text == Some(TextMode::Full) && config.text == Some(TextMode::RulesOnly) {
