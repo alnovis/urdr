@@ -3,6 +3,7 @@ source: crates/urdr-engine/tests/store.rs
 expression: describe(&report(fixture()))
 ---
 header: 21 messages, 0 cut
+columns "order-api"<service> | "dedup-worker"<service> | "ledger-etl"<service>
 r1 2026-11-25T10:03:58Z kind="SALE"<kind> payment="1"<payment> payment_id="pay-71"<payment_id> seq="417"<seq> till="7"<till> total="1200"<total>
   messages m2 m3 m4
   cells +0ms | +80ms | +1100ms

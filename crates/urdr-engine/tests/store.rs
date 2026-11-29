@@ -55,6 +55,7 @@ fn store_report() {
 fn describe(report: &Report<Raw>) -> String {
     let Report {
         header,
+        columns,
         rows,
         unattached,
         findings,
@@ -63,6 +64,8 @@ fn describe(report: &Report<Raw>) -> String {
     } = report;
     let Header { messages, cut } = header;
     let mut out = vec![format!("header: {messages} messages, {cut} cut")];
+    let columns: Vec<String> = columns.iter().map(raw_text).collect();
+    out.push(format!("columns {}", columns.join(" | ")));
     for (i, row) in rows.iter().enumerate() {
         let Row {
             values,

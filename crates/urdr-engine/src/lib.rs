@@ -50,6 +50,8 @@ pub struct Engine<'p> {
 pub(crate) struct RowState {
     pub(crate) values: Groups,
     pub(crate) start: Timestamp,
+    /// The message that created the row.
+    pub(crate) origin: ExternalId,
     pub(crate) messages: Vec<ExternalId>,
     pub(crate) events: Vec<Event<Raw>>,
 }
@@ -122,6 +124,7 @@ impl<'p> Engine<'p> {
                     rows.push(RowState {
                         values: values.clone(),
                         start: message.time,
+                        origin: ExternalId::from_position(index),
                         messages: vec![ExternalId::from_position(index)],
                         events: Vec::new(),
                     });
@@ -200,6 +203,7 @@ impl<'p> Engine<'p> {
             row.messages.dedup();
         }
 
+        let columns = trace::columns(&rows, &self.profile.stages, &messages);
         Report {
             header: Header {
                 messages: messages.len(),
@@ -210,8 +214,18 @@ impl<'p> Engine<'p> {
             rows: rows
                 .into_iter()
                 .map(|row| {
-                    let cells = trace::cells(&row, &self.profile.stages, &messages);
+                    let cells = columns
+                        .iter()
+                        .map(|service| trace::cell(&row, service, &messages))
+                        .collect();
                     into_row(row, cells)
+                })
+                .collect(),
+            columns: columns
+                .into_iter()
+                .map(|text| Raw {
+                    text,
+                    origin: Origin::Service,
                 })
                 .collect(),
             unattached,
@@ -332,6 +346,7 @@ fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw> {
     let RowState {
         values,
         start,
+        origin: _,
         messages,
         events,
     } = state;

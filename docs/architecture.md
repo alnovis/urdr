@@ -107,7 +107,7 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   - external: `m<N>`, the position of the message in its handle, which is
     sorted by time and then by internal id. Stable within the handle and
     independent of fetch order; `messages` and `message` take it.
-- `Report<T>`: header, rows with their messages, row events, trace cells,
+- `Report<T>`: header, trace columns, rows with their messages, row events, trace cells,
   checks, row links, follow-up links and service counts, generic over the
   text type. The engine produces `Report<Raw>` with row links empty; the
   sanitizer maps it to `Report<SafeText>` and `row_links` fills them; the

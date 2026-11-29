@@ -13,6 +13,9 @@ use crate::id::ExternalId;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report<T> {
     pub header: Header,
+    /// Trace columns: the profile's stages in order, then other services
+    /// with messages of a row by median delay. Every row has one cell each.
+    pub columns: Vec<T>,
     pub rows: Vec<Row<T>>,
     /// Events whose binding found no row; never dropped silently.
     pub unattached: Vec<Event<T>>,
@@ -31,7 +34,7 @@ pub struct Header {
 /// A row of the trace: the group values of the message that created it (its
 /// identity is the subset named by the profile's `row.identity`), when it
 /// started, the messages that belong to it by position in the sorted batch,
-/// its events in time order, and one trace cell per profile stage.
+/// its events in time order, and one trace cell per column of the report.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row<T> {
     pub values: BTreeMap<String, T>,
@@ -66,8 +69,10 @@ pub enum Part<T> {
     Value(T),
 }
 
-/// A row at one stage: no message of that service belongs to the row, or the
-/// first one came `delay` after the row started (negative: clock skew).
+/// A row at one column: no trace point of that service belongs to the row,
+/// or the first one came `delay` after the row started (negative: clock
+/// skew). Trace points are the row's messages except the one that created it
+/// and notes; the service that created the row is at least `+0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
     Absent,
@@ -141,6 +146,7 @@ impl<T> Report<T> {
     pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Report<U> {
         let Report {
             header,
+            columns,
             rows,
             unattached,
             findings,
@@ -149,6 +155,7 @@ impl<T> Report<T> {
         } = self;
         Report {
             header,
+            columns: columns.into_iter().map(&mut f).collect(),
             rows: rows.into_iter().map(|row| row.map(&mut f)).collect(),
             unattached: unattached.into_iter().map(|e| e.map(&mut f)).collect(),
             findings: findings.into_iter().map(|x| x.map(&mut f)).collect(),
@@ -290,6 +297,7 @@ mod tests {
                 messages: 9,
                 cut: 1,
             },
+            columns: vec!["order-api", "irkkt-sender"],
             rows: vec![Row {
                 values: BTreeMap::from([("seq".to_string(), "418")]),
                 start,
@@ -324,6 +332,7 @@ mod tests {
         };
         let mapped = report.map(|s| s.to_uppercase());
         assert_eq!(mapped.header.cut, 1);
+        assert_eq!(mapped.columns, ["ORDER-API", "IRKKT-SENDER"]);
         let row = &mapped.rows[0];
         assert_eq!(row.values["seq"], "418");
         assert_eq!(row.start, start);

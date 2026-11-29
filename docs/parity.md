@@ -94,10 +94,11 @@ Rows:
 - `start`: the time of that message, RFC 3339 in UTC with `Z`, fractional
   seconds only when not zero and without trailing zeros
   (`2026-11-25T10:03:58.08Z`);
-- `cells`: one entry per stage of the profile: `null` when no message of the
-  service belongs to the row, else the delay of its first one after `start`
-  in whole milliseconds, truncated toward zero (negative under clock skew),
-  and whether the service rejected the row;
+- `cells`: one entry per trace column (profiles.md, "Trace"); a missing key
+  is the same as `null`: no trace point of the service in the row. Else the
+  delay of its first trace point after `start` in whole milliseconds,
+  truncated toward zero (negative under clock skew), and whether the service
+  rejected the row;
 - `events`: in time order; `label` is the rule's label with the values
   filled in, `{key}` as the key itself; `outcome` is `passed`, `rejected` or
   `note`.

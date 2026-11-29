@@ -265,7 +265,7 @@ fn to_json(profile: &Profile, report: &Report<Raw>, sorted: &[Message]) -> Value
     let built: Vec<Value> = report
         .rows
         .iter()
-        .map(|row| row_json(profile, row, &service_of))
+        .map(|row| row_json(profile, &report.columns, row, &service_of))
         .collect();
     let identity = |row: &Row<Raw>| -> Vec<String> {
         profile
@@ -320,6 +320,7 @@ fn sort_checks(document: &mut Value) {
 
 fn row_json<'a>(
     profile: &Profile,
+    columns: &[Raw],
     row: &Row<Raw>,
     service_of: &impl Fn(ExternalId) -> &'a str,
 ) -> Value {
@@ -335,18 +336,17 @@ fn row_json<'a>(
         .filter(|(g, _)| !profile.row.identity.contains(g))
         .map(|(g, raw)| (g.clone(), json!(raw.text)))
         .collect();
-    let cells: Map<String, Value> = profile
-        .stages
+    let cells: Map<String, Value> = columns
         .iter()
         .zip(&row.cells)
-        .map(|(stage, cell)| {
+        .map(|(column, cell)| {
             let value = match cell {
                 Cell::Absent => Value::Null,
                 Cell::Seen { delay, rejected } => {
                     json!({"delay_ms": delay.as_millis() as i64, "rejected": rejected})
                 }
             };
-            (stage.clone(), value)
+            (column.text.clone(), value)
         })
         .collect();
     json!({

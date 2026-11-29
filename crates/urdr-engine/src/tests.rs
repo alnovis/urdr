@@ -610,6 +610,56 @@ fn text_beyond_the_limit_is_not_matched_and_counted() {
 }
 
 #[test]
+fn origin_stage_shows_its_next_point_and_other_services_get_columns() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            sale("01", "7", "418", ""),
+            message("02", "order-api", "Store state not found"),
+            message("03", "order-api", "response sent for 1042_7_418"),
+            message("05", "email-svc", "mail for 1042_7_418"),
+            message("04", "crpt-sender", "sent 1042_7_418"),
+            sale("10", "7", "419", ""),
+            message("12", "email-svc", "mail for 1042_7_419"),
+        ],
+    );
+    // Both extra services have a median of 3 s; the tie goes by name.
+    let columns: Vec<&str> = report.columns.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(
+        columns,
+        [
+            "order-api",
+            "dedup-worker",
+            "ledger-etl",
+            "crpt-sender",
+            "email-svc"
+        ]
+    );
+    // The note at 02 is not a trace point; the response at 03 is.
+    assert_eq!(
+        report.rows[0].cells,
+        [
+            seen(2, false),
+            Cell::Absent,
+            Cell::Absent,
+            seen(3, false),
+            seen(4, false)
+        ]
+    );
+    // Without another point the origin service stays at +0.
+    assert_eq!(
+        report.rows[1].cells,
+        [
+            seen(0, false),
+            Cell::Absent,
+            Cell::Absent,
+            Cell::Absent,
+            seen(2, false)
+        ]
+    );
+}
+
+#[test]
 fn rules_see_text_after_the_unicode_step() {
     // Full-width digits and a zero-width space inside the receipt number.
     let report = run(
