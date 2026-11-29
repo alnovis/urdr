@@ -31,6 +31,16 @@ pub enum AppError {
         profile: ConfigText,
     },
     EmptyWindow,
+    /// `from` or `to` is not an ISO-8601 time.
+    Time {
+        name: &'static str,
+    },
+    /// The window holds another number of messages than the caller saw, so
+    /// message numbers may point elsewhere.
+    MessagesChanged {
+        now: usize,
+        expected: usize,
+    },
     TooMany {
         count: usize,
         max: usize,
@@ -106,6 +116,17 @@ impl AppError {
             AppError::EmptyWindow => {
                 SafeText::literal("the window is empty: from must be before to")
             }
+            AppError::Time { name } => safe_format!(
+                SafeText::literal(name),
+                ": not an ISO-8601 time (example: 2026-11-25T10:00:00Z)"
+            ),
+            AppError::MessagesChanged { now, expected } => safe_format!(
+                "the window now holds ",
+                SafeText::from(*now),
+                " messages, not ",
+                SafeText::from(*expected),
+                ": numbers changed; rerun timeline"
+            ),
             AppError::TooMany { count, max } => safe_format!(
                 "fetch refused: ",
                 SafeText::from(*count),

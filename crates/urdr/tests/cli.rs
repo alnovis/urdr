@@ -1,0 +1,206 @@
+//! `urd timeline`, `urd messages`, `urd message` and `urd profile test` as a
+//! person runs them, over a config directory under target/.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use common::{root, scratch, text, urd};
+
+const WINDOW: [&str; 4] = [
+    "--from",
+    "2026-11-25T10:00:00Z",
+    "--to",
+    "2026-11-25T10:30:00Z",
+];
+
+/// A config directory with the store profile and the file source `app` over
+/// its fixture, written once for all tests of the process.
+fn catalog() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(write_catalog).clone()
+}
+
+fn write_catalog() -> PathBuf {
+    let dir = scratch().join("catalog");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    std::fs::write(
+        dir.join("sources/app.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            fixture.display()
+        ),
+    )
+    .unwrap();
+    std::fs::copy(
+        root().join("profiles/store/profile.toml"),
+        dir.join("profiles/store.toml"),
+    )
+    .unwrap();
+    dir
+}
+
+/// `urd --config-dir <catalog> <command> --profile store --key 1042
+/// --source app <rest>`.
+fn store(command: &[&str], rest: &[&str]) -> std::process::Output {
+    let dir = catalog();
+    let mut args = vec!["--config-dir", dir.to_str().unwrap()];
+    args.extend_from_slice(command);
+    args.extend_from_slice(&["--profile", "store", "--key", "1042", "--source", "app"]);
+    args.extend_from_slice(rest);
+    urd(&args)
+}
+
+#[test]
+fn timeline_prints_the_page_and_how_to_go_on() {
+    let out = store(&["timeline"], &WINDOW);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(stdout.starts_with("handle: h-"), "{stdout}");
+    assert!(stdout.contains(" | 18 messages\n"), "{stdout}");
+    assert!(
+        stdout.ends_with(
+            "\n\nrerun: urd messages --profile store --key 1042 --source app \
+             --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 18\n"
+        ),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn messages_and_message_need_a_closed_window() {
+    let out = store(&["messages"], &["--from", "2026-11-25T10:00:00Z"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        "error: --to is required: message numbers depend on the window\n"
+    );
+    let mut rest = WINDOW.to_vec();
+    rest.extend_from_slice(&["--row", "r2", "--expect-messages", "18"]);
+    let out = store(&["messages"], &rest);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(stdout.lines().any(|l| l.starts_with("m7 ")), "{stdout}");
+    let out = store(&["message", "m1"], &WINDOW);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).starts_with("m1 "),
+        "{}",
+        text(&out.stdout)
+    );
+}
+
+#[test]
+fn another_count_of_messages_is_refused() {
+    let mut rest = WINDOW.to_vec();
+    rest.extend_from_slice(&["--expect-messages", "17"]);
+    let out = store(&["message", "m1"], &rest);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        "error: the window now holds 18 messages, not 17: numbers changed; rerun timeline\n"
+    );
+}
+
+#[test]
+fn refused_requests_exit_with_1_and_a_broken_catalog_with_2() {
+    let dir = catalog();
+    let dir = dir.to_str().unwrap();
+    let out = urd(&[
+        "--config-dir",
+        dir,
+        "timeline",
+        "--profile",
+        "orders",
+        "--key",
+        "1042",
+        "--source",
+        "app",
+    ]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        "error: unknown profile; profiles: store\n"
+    );
+    let out = store(&["timeline"], &["--from", "yesterday"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        "error: from: not an ISO-8601 time (example: 2026-11-25T10:00:00Z)\n"
+    );
+    let broken = scratch().join("broken-catalog");
+    std::fs::create_dir_all(broken.join("profiles")).unwrap();
+    std::fs::create_dir_all(broken.join("sources")).unwrap();
+    std::fs::write(broken.join("profiles/bad.toml"), "key = 1\n").unwrap();
+    let out = urd(&[
+        "--config-dir",
+        broken.to_str().unwrap(),
+        "timeline",
+        "--profile",
+        "bad",
+        "--key",
+        "1",
+        "--source",
+        "app",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        text(&out.stderr).starts_with("profile bad: "),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// A copy of the store's golden directory under target/.
+fn golden_copy() -> PathBuf {
+    let dir = scratch().join("golden").join("store");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["profile.toml", "fixture.jsonl", "expected.txt"] {
+        std::fs::copy(root().join("profiles/store").join(name), dir.join(name)).unwrap();
+    }
+    dir
+}
+
+fn profile_test(dir: &Path, update: bool) -> std::process::Output {
+    let mut args = vec!["profile", "test", dir.to_str().unwrap()];
+    if update {
+        args.push("--update");
+    }
+    urd(&args)
+}
+
+#[test]
+fn the_store_profile_matches_its_golden_output() {
+    let dir = root().join("profiles/store");
+    let out = profile_test(&dir, false);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).ends_with("profiles/store: ok\n"));
+}
+
+#[test]
+fn a_difference_names_the_first_line_and_update_accepts_it() {
+    let dir = golden_copy();
+    let expected = dir.join("expected.txt");
+    let edited =
+        std::fs::read_to_string(&expected)
+            .unwrap()
+            .replacen("missing 419..420", "missing 419", 1);
+    std::fs::write(&expected, edited).unwrap();
+    let out = profile_test(&dir, false);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "{}:6: differs\n  expected: Gaps in receipt numbering: missing 419 (7)\n  \
+             actual:   Gaps in receipt numbering: missing 419..420 (7)\n\
+             --update accepts the actual output\n",
+            expected.display()
+        )
+    );
+    let out = profile_test(&dir, true);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(profile_test(&dir, false).status.code(), Some(0));
+}

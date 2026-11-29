@@ -136,6 +136,10 @@ its engine in a container.
   both delivery forms (request inside `tools/call`, `InputRequiredResult`),
   and the error that points to the chat or the terminal.
 - `urd timeline` key prompt with echo off for `key_category` profiles.
+- An interactive CLI mode: `urd timeline` stays open and takes `messages`
+  and `message` at a prompt, so handles, message numbers and tokens live
+  through the commands (phase 3 CLI commands each fetch again, with
+  `--expect-messages` as the only check).
 - `urd reveal` with the TTY check and confirmation; the key
   store for the master secret and backend credentials, with the file and
   systemd fallbacks.

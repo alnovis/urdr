@@ -243,3 +243,25 @@ the profile author tools (see profiles.md). For a profile with
 `key_category`, `urd timeline` asks for the key at a prompt with echo off and
 has no `--key` argument: a value on the command line stays in the shell
 history and shows in `ps`.
+
+Every command reads the config directory given by `--config-dir` (by default
+`urdr` in `$XDG_CONFIG_HOME`, else in `~/.config`) and is its own process,
+with its own epoch: tokens compare only within one output, and a handle
+means nothing to the next command. So `urd messages` and `urd message` take
+the arguments of `urd timeline` (`--profile`, `--key`, `--source`, `--from`,
+`--to`) and fetch again. After the page, `urd timeline` prints the command
+to go on with, the window explicit:
+
+```
+rerun: urd messages --profile orders --key 1042 --source graylog-dev --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 312
+```
+
+Message numbers depend on the window, so `urd messages` and `urd message`
+refuse to run without `--to`. Late delivery can still change the window
+afterwards (the window is ingestion time, not data time), so
+`--expect-messages` refuses when the window holds another number of
+messages. `--expect-messages` catches messages added or removed, not one
+replaced by another; the interactive mode (phase 5) keeps numbers in memory
+and does not have this limit. Exit codes: 0 with the output, 1 when the
+request is refused (`error: ...` from the templates above), 2 when the
+config directory cannot be loaded.

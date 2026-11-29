@@ -1,43 +1,24 @@
 //! `urd profile check` as a person runs it.
 
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+mod common;
 
-fn root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
+use std::path::PathBuf;
 
-/// A directory of this test process under target/.
-fn scratch() -> PathBuf {
-    let dir = root()
-        .join("target/urd-cli-test")
-        .join(std::process::id().to_string());
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// `urd` with an empty home and config directory, so the checks never read
-/// the config of the machine they run on.
-fn urd_in(config_home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_urd"))
-        .args(args)
-        .env("HOME", config_home)
-        .env("XDG_CONFIG_HOME", config_home)
-        .output()
-        .unwrap()
-}
-
-fn urd(args: &[&str]) -> Output {
-    let empty = scratch().join("empty-home");
-    std::fs::create_dir_all(&empty).unwrap();
-    urd_in(&empty, args)
-}
+use common::{root, scratch, text, urd, urd_in};
 
 /// A file with `text`, under target/.
 fn file(name: &str, text: &str) -> PathBuf {
     let path = scratch().join(name);
     std::fs::write(&path, text).unwrap();
     path
+}
+
+/// A config directory with config.toml holding `text`, under target/.
+fn config_dir(name: &str, text: &str) -> PathBuf {
+    let dir = scratch().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), text).unwrap();
+    dir
 }
 
 /// A copy of the store profile with `edit` applied, under target/.
@@ -48,10 +29,6 @@ fn broken(name: &str, edit: impl Fn(String) -> String) -> PathBuf {
 
 fn store() -> PathBuf {
     root().join("profiles/store/profile.toml")
-}
-
-fn text(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
 }
 
 #[test]
@@ -108,11 +85,11 @@ fn without_a_config_a_note_says_defaults_were_used() {
         stdout.starts_with("note: no config at ") && stdout.contains("urdr/config.toml"),
         "{stdout}"
     );
-    let config = file("empty.toml", "");
+    let config = config_dir("empty-config", "");
     let out = urd(&[
         "profile",
         "check",
-        "--config",
+        "--config-dir",
         config.to_str().unwrap(),
         store().to_str().unwrap(),
     ]);
@@ -136,11 +113,11 @@ fn the_default_config_is_found_in_the_config_directory() {
 
 #[test]
 fn config_problems_and_combined_checks_fail() {
-    let config = file("bad-config.toml", "[categories]\n\"buyer\" = \"street\"\n");
+    let config = config_dir("bad-config", "[categories]\n\"buyer\" = \"street\"\n");
     let out = urd(&[
         "profile",
         "check",
-        "--config",
+        "--config-dir",
         config.to_str().unwrap(),
         store().to_str().unwrap(),
     ]);
@@ -149,7 +126,7 @@ fn config_problems_and_combined_checks_fail() {
         text(&out.stderr),
         format!(
             "{}: categories: 'buyer': category 'street' is not declared\n",
-            config.display()
+            config.join("config.toml").display()
         )
     );
     let profile = broken("opaque-key.toml", |text| {
@@ -166,12 +143,12 @@ fn config_problems_and_combined_checks_fail() {
 
 #[test]
 fn warnings_pass_unless_denied() {
-    let config = file("off.toml", "disable = [\"iban\"]\n");
+    let config = config_dir("off", "disable = [\"iban\"]\n");
     let args = |deny: bool| {
         let mut args = vec![
             "profile".to_string(),
             "check".into(),
-            "--config".into(),
+            "--config-dir".into(),
             config.to_str().unwrap().into(),
         ];
         if deny {
@@ -192,16 +169,16 @@ fn warnings_pass_unless_denied() {
 }
 
 #[test]
-fn an_unreadable_config_exits_with_2() {
+fn a_missing_config_directory_exits_with_2() {
     let out = urd(&[
         "profile",
         "check",
-        "--config",
-        "no/such/config.toml",
+        "--config-dir",
+        "no/such",
         store().to_str().unwrap(),
     ]);
     assert_eq!(out.status.code(), Some(2));
-    assert!(text(&out.stderr).contains("no/such/config.toml: cannot read"));
+    assert!(text(&out.stderr).contains("no/such: not a directory"));
 }
 
 #[test]

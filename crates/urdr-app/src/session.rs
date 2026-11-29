@@ -58,11 +58,41 @@ pub struct App {
     detectors: Detectors,
     tokens: Tokenizer,
     cache: Cache,
+    ids: Ids,
+}
+
+/// Where handle numbers come from: random in work, counted from 1 in
+/// golden output, printed the same way.
+pub(crate) enum Ids {
+    Random,
+    Counted(u64),
 }
 
 impl App {
     pub fn new(catalog: Catalog, tokens: Tokenizer) -> Result<Self, String> {
         Self::with_limits(catalog, tokens, MAX_HANDLES, MAX_BYTES)
+    }
+
+    /// A random master and epoch of this process (obfuscation.md, "Epochs").
+    pub fn for_process(catalog: Catalog) -> Result<Self, String> {
+        let tokens =
+            Tokenizer::for_process().map_err(|e| format!("no random bytes for the epoch: {e}"))?;
+        Self::new(catalog, tokens)
+    }
+
+    pub(crate) fn counted_ids(mut self) -> Self {
+        self.ids = Ids::Counted(0);
+        self
+    }
+
+    fn next_id(&mut self) -> u64 {
+        match &mut self.ids {
+            Ids::Random => random_id(),
+            Ids::Counted(last) => {
+                *last += 1;
+                *last
+            }
+        }
     }
 
     pub fn with_limits(
@@ -77,10 +107,44 @@ impl App {
             detectors,
             tokens,
             cache: Cache::new(max_handles, max_bytes),
+            ids: Ids::Random,
         })
     }
 
     pub fn timeline(&mut self, request: &TimelineRequest) -> Result<SafeText, AppError> {
+        let handle = self.open(request)?;
+        self.timeline_page(&handle, 0)
+    }
+
+    /// The CLI's line to go on from a handle in another process: the same
+    /// request with the window explicit and the number of messages to expect.
+    pub fn continuation(&mut self, handle: &str) -> Result<SafeText, AppError> {
+        let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
+        let handle = self.cache.get(id)?;
+        Ok(safe_format!(
+            "rerun: urd messages ",
+            handle.arguments.clone(),
+            " --expect-messages ",
+            SafeText::from(handle.messages.len())
+        ))
+    }
+
+    /// Refuses when the window of `handle` holds another number of messages
+    /// than `expected`.
+    pub fn expect_messages(&mut self, handle: &str, expected: usize) -> Result<(), AppError> {
+        let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
+        let now = self.cache.get(id)?.messages.len();
+        if now == expected {
+            Ok(())
+        } else {
+            Err(AppError::MessagesChanged { now, expected })
+        }
+    }
+
+    /// Fetches, analyzes and sanitizes, keeps the result under a new handle
+    /// and returns its name.
+    pub fn open(&mut self, request: &TimelineRequest) -> Result<String, AppError> {
+        let id = self.next_id();
         let (name, profile) = self
             .catalog
             .profiles
@@ -160,10 +224,11 @@ impl App {
             .collect();
         let links = row_links(&safe, &rows, &profile.correlate);
 
-        let id = random_id();
         let handle_name = safe_format!("h-", SafeText::hex(id));
         let source_text = SafeText::from(source_name.clone());
         let profile_text = SafeText::from(name.clone());
+        let from = SafeText::time(window.0, "%Y-%m-%dT%H:%M:%SZ");
+        let to = SafeText::time(window.1, "%Y-%m-%dT%H:%M:%SZ");
         let rerun = safe_format!(
             "timeline(profile=",
             profile_text.clone(),
@@ -172,10 +237,22 @@ impl App {
             ", source=",
             source_text.clone(),
             ", from=",
-            SafeText::time(window.0, "%Y-%m-%dT%H:%M:%SZ"),
+            from.clone(),
             ", to=",
-            SafeText::time(window.1, "%Y-%m-%dT%H:%M:%SZ"),
+            to.clone(),
             ")"
+        );
+        let arguments = safe_format!(
+            "--profile ",
+            profile_text.clone(),
+            " --key ",
+            shown_key.clone(),
+            " --source ",
+            source_text.clone(),
+            " --from ",
+            from,
+            " --to ",
+            to
         );
         let mut header = safe_format!(
             "handle: ",
@@ -226,9 +303,10 @@ impl App {
             window,
             row_links: links,
             rerun,
+            arguments,
             bytes,
         });
-        self.timeline_page(&format!("h-{id:016x}"), 0)
+        Ok(format!("h-{id:016x}"))
     }
 
     /// The report of a handle again, rows from `offset`, without a fetch.
@@ -334,6 +412,23 @@ fn random_id() -> u64 {
     u64::from_le_bytes(bytes)
 }
 
+/// A time argument by mcp.md, "Time": ISO-8601, UTC when written without a
+/// zone, a bare date at midnight UTC. `name` is the argument, for the error.
+pub fn parse_time(name: &'static str, text: &str) -> Result<Timestamp, AppError> {
+    let utc = jiff::tz::TimeZone::UTC;
+    text.parse::<Timestamp>()
+        .ok()
+        .or_else(|| {
+            let civil = text.parse::<jiff::civil::DateTime>().ok().or_else(|| {
+                text.parse::<jiff::civil::Date>()
+                    .ok()
+                    .map(|d| d.at(0, 0, 0, 0))
+            })?;
+            utc.to_timestamp(civil).ok()
+        })
+        .ok_or(AppError::Time { name })
+}
+
 /// The window by mcp.md, "Time": none -> the last 24 hours; only `from` ->
 /// until now; only `to` -> 24 hours before it.
 fn window(
@@ -421,10 +516,19 @@ fn fetch(
         to: window.1,
         max_messages: MAX_MESSAGES,
     };
-    source.fetch(&request).map_err(|e| match e {
+    source.fetch(&request).map_err(|e| source_error(name, e))
+}
+
+/// A fetch error as the step that failed, never the source's own text.
+pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
+    let failed = |step: &'static str| AppError::Source {
+        source: name.clone(),
+        step,
+    };
+    match error {
         FetchError::TooMany { count, max } => AppError::TooMany { count, max },
         FetchError::File(FileError::Io { .. }) => failed("reading the file"),
         FetchError::File(FileError::Config { .. }) => failed("configuration"),
         FetchError::File(_) => failed("parsing a line"),
-    })
+    }
 }

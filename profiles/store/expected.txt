@@ -1,0 +1,42 @@
+handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1
+key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 18 messages
+
+## Checks
+Repeated receipt numbers: 418 (7) in r2, r3; differ: total
+Gaps in receipt numbering: missing 419..420 (7)
+order-api warnings: r4 m13 warning 12:3 "sum mismatch"; r4 m13 warning 14:1 "no tax line"
+Missing: r5 reached order-api, not ledger-etl
+Latency: r4 order-api -> ledger-etl +7.0 s (max 5.0 s)
+Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated
+Errors and warnings: errors 0, warnings 3, next: messages(h-0000000000000001, level=error)
+
+## Trace
+row  received  dedup-worker      ledger-etl
+r1   10:03:58  +80 ms            +1.1 s
+r2   10:04:12  rejected +1.2 s   +2.9 s
+r3   10:04:14  -                 rejected +1.5 s
+r4   10:05:00  -                 +7.0 s
+r5   10:05:30  -                 -
+r6   10:06:00  rejected +500 ms  -1.0 s skew?
+
+## Rows
+row  Till  Payment  Total  Order ID
+r1   7     card     12.00  <key>_7_417
+r2   7     card     15.00  <key>_7_418
+  m7 rejected order is deduplicated (ambiguous)
+r3   7     card     16.00  <key>_7_418
+  m10 rejected receipt is already processed (ambiguous)
+r4   7     cash     9.00   <key>_7_421
+  m12 note store state not found
+  m13 note warning 12:3 "sum mismatch"
+  m13 note warning 14:1 "no tax line"
+r5   7     card     4.50   <key>_7_422
+r6   8     voucher  3.00   <key>_8_5
+  m18 rejected order is deduplicated
+
+## Row links
+follow: timeline(profile=payments) for r1 -- key hidden: its group has no type
+follow: timeline(profile=payments) for r2, r3 -- key hidden: its group has no type
+
+## Services
+order-api 9 | ledger-etl 5 | dedup-worker 4

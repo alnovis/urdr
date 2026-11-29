@@ -31,6 +31,8 @@ pub(crate) struct Handle {
     pub row_links: Vec<urdr_render::RowLink>,
     /// The `timeline(...)` call that fetches it again.
     pub rerun: SafeText,
+    /// The same request as CLI arguments, the window explicit.
+    pub arguments: SafeText,
     pub bytes: usize,
 }
 

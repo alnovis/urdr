@@ -4,7 +4,8 @@
 use std::path::Path;
 
 use jiff::Timestamp;
-use urdr_app::{App, AppError, MAX_BYTES, MessagesRequest, TimelineRequest};
+use urdr_app::golden::profile_test;
+use urdr_app::{App, AppError, MAX_BYTES, MessagesRequest, TimelineRequest, parse_time};
 use urdr_config::catalog::Catalog;
 use urdr_sanitize::token::Tokenizer;
 
@@ -310,11 +311,11 @@ value = "{seq}"
 
 #[test]
 fn search_terms_choose_what_is_fetched() {
-    // 21 messages in the window; 17 mention the key, the rest are other
-    // stores and unrelated noise.
+    // 21 messages in the window; 18 mention the key, the rest are another
+    // store and unrelated noise.
     let mut app = app_with(5);
     let page = text(app.timeline(&request("store", "1042")));
-    assert!(page.contains(" | 17 messages"), "{page}");
+    assert!(page.contains(" | 18 messages"), "{page}");
     let lag = text(app.messages(&MessagesRequest {
         handle: &handle(&page),
         contains: Some("queue lag"),
@@ -334,5 +335,51 @@ fn the_default_window_is_the_last_day() {
     assert!(
         page.contains("2026-11-24 20:00:00..2026-11-25 20:00:00 UTC"),
         "{page}"
+    );
+}
+
+#[test]
+fn times_are_iso_8601_and_utc_without_a_zone() {
+    let ten = at("2026-11-25T10:00:00Z");
+    assert_eq!(parse_time("from", "2026-11-25T10:00:00Z"), Ok(ten));
+    assert_eq!(parse_time("from", "2026-11-25T10:00:00"), Ok(ten));
+    assert_eq!(parse_time("from", "2026-11-25T13:00:00+03:00"), Ok(ten));
+    assert_eq!(
+        parse_time("from", "2026-11-25"),
+        Ok(at("2026-11-25T00:00:00Z"))
+    );
+    assert_eq!(
+        text(parse_time("to", "yesterday").map(|_| Default::default())),
+        "error: to: not an ISO-8601 time (example: 2026-11-25T10:00:00Z)"
+    );
+}
+
+#[test]
+fn the_cli_goes_on_with_the_window_explicit_and_the_count_checked() {
+    let mut app = app_with(5);
+    let mut open = request("store", "1042");
+    open.to = None;
+    open.now = at("2026-11-25T10:30:00Z");
+    let h = app.open(&open).unwrap();
+    assert_eq!(
+        app.continuation(&h).unwrap().to_string(),
+        "rerun: urd messages --profile store --key 1042 --source app \
+         --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 18"
+    );
+    assert_eq!(app.expect_messages(&h, 18), Ok(()));
+    assert_eq!(
+        text(app.expect_messages(&h, 17).map(|_| Default::default())),
+        "error: the window now holds 18 messages, not 17: numbers changed; rerun timeline"
+    );
+}
+
+#[test]
+fn golden_output_is_the_same_on_every_run() {
+    let dir = root().join("profiles/store");
+    let first = profile_test(&dir, "").unwrap().to_string();
+    assert_eq!(profile_test(&dir, "").unwrap().to_string(), first);
+    assert!(
+        first.starts_with("handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1\n"),
+        "{first}"
     );
 }

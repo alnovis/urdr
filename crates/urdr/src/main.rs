@@ -6,8 +6,11 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
-use urdr_app::check;
+use clap::{Args, Parser, Subcommand};
+use jiff::Timestamp;
+use urdr_app::golden::{self, GoldenError, Layout};
+use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_time};
+use urdr_config::catalog::Catalog;
 use urdr_config::config::{Config, ConfigError};
 use urdr_config::error::TomlError;
 use urdr_config::profile::{Profile, ProfileError};
@@ -15,17 +18,79 @@ use urdr_config::profile::{Profile, ProfileError};
 #[derive(Parser)]
 #[command(name = "urd", version, about = "Prepares log data for an LLM")]
 struct Cli {
+    /// The config directory: config.toml, sources/, profiles/; by default
+    /// urdr in the user's config directory.
+    #[arg(long, global = true)]
+    config_dir: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// The summary of a key: checks, trace, rows, row links, services.
+    Timeline {
+        #[command(flatten)]
+        request: RequestArgs,
+    },
+    /// Message cards of a timeline, filtered on sanitized text.
+    Messages {
+        #[command(flatten)]
+        request: RequestArgs,
+        #[command(flatten)]
+        filters: Filters,
+    },
+    /// One message of a timeline in full, m<N>.
+    Message {
+        id: String,
+        #[command(flatten)]
+        request: RequestArgs,
+    },
     /// Tools for profile authors.
     Profile {
         #[command(subcommand)]
         command: ProfileCommand,
     },
+}
+
+/// The request of `timeline`, repeated by `messages` and `message`: each
+/// command is its own process with its own epoch (mcp.md, "CLI parity").
+#[derive(Args)]
+struct RequestArgs {
+    #[arg(long)]
+    profile: String,
+    #[arg(long)]
+    key: String,
+    #[arg(long)]
+    source: String,
+    /// ISO-8601; UTC when written without a zone.
+    #[arg(long)]
+    from: Option<String>,
+    #[arg(long)]
+    to: Option<String>,
+    /// The number of messages the window held before; refuses when it holds
+    /// another, since message numbers would point elsewhere.
+    #[arg(long)]
+    expect_messages: Option<usize>,
+}
+
+#[derive(Args)]
+struct Filters {
+    /// Messages of a row, r<N>.
+    #[arg(long)]
+    row: Option<String>,
+    #[arg(long)]
+    service: Option<String>,
+    /// error, warn, info, debug or unknown.
+    #[arg(long)]
+    level: Option<String>,
+    /// Text the sanitized message contains.
+    #[arg(long)]
+    contains: Option<String>,
+    #[arg(long, default_value_t = 0)]
+    offset: usize,
+    #[arg(long)]
+    limit: Option<usize>,
 }
 
 #[derive(Subcommand)]
@@ -34,35 +99,169 @@ enum ProfileCommand {
     /// key, group types, categories.
     Check {
         file: PathBuf,
-        /// The config; by default urdr/config.toml in the config directory.
-        #[arg(long)]
-        config: Option<PathBuf>,
         /// Exit with 1 on warnings too.
         #[arg(long)]
         deny_warnings: bool,
     },
+    /// Run the profile in a directory over its synthetic fixture and compare
+    /// with the expected output (profile.toml, fixture.jsonl, expected.txt).
+    Test {
+        dir: PathBuf,
+        /// Write the output to expected.txt instead of comparing.
+        #[arg(long)]
+        update: bool,
+    },
 }
 
 fn main() -> ExitCode {
-    match Cli::parse().command {
+    let cli = Cli::parse();
+    let dir = cli.config_dir.as_deref();
+    match cli.command {
+        Command::Timeline { request } => timeline(dir, &request),
+        Command::Messages { request, filters } => messages(dir, &request, &filters),
+        Command::Message { id, request } => message(dir, &request, &id),
         Command::Profile {
             command:
                 ProfileCommand::Check {
                     file,
-                    config,
                     deny_warnings,
                 },
-        } => profile_check(&file, config.as_deref(), deny_warnings),
+        } => profile_check(dir, &file, deny_warnings),
+        Command::Profile {
+            command: ProfileCommand::Test { dir: test, update },
+        } => profile_test(dir, &test, update),
     }
 }
 
-/// `$XDG_CONFIG_HOME/urdr/config.toml`, else `~/.config/urdr/config.toml`.
-fn default_config() -> Option<PathBuf> {
+/// `$XDG_CONFIG_HOME/urdr`, else `~/.config/urdr`.
+fn default_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|dir| dir.join("urdr").join("config.toml"))
+        .map(|dir| dir.join("urdr"))
+}
+
+/// The config directory, or exit code 2 when there is none to use.
+fn config_dir(explicit: Option<&Path>) -> Result<PathBuf, ExitCode> {
+    let dir = match explicit {
+        Some(dir) => dir.to_path_buf(),
+        None => default_dir().ok_or_else(|| {
+            eprintln!("no config directory: set --config-dir, XDG_CONFIG_HOME or HOME");
+            ExitCode::from(2)
+        })?,
+    };
+    if explicit.is_some() && !dir.is_dir() {
+        eprintln!("{}: not a directory", dir.display());
+        return Err(ExitCode::from(2));
+    }
+    Ok(dir)
+}
+
+fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
+    let dir = config_dir(explicit)?;
+    let catalog = Catalog::load(&dir).map_err(|problems| {
+        for problem in problems {
+            eprintln!("{problem}");
+        }
+        ExitCode::from(2)
+    })?;
+    App::for_process(catalog).map_err(|e| {
+        eprintln!("{e}");
+        ExitCode::from(2)
+    })
+}
+
+fn refused(error: &AppError) -> ExitCode {
+    eprintln!("error: {}", error.text());
+    ExitCode::FAILURE
+}
+
+/// Runs `timeline` in this process and returns its handle.
+fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
+    let from = request
+        .from
+        .as_deref()
+        .map(|t| parse_time("from", t))
+        .transpose()
+        .map_err(|e| refused(&e))?;
+    let to = request
+        .to
+        .as_deref()
+        .map(|t| parse_time("to", t))
+        .transpose()
+        .map_err(|e| refused(&e))?;
+    let handle = app
+        .open(&TimelineRequest {
+            profile: &request.profile,
+            key: &request.key,
+            source: &request.source,
+            from,
+            to,
+            now: Timestamp::now(),
+        })
+        .map_err(|e| refused(&e))?;
+    if let Some(expected) = request.expect_messages {
+        app.expect_messages(&handle, expected)
+            .map_err(|e| refused(&e))?;
+    }
+    Ok(handle)
+}
+
+fn timeline(dir: Option<&Path>, request: &RequestArgs) -> ExitCode {
+    let run = || -> Result<(), ExitCode> {
+        let mut app = app(dir)?;
+        let handle = open(&mut app, request)?;
+        let page = app.timeline_page(&handle, 0).map_err(|e| refused(&e))?;
+        let next = app.continuation(&handle).map_err(|e| refused(&e))?;
+        println!("{page}\n\n{next}");
+        Ok(())
+    };
+    run().err().unwrap_or(ExitCode::SUCCESS)
+}
+
+/// `messages` and `message` refuse an open window: without `--to` new
+/// messages shift the numbers.
+fn fixed_window(request: &RequestArgs) -> Result<(), ExitCode> {
+    if request.to.is_none() {
+        eprintln!("error: --to is required: message numbers depend on the window");
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> ExitCode {
+    let run = || -> Result<(), ExitCode> {
+        fixed_window(request)?;
+        let mut app = app(dir)?;
+        let handle = open(&mut app, request)?;
+        let cards = app
+            .messages(&MessagesRequest {
+                handle: &handle,
+                row: filters.row.as_deref(),
+                service: filters.service.as_deref(),
+                level: filters.level.as_deref(),
+                contains: filters.contains.as_deref(),
+                offset: filters.offset,
+                limit: filters.limit,
+            })
+            .map_err(|e| refused(&e))?;
+        println!("{cards}");
+        Ok(())
+    };
+    run().err().unwrap_or(ExitCode::SUCCESS)
+}
+
+fn message(dir: Option<&Path>, request: &RequestArgs, id: &str) -> ExitCode {
+    let run = || -> Result<(), ExitCode> {
+        fixed_window(request)?;
+        let mut app = app(dir)?;
+        let handle = open(&mut app, request)?;
+        let card = app.message(&handle, id).map_err(|e| refused(&e))?;
+        println!("{card}");
+        Ok(())
+    };
+    run().err().unwrap_or(ExitCode::SUCCESS)
 }
 
 /// `path:line:column: message` when the error has a place, else
@@ -75,36 +274,39 @@ fn toml_line(path: &Path, text: &str, error: &TomlError) -> String {
     }
 }
 
+/// The path and text of config.toml in the config directory, or None with a
+/// note when there is none; exit code 2 when it cannot be read.
+fn config_text(explicit: Option<&Path>) -> Result<Option<(PathBuf, String)>, ExitCode> {
+    let dir = match explicit {
+        Some(_) => Some(config_dir(explicit)?),
+        None => default_dir(),
+    };
+    match dir.map(|dir| dir.join("config.toml")) {
+        Some(path) if path.exists() => match std::fs::read_to_string(&path) {
+            Ok(text) => Ok(Some((path, text))),
+            Err(e) => {
+                eprintln!("{}: cannot read: {e}", path.display());
+                Err(ExitCode::from(2))
+            }
+        },
+        other => {
+            let shown = other.map_or("the config directory".to_string(), |p| {
+                p.display().to_string()
+            });
+            println!("note: no config at {shown}, checked against built-in defaults");
+            Ok(None)
+        }
+    }
+}
+
 /// The config to check against, or the exit code when it cannot be read;
 /// errors in it go to `problems`.
 fn load_config(
     explicit: Option<&Path>,
     problems: &mut Vec<String>,
 ) -> Result<Option<Config>, ExitCode> {
-    let (path, text) = match explicit {
-        Some(path) => match std::fs::read_to_string(path) {
-            Ok(text) => (path.to_path_buf(), text),
-            Err(e) => {
-                eprintln!("{}: cannot read: {e}", path.display());
-                return Err(ExitCode::from(2));
-            }
-        },
-        None => match default_config() {
-            Some(path) if path.exists() => match std::fs::read_to_string(&path) {
-                Ok(text) => (path, text),
-                Err(e) => {
-                    eprintln!("{}: cannot read: {e}", path.display());
-                    return Err(ExitCode::from(2));
-                }
-            },
-            other => {
-                let shown = other.map_or("the config directory".to_string(), |p| {
-                    p.display().to_string()
-                });
-                println!("note: no config at {shown}, checked against built-in defaults");
-                return Ok(Some(Config::default()));
-            }
-        },
+    let Some((path, text)) = config_text(explicit)? else {
+        return Ok(Some(Config::default()));
     };
     match Config::from_toml(&text) {
         Ok(config) => Ok(Some(config)),
@@ -122,7 +324,7 @@ fn load_config(
 
 /// 0 when valid, 1 with every problem on its own line (and on warnings
 /// with `--deny-warnings`), 2 when a file cannot be read.
-fn profile_check(file: &Path, config: Option<&Path>, deny_warnings: bool) -> ExitCode {
+fn profile_check(dir: Option<&Path>, file: &Path, deny_warnings: bool) -> ExitCode {
     let shown = file.display();
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -133,7 +335,7 @@ fn profile_check(file: &Path, config: Option<&Path>, deny_warnings: bool) -> Exi
     };
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
-    let config = match load_config(config, &mut problems) {
+    let config = match load_config(dir, &mut problems) {
         Ok(config) => config,
         Err(code) => return code,
     };
@@ -171,4 +373,75 @@ fn profile_check(file: &Path, config: Option<&Path>, deny_warnings: bool) -> Exi
     }
     println!("{shown}: ok");
     ExitCode::SUCCESS
+}
+
+/// 0 when the output equals expected.txt (or was written with `--update`),
+/// 1 with the first line that differs, 2 when the directory cannot be used.
+fn profile_test(dir: Option<&Path>, test: &Path, update: bool) -> ExitCode {
+    let config = match config_text(dir) {
+        Ok(found) => found.map(|(_, text)| text).unwrap_or_default(),
+        Err(code) => return code,
+    };
+    let actual = match golden::profile_test(test, &config) {
+        Ok(page) => format!("{page}\n"),
+        Err(GoldenError::Read(problem)) => {
+            eprintln!("{problem}");
+            return ExitCode::from(2);
+        }
+        Err(GoldenError::Load(problems)) => {
+            for problem in problems {
+                eprintln!("{problem}");
+            }
+            return ExitCode::from(2);
+        }
+        Err(GoldenError::App(error)) => return refused(&error),
+    };
+    let expected_path = Layout::of(test).expected;
+    let shown = expected_path.display();
+    if update {
+        return match std::fs::write(&expected_path, &actual) {
+            Ok(()) => {
+                println!("{shown}: written");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{shown}: cannot write: {e}");
+                ExitCode::from(2)
+            }
+        };
+    }
+    let expected = match std::fs::read_to_string(&expected_path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("{shown}: cannot read: {e}; --update writes it");
+            return ExitCode::FAILURE;
+        }
+    };
+    match first_difference(&expected, &actual) {
+        None => {
+            println!("{}: ok", test.display());
+            ExitCode::SUCCESS
+        }
+        Some((line, want, got)) => {
+            eprintln!(
+                "{shown}:{line}: differs\n  expected: {want}\n  actual:   {got}\n--update accepts the actual output"
+            );
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The first line, counted from 1, where the texts differ, with both lines.
+fn first_difference<'a>(expected: &'a str, actual: &'a str) -> Option<(usize, &'a str, &'a str)> {
+    const END: &str = "<end of file>";
+    let mut want = expected.lines();
+    let mut got = actual.lines();
+    for line in 1.. {
+        match (want.next(), got.next()) {
+            (None, None) => return None,
+            (w, g) if w == g => {}
+            (w, g) => return Some((line, w.unwrap_or(END), g.unwrap_or(END))),
+        }
+    }
+    None
 }

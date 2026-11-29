@@ -319,10 +319,10 @@ these.
 
 This is where outside users come in, so it gets its own tooling:
 
-- `urd profile check [--config <file>] [--deny-warnings] <file>`: the
-  profile with the config (by default `urdr/config.toml` in
-  `$XDG_CONFIG_HOME`, else `~/.config`; without one a `note:` line says the
-  built-in defaults were used). Exit 0 when valid, 1 with every problem on
+- `urd profile check [--config-dir <dir>] [--deny-warnings] <file>`: the
+  profile with `config.toml` of the config directory (by default `urdr` in
+  `$XDG_CONFIG_HOME`, else in `~/.config`; without the file a `note:` line
+  says the built-in defaults were used). Exit 0 when valid, 1 with every problem on
   its own line, 2 when a file cannot be read; `--deny-warnings` makes
   warnings fail too, for CI. A TOML error is printed as
   `path:line:column: message`; a problem found after parsing as
@@ -345,8 +345,21 @@ This is where outside users come in, so it gets its own tooling:
     `text = "full"` under a `rules-only` config.
 - `urd profile explain --profile <name> <message-file>`: which rules matched,
   with groups, and why each other rule did not.
-- Golden tests: a profile ships with a file-source fixture and its expected
-  output; `urd profile test` compares.
+- `urd profile test [--config-dir <dir>] <dir> [--update]`: a golden test.
+  The directory holds `profile.toml`, `fixture.jsonl` (normalized messages,
+  the file source's `jsonl` format) and `expected.txt`; the profile is named
+  after the directory. The test runs `timeline` with the profile's
+  `example` as the key and the whole fixture as the window, and compares the
+  first page with `expected.txt`: exit 0 when equal, 1 with the first line
+  that differs, 2 when the directory or the config cannot be used.
+  `--update` writes the output to `expected.txt` instead. A profile with
+  `key_category` cannot be tested until urdr asks for keys (phase 5).
+  - **Golden fixtures must be synthetic.** The output is the same on every
+    run because the master secret is a constant in the binary: anyone can
+    recompute the tokens in `expected.txt`, and a phone number or a card
+    number from real logs comes back by trying candidates in minutes. The
+    header shows `epoch 0000000000000000` for such output; handles are
+    counted from `h-0000000000000001`, in the format of real ones.
 - A JSON Schema of the config for editor completion.
 
 ## Boundary of the declarative model

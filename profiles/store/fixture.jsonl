@@ -7,7 +7,7 @@
 {"time":"2026-11-25T10:04:13.200Z","service":"dedup-worker","level":"info","text":"order is deduplicated: 1042_7_418"}
 {"time":"2026-11-25T10:04:14Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\nstoreId: \"1042\"\ntillId: 7\nreceiptNumber: \"418\"\npaymentType: 1\ntotal: 1600\npaymentId: \"pay-77\"\n}"}
 {"time":"2026-11-25T10:04:14.900Z","service":"ledger-etl","level":"info","text":"stored receipt 1042_7_418"}
-{"time":"2026-11-25T10:04:15.500Z","service":"ledger-etl","level":"info","text":"Ignoring message from 7 receipt 418 is already processed"}
+{"time":"2026-11-25T10:04:15.500Z","service":"ledger-etl","level":"info","text":"Ignoring message from 1042 receipt 418 is already processed"}
 {"time":"2026-11-25T10:05:00Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\nstoreId: \"1042\"\ntillId: 7\nreceiptNumber: \"421\"\npaymentType: 2\ntotal: 900\n}"}
 {"time":"2026-11-25T10:05:00.100Z","service":"order-api","level":"warn","text":"Store state not found for store 1042"}
 {"time":"2026-11-25T10:05:00.200Z","service":"order-api","level":"warn","text":"Validation warning, order 1042_7_421\nwarning: [{12:3:sum mismatch}, {14:1:no tax line}]"}

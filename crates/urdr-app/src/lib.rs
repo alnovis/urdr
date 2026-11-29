@@ -8,9 +8,10 @@
 mod cache;
 pub mod check;
 pub mod error;
+pub mod golden;
 mod row_links;
 pub mod session;
 
 pub use cache::{MAX_BYTES, MAX_HANDLES};
 pub use error::AppError;
-pub use session::{App, MessagesRequest, TimelineRequest};
+pub use session::{App, MessagesRequest, TimelineRequest, parse_time};
