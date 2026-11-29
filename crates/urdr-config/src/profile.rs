@@ -11,6 +11,7 @@ use crate::config::TextMode;
 use crate::path::{Part, Path};
 use crate::pattern;
 use crate::template::placeholders;
+use crate::text::{self, ConfigText};
 
 /// The key itself, which every template may use and which never needs a type.
 const KEY: &str = "key";
@@ -73,7 +74,7 @@ pub enum Search {
 #[serde(deny_unknown_fields)]
 pub struct Link {
     pub group: String,
-    pub profile: String,
+    pub profile: ConfigText,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -151,8 +152,8 @@ pub struct Rule {
     pub fields: BTreeMap<String, String>,
     pub bind: Option<Bind>,
     pub outcome: Option<Outcome>,
-    pub label: Option<String>,
-    pub category: Option<String>,
+    pub label: Option<ConfigText>,
+    pub category: Option<ConfigText>,
     pub each: Option<Each>,
     /// The trace stage of the rule's events; by default the service's name.
     pub stage: Option<String>,
@@ -195,7 +196,7 @@ pub enum Check {
         value: String,
         group_by: Option<String>,
         #[serde(default)]
-        compare: Vec<String>,
+        compare: Vec<ConfigText>,
         title: Option<String>,
     },
     Gaps {
@@ -408,7 +409,55 @@ impl Profile {
                 ));
             }
         }
+        for (place, written) in self.printed() {
+            if let Some(problem) = text::problem(written) {
+                problems.push(format!("{place}: {problem}"));
+            }
+        }
         problems
+    }
+
+    /// The strings of the profile that output prints as written.
+    fn printed(&self) -> Vec<(String, &str)> {
+        let mut printed: Vec<(String, &str)> = self
+            .stages
+            .iter()
+            .map(|s| ("stages".to_string(), s.as_str()))
+            .collect();
+        for (i, rule) in self.rules.iter().enumerate() {
+            let at = format!("rule {}", i + 1);
+            let fields = [
+                ("label", rule.label.as_deref()),
+                ("category", rule.category.as_deref()),
+                ("stage", rule.stage.as_deref()),
+                ("service", rule.service.as_deref()),
+            ];
+            for (name, value) in fields {
+                if let Some(value) = value {
+                    printed.push((format!("{at} {name}"), value));
+                }
+            }
+        }
+        for (i, check) in self.checks.iter().enumerate() {
+            let at = format!("check {}", i + 1);
+            match check {
+                Check::Duplicate { compare, .. } => {
+                    printed.extend(
+                        compare
+                            .iter()
+                            .map(|c| (format!("{at} compare"), c.as_str())),
+                    );
+                }
+                Check::Category { category, .. } => {
+                    printed.push((format!("{at} category"), category.as_str()));
+                }
+                _ => {}
+            }
+        }
+        for link in &self.links {
+            printed.push(("links".to_string(), link.profile.as_str()));
+        }
+        printed
     }
 
     /// Groups whose values reach output: label and column templates and the
@@ -599,6 +648,32 @@ mod tests {
         assert!(Delay::try_from("5".to_string()).is_err());
         assert!(Delay::try_from("s".to_string()).is_err());
         assert!(Delay::try_from("1h".to_string()).is_err());
+    }
+
+    #[test]
+    fn printed_strings_hold_no_hidden_characters_or_token_shapes() {
+        let text = store_profile()
+            .replacen(
+                "label = \"order is deduplicated\"",
+                "label = \"order is <email:3fa91c0e7b2d> deduplicated\"",
+                1,
+            )
+            .replacen(
+                "category = \"warning\"",
+                "category = \"warn\u{200B}ing\"",
+                1,
+            );
+        let found = problems(&text);
+        assert!(
+            found.contains(&"rule 4 label: holds text that reads as a token or <key>".to_string()),
+            "{found:?}"
+        );
+        assert!(
+            found.contains(
+                &"rule 3 category: holds a control, bidi or zero-width character".to_string()
+            ),
+            "{found:?}"
+        );
     }
 
     #[test]

@@ -1,8 +1,9 @@
-//! The result of a timeline, generic over its text type: the engine builds
-//! `Report<Raw>`, the sanitizer maps it to `Report<SafeText>`. Every `map`
-//! destructures without `..`, so a new field does not compile until it is
-//! mapped. Rows are referred to by index, checks by their index in the
-//! profile; only values that came from logs are of type `T`.
+//! The result of a timeline, generic over its two text types: `T` for
+//! values that came from logs, `C` for strings written in the profile. The
+//! engine builds `Report<Raw, ConfigText>`, the sanitizer maps it to safe
+//! output types. Every `map` destructures without `..`, so a new field does
+//! not compile until it is mapped. Rows are referred to by index, checks by
+//! their index in the profile.
 
 use std::collections::BTreeMap;
 
@@ -11,17 +12,17 @@ use jiff::{SignedDuration, Timestamp};
 use crate::id::ExternalId;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Report<T> {
+pub struct Report<T, C> {
     pub header: Header,
     /// Trace columns: the profile's stages in order, then other stages of
     /// the rows by median delay, only those with a trace point in some row.
     /// Every row has one cell each.
     pub columns: Vec<T>,
-    pub rows: Vec<Row<T>>,
+    pub rows: Vec<Row<T, C>>,
     /// Events whose binding found no row; never dropped silently.
-    pub unattached: Vec<Event<T>>,
-    pub findings: Vec<Finding<T>>,
-    pub links: Vec<Link<T>>,
+    pub unattached: Vec<Event<T, C>>,
+    pub findings: Vec<Finding<T, C>>,
+    pub links: Vec<Link<T, C>>,
     pub services: Vec<ServiceCount<T>>,
 }
 
@@ -37,21 +38,21 @@ pub struct Header {
 /// started, the messages that belong to it by position in the sorted batch,
 /// its events in time order, and one trace cell per column of the report.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Row<T> {
+pub struct Row<T, C> {
     pub values: BTreeMap<String, T>,
     pub start: Timestamp,
     pub messages: Vec<ExternalId>,
-    pub events: Vec<Event<T>>,
+    pub events: Vec<Event<T, C>>,
     pub cells: Vec<Cell>,
 }
 
 /// What a rule said about a message, bound to a row.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Event<T> {
+pub struct Event<T, C> {
     pub message: ExternalId,
     pub outcome: Outcome,
-    pub label: Vec<Part<T>>,
-    pub category: Option<String>,
+    pub label: Vec<Part<T, C>>,
+    pub category: Option<C>,
     /// Bound by the fixed rule while it had a real choice to make.
     pub ambiguous: bool,
 }
@@ -65,8 +66,8 @@ pub enum Outcome {
 
 /// A piece of a label: template text from the profile, or a value from a log.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Part<T> {
-    Text(String),
+pub enum Part<T, C> {
+    Text(C),
     Value(T),
 }
 
@@ -93,13 +94,13 @@ pub enum EventRef {
 
 /// What a check found; `check` is the index of the check in the profile.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Finding<T> {
+pub enum Finding<T, C> {
     Duplicate {
         check: usize,
         group: Option<T>,
         value: T,
         rows: Vec<usize>,
-        differ: Vec<String>,
+        differ: Vec<C>,
     },
     /// Integers missing between the lowest and highest value, as ranges.
     Gaps {
@@ -133,8 +134,8 @@ pub enum Finding<T> {
 
 /// A value that is a key of another profile: the output offers the call.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Link<T> {
-    pub profile: String,
+pub struct Link<T, C> {
+    pub profile: C,
     pub value: T,
     pub rows: Vec<usize>,
 }
@@ -145,8 +146,9 @@ pub struct ServiceCount<T> {
     pub messages: usize,
 }
 
-impl<T> Report<T> {
-    pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Report<U> {
+impl<T, C> Report<T, C> {
+    /// `f` maps values from logs, `g` strings of the profile.
+    pub fn map<U, D>(self, mut f: impl FnMut(T) -> U, mut g: impl FnMut(C) -> D) -> Report<U, D> {
         let Report {
             header,
             columns,
@@ -159,17 +161,26 @@ impl<T> Report<T> {
         Report {
             header,
             columns: columns.into_iter().map(&mut f).collect(),
-            rows: rows.into_iter().map(|row| row.map(&mut f)).collect(),
-            unattached: unattached.into_iter().map(|e| e.map(&mut f)).collect(),
-            findings: findings.into_iter().map(|x| x.map(&mut f)).collect(),
-            links: links.into_iter().map(|l| l.map(&mut f)).collect(),
+            rows: rows
+                .into_iter()
+                .map(|row| row.map(&mut f, &mut g))
+                .collect(),
+            unattached: unattached
+                .into_iter()
+                .map(|e| e.map(&mut f, &mut g))
+                .collect(),
+            findings: findings
+                .into_iter()
+                .map(|x| x.map(&mut f, &mut g))
+                .collect(),
+            links: links.into_iter().map(|l| l.map(&mut f, &mut g)).collect(),
             services: services.into_iter().map(|s| s.map(&mut f)).collect(),
         }
     }
 }
 
-impl<T> Row<T> {
-    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Row<U> {
+impl<T, C> Row<T, C> {
+    fn map<U, D>(self, f: &mut impl FnMut(T) -> U, g: &mut impl FnMut(C) -> D) -> Row<U, D> {
         let Row {
             values,
             start,
@@ -184,14 +195,14 @@ impl<T> Row<T> {
                 .collect(),
             start,
             messages,
-            events: events.into_iter().map(|e| e.map(f)).collect(),
+            events: events.into_iter().map(|e| e.map(f, g)).collect(),
             cells,
         }
     }
 }
 
-impl<T> Event<T> {
-    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Event<U> {
+impl<T, C> Event<T, C> {
+    fn map<U, D>(self, f: &mut impl FnMut(T) -> U, g: &mut impl FnMut(C) -> D) -> Event<U, D> {
         let Event {
             message,
             outcome,
@@ -205,18 +216,18 @@ impl<T> Event<T> {
             label: label
                 .into_iter()
                 .map(|part| match part {
-                    Part::Text(text) => Part::Text(text),
+                    Part::Text(text) => Part::Text(g(text)),
                     Part::Value(value) => Part::Value(f(value)),
                 })
                 .collect(),
-            category,
+            category: category.map(g),
             ambiguous,
         }
     }
 }
 
-impl<T> Finding<T> {
-    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Finding<U> {
+impl<T, C> Finding<T, C> {
+    fn map<U, D>(self, f: &mut impl FnMut(T) -> U, g: &mut impl FnMut(C) -> D) -> Finding<U, D> {
         match self {
             Finding::Duplicate {
                 check,
@@ -229,7 +240,7 @@ impl<T> Finding<T> {
                 group: group.map(&mut *f),
                 value: f(value),
                 rows,
-                differ,
+                differ: differ.into_iter().map(g).collect(),
             },
             Finding::Gaps {
                 check,
@@ -249,15 +260,15 @@ impl<T> Finding<T> {
     }
 }
 
-impl<T> Link<T> {
-    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Link<U> {
+impl<T, C> Link<T, C> {
+    fn map<U, D>(self, f: &mut impl FnMut(T) -> U, g: &mut impl FnMut(C) -> D) -> Link<U, D> {
         let Link {
             profile,
             value,
             rows,
         } = self;
         Link {
-            profile,
+            profile: g(profile),
             value: f(value),
             rows,
         }
@@ -278,12 +289,12 @@ impl<T> ServiceCount<T> {
 mod tests {
     use super::*;
 
-    fn event(label: &'static str) -> Event<&'static str> {
+    fn event(label: &'static str) -> Event<&'static str, &'static str> {
         Event {
             message: ExternalId::from_position(4),
             outcome: Outcome::Rejected,
-            label: vec![Part::Text("receipt ".into()), Part::Value(label)],
-            category: Some("warning".into()),
+            label: vec![Part::Text("receipt "), Part::Value(label)],
+            category: Some("warning"),
             ambiguous: true,
         }
     }
@@ -315,7 +326,7 @@ mod tests {
                     group: Some("till 7"),
                     value: "seq",
                     rows: vec![0, 1],
-                    differ: vec!["total".into()],
+                    differ: vec!["total"],
                 },
                 Finding::Gaps {
                     check: 1,
@@ -324,7 +335,7 @@ mod tests {
                 },
             ],
             links: vec![Link {
-                profile: "payments".into(),
+                profile: "payments",
                 value: "p-1",
                 rows: vec![0],
             }],
@@ -333,7 +344,7 @@ mod tests {
                 messages: 3,
             }],
         };
-        let mapped = report.map(|s| s.to_uppercase());
+        let mapped = report.map(|s| s.to_uppercase(), |c| format!("[{c}]"));
         assert_eq!(mapped.header.cut, 1);
         assert_eq!(mapped.columns, ["ORDER-API", "IRKKT-SENDER"]);
         let row = &mapped.rows[0];
@@ -343,10 +354,11 @@ mod tests {
         assert_eq!(
             row.events[0].label,
             [
-                Part::Text("receipt ".into()),
+                Part::Text("[receipt ]".to_string()),
                 Part::Value("SEQ".to_string())
             ]
         );
+        assert_eq!(row.events[0].category.as_deref(), Some("[warning]"));
         assert!(row.events[0].ambiguous);
         assert_eq!(
             mapped.unattached[0].label[1],
@@ -359,11 +371,11 @@ mod tests {
                 group: Some("TILL 7".to_string()),
                 value: "SEQ".to_string(),
                 rows: vec![0, 1],
-                differ: vec!["total".into()],
+                differ: vec!["[total]".to_string()],
             }
         );
         assert_eq!(mapped.links[0].value, "P-1");
-        assert_eq!(mapped.links[0].profile, "payments");
+        assert_eq!(mapped.links[0].profile, "[payments]");
         assert_eq!(mapped.services[0].service, "ORDER-API");
     }
 }

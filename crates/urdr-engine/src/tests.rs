@@ -1,4 +1,5 @@
 use super::*;
+use urdr_config::profile::Check;
 use urdr_model::report::{Cell, EventRef, Finding};
 
 const PROFILE: &str = r#"
@@ -124,11 +125,11 @@ fn order(time: &str, till: Option<&str>, seq: &str) -> Message {
     )
 }
 
-fn run(profile: &Profile, messages: Vec<Message>) -> Report<Raw> {
+fn run(profile: &Profile, messages: Vec<Message>) -> Report<Raw, ConfigText> {
     Engine::new(profile, "1042").unwrap().run(messages)
 }
 
-fn values(report: &Report<Raw>) -> Vec<BTreeMap<&str, &str>> {
+fn values(report: &Report<Raw, ConfigText>) -> Vec<BTreeMap<&str, &str>> {
     report
         .rows
         .iter()
@@ -141,12 +142,12 @@ fn values(report: &Report<Raw>) -> Vec<BTreeMap<&str, &str>> {
         .collect()
 }
 
-fn describe(event: &Event<Raw>) -> String {
+fn describe(event: &Event<Raw, ConfigText>) -> String {
     let label: String = event
         .label
         .iter()
         .map(|part| match part {
-            Part::Text(text) => text.clone(),
+            Part::Text(text) => text.to_string(),
             Part::Value(raw) => format!("[{}]", raw.text),
         })
         .collect();
@@ -159,7 +160,7 @@ fn describe(event: &Event<Raw>) -> String {
     format!("{} {outcome} {label}{ambiguous}", event.message)
 }
 
-fn events(report: &Report<Raw>) -> Vec<Vec<String>> {
+fn events(report: &Report<Raw, ConfigText>) -> Vec<Vec<String>> {
     report
         .rows
         .iter()
@@ -476,8 +477,15 @@ fn trace_cells_with_plain_mentions_rejections_and_skew() {
 
 #[test]
 fn duplicates_gaps_missing_and_latency() {
+    let profile = origin_profile();
+    // Config text comes only from a loaded profile: the duplicate check's
+    // compare list is ["kind", "total"].
+    let Check::Duplicate { compare, .. } = &profile.checks[0] else {
+        panic!("the first check is duplicate");
+    };
+    let total = compare[1].clone();
     let report = run(
-        &origin_profile(),
+        &profile,
         vec![
             sale("01", "7", "418", "total: 100\n"),
             sale("02", "7", "0418", "total: 120\n"),
@@ -498,7 +506,7 @@ fn duplicates_gaps_missing_and_latency() {
                 group: Some(raw("7", "till")),
                 value: raw("418", "seq"),
                 rows: vec![0, 1],
-                differ: vec!["total".into()],
+                differ: vec![total],
             },
             Finding::Gaps {
                 check: 1,

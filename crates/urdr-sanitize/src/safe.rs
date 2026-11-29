@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use urdr_config::text::ConfigText;
+
 /// Text that went through the sanitizer, or a literal of the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SafeText(String);
@@ -31,6 +33,14 @@ impl SafeText {
     #[doc(hidden)]
     pub fn push_literal(&mut self, text: &'static str) {
         self.0.push_str(text);
+    }
+}
+
+/// Text written in the config or a profile: only loading builds a
+/// `ConfigText`, and loading checked it (`urdr_config::text::problem`).
+impl From<ConfigText> for SafeText {
+    fn from(text: ConfigText) -> Self {
+        Self(text.as_str().to_string())
     }
 }
 

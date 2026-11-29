@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use urdr_config::profile::Profile;
+use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::ExternalId;
 use urdr_model::message::Message;
@@ -28,7 +29,7 @@ fn fixture() -> Vec<Message> {
         .collect()
 }
 
-fn report(messages: Vec<Message>) -> Report<Raw> {
+fn report(messages: Vec<Message>) -> Report<Raw, ConfigText> {
     let profile = profile();
     Engine::new(&profile, "1042").unwrap().run(messages)
 }
@@ -52,7 +53,7 @@ fn store_report() {
 
 /// Every field of the report, one line per item. Destructured without `..`:
 /// a new field does not compile until it shows up here.
-fn describe(report: &Report<Raw>) -> String {
+fn describe(report: &Report<Raw, ConfigText>) -> String {
     let Report {
         header,
         columns,
@@ -109,7 +110,6 @@ fn raw_text(raw: &Raw) -> String {
     let Raw { text, origin } = raw;
     match origin {
         Origin::Group(group) => format!("{text:?}<{group}>"),
-        Origin::Field(path) => format!("{text:?}<field {path}>"),
         Origin::Service => format!("{text:?}<service>"),
         Origin::Key => format!("{text:?}<key>"),
     }
@@ -133,7 +133,7 @@ fn cell(cell: &Cell) -> String {
     }
 }
 
-fn event(event: &Event<Raw>) -> String {
+fn event(event: &Event<Raw, ConfigText>) -> String {
     let Event {
         message,
         outcome,
@@ -144,7 +144,7 @@ fn event(event: &Event<Raw>) -> String {
     let label: String = label
         .iter()
         .map(|part| match part {
-            Part::Text(text) => text.clone(),
+            Part::Text(text) => text.to_string(),
             Part::Value(raw) => format!("[{}]", raw_text(raw)),
         })
         .collect();
@@ -156,7 +156,7 @@ fn event(event: &Event<Raw>) -> String {
     format!("{message} {outcome:?} {label:?}{category}{ambiguous}")
 }
 
-fn finding(finding: &Finding<Raw>) -> String {
+fn finding(finding: &Finding<Raw, ConfigText>) -> String {
     match finding {
         Finding::Duplicate {
             check,

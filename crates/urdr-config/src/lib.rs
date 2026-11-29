@@ -10,3 +10,4 @@ pub mod pattern;
 pub mod profile;
 pub mod source;
 pub mod template;
+pub mod text;

@@ -1,5 +1,5 @@
 //! The profile engine: rules, rows and their messages, binding, expansion
-//! values, trace, checks, follow-up links. Produces `Report<Raw>`.
+//! values, trace, checks, follow-up links. Produces `Report<Raw, ConfigText>`.
 //!
 //! Depends on `urdr-model`, `urdr-config` and `urdr-decode`. Must not depend
 //! on `urdr-sanitize`, `urdr-source`, `urdr-render` or any network crate.
@@ -18,7 +18,8 @@ use std::collections::BTreeMap;
 use jiff::Timestamp;
 use urdr_config::pattern;
 use urdr_config::profile::{self, Bind, Create, Profile};
-use urdr_config::template::{Piece, pieces};
+use urdr_config::template;
+use urdr_config::text::ConfigText;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::raw::{Origin, Raw};
@@ -54,7 +55,7 @@ pub(crate) struct RowState {
     pub(crate) origin: ExternalId,
     pub(crate) origin_stage: String,
     pub(crate) messages: Vec<ExternalId>,
-    pub(crate) events: Vec<Event<Raw>>,
+    pub(crate) events: Vec<Event<Raw, ConfigText>>,
     /// The stage of each event message; other messages are at their service.
     pub(crate) stages: BTreeMap<ExternalId, String>,
 }
@@ -91,7 +92,7 @@ impl<'p> Engine<'p> {
     /// and mentions see the text after the Unicode step, cut to
     /// `MATCH_LIMIT`. Then three passes: rows, events, and the plain mentions
     /// of rows, so an event logged before its row (clock skew) still finds it.
-    pub fn run(&self, messages: Vec<Message>) -> Report<Raw> {
+    pub fn run(&self, messages: Vec<Message>) -> Report<Raw, ConfigText> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m)).collect();
@@ -293,22 +294,22 @@ impl<'p> Engine<'p> {
         }
     }
 
-    fn label(&self, rule: &profile::Rule, groups: &Groups) -> Vec<Part<Raw>> {
+    fn label(&self, rule: &profile::Rule, groups: &Groups) -> Vec<Part<Raw, ConfigText>> {
         let Some(template) = &rule.label else {
             return Vec::new();
         };
-        pieces(template)
+        template::parts(template)
             .into_iter()
-            .filter_map(|piece| match piece {
-                Piece::Text(text) => Some(Part::Text(text.to_string())),
-                Piece::Name("key") => Some(Part::Value(Raw {
+            .filter_map(|part| match part {
+                template::Part::Text(text) => Some(Part::Text(text)),
+                template::Part::Name(name) if name == "key" => Some(Part::Value(Raw {
                     text: self.key.as_str().into(),
                     origin: Origin::Key,
                 })),
-                Piece::Name(name) => groups.get(name).map(|text| {
+                template::Part::Name(name) => groups.get(&name).map(|text| {
                     Part::Value(Raw {
                         text: text.as_str().into(),
-                        origin: Origin::Group(name.to_string()),
+                        origin: Origin::Group(name),
                     })
                 }),
             })
@@ -357,7 +358,7 @@ fn outcome_of(outcome: profile::Outcome) -> Outcome {
     }
 }
 
-fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw> {
+fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw, ConfigText> {
     let RowState {
         values,
         start,

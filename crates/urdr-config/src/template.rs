@@ -1,9 +1,29 @@
 //! Label and column templates: text with `{name}` placeholders.
 
+use crate::text::ConfigText;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Piece<'a> {
     Text(&'a str),
     Name(&'a str),
+}
+
+/// A template in parts for a report: its text stays config text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Part {
+    Text(ConfigText),
+    Name(String),
+}
+
+/// The parts of a template written in the config.
+pub fn parts(template: &ConfigText) -> Vec<Part> {
+    pieces(template)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => Part::Text(ConfigText::new(text)),
+            Piece::Name(name) => Part::Name(name.to_string()),
+        })
+        .collect()
 }
 
 /// The template as text and placeholders in order; an unclosed brace and

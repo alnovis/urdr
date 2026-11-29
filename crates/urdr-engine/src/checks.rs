@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::SignedDuration;
 use urdr_config::profile::{Check, GroupType, Profile};
+use urdr_config::text::ConfigText;
 use urdr_model::id::ExternalId;
 use urdr_model::message::{Level, Message};
 use urdr_model::raw::{Origin, Raw};
@@ -19,8 +20,8 @@ pub(crate) fn findings(
     profile: &Profile,
     rows: &[RowState],
     messages: &[&Message],
-    unattached: &[Event<Raw>],
-) -> Vec<Finding<Raw>> {
+    unattached: &[Event<Raw, ConfigText>],
+) -> Vec<Finding<Raw, ConfigText>> {
     let types = &profile.types;
     let mut found = Vec::new();
     for (check, config) in profile.checks.iter().enumerate() {
@@ -104,9 +105,9 @@ fn duplicates(
     rows: &[RowState],
     value: &str,
     group_by: Option<&str>,
-    compare: &[String],
+    compare: &[ConfigText],
     types: &BTreeMap<String, GroupType>,
-) -> Vec<Finding<Raw>> {
+) -> Vec<Finding<Raw, ConfigText>> {
     let mut by_value: BTreeMap<(Option<String>, String), Vec<usize>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(v) = row.values.get(value) else {
@@ -151,7 +152,7 @@ fn gaps(
     value: &str,
     group_by: Option<&str>,
     types: &BTreeMap<String, GroupType>,
-) -> Vec<Finding<Raw>> {
+) -> Vec<Finding<Raw, ConfigText>> {
     let mut per_group: BTreeMap<Option<String>, (usize, BTreeSet<i128>)> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(n) = row.values.get(value).and_then(|v| v.parse::<i128>().ok()) else {
@@ -164,7 +165,7 @@ fn gaps(
             .1
             .insert(n);
     }
-    let mut found: Vec<(usize, Finding<Raw>)> = per_group
+    let mut found: Vec<(usize, Finding<Raw, ConfigText>)> = per_group
         .into_values()
         .filter_map(|(first, numbers)| {
             let numbers: Vec<i128> = numbers.into_iter().collect();
@@ -188,10 +189,10 @@ fn gaps(
 }
 
 /// Rows with a value of each link group, one link per distinct value.
-pub(crate) fn links(profile: &Profile, rows: &[RowState]) -> Vec<Link<Raw>> {
+pub(crate) fn links(profile: &Profile, rows: &[RowState]) -> Vec<Link<Raw, ConfigText>> {
     let mut found = Vec::new();
     for link in &profile.links {
-        let mut by_value: Vec<(String, Link<Raw>)> = Vec::new();
+        let mut by_value: Vec<(String, Link<Raw, ConfigText>)> = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             let Some(value) = key(row, &link.group, &profile.types) else {
                 continue;
@@ -215,8 +216,8 @@ pub(crate) fn links(profile: &Profile, rows: &[RowState]) -> Vec<Link<Raw>> {
 
 fn event_refs(
     rows: &[RowState],
-    unattached: &[Event<Raw>],
-    wanted: impl Fn(&Event<Raw>) -> bool,
+    unattached: &[Event<Raw, ConfigText>],
+    wanted: impl Fn(&Event<Raw, ConfigText>) -> bool,
 ) -> Vec<EventRef> {
     let mut refs: Vec<EventRef> = Vec::new();
     for (row, state) in rows.iter().enumerate() {

@@ -10,6 +10,7 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use urdr_config::profile::{Check, Profile};
+use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
@@ -306,14 +307,14 @@ pub fn parity_json(profile: &Profile, key: &str, messages: Vec<Message>) -> Resu
     Ok(to_json(profile, &report, &sorted))
 }
 
-fn to_json(profile: &Profile, report: &Report<Raw>, sorted: &[Message]) -> Value {
+fn to_json(profile: &Profile, report: &Report<Raw, ConfigText>, sorted: &[Message]) -> Value {
     let service_of = |id: ExternalId| sorted[id.position()].service.as_str();
     let built: Vec<Value> = report
         .rows
         .iter()
         .map(|row| row_json(profile, &report.columns, row, &service_of))
         .collect();
-    let identity = |row: &Row<Raw>| -> Vec<String> {
+    let identity = |row: &Row<Raw, ConfigText>| -> Vec<String> {
         profile
             .row
             .identity
@@ -367,7 +368,7 @@ fn sort_checks(document: &mut Value) {
 fn row_json<'a>(
     profile: &Profile,
     columns: &[Raw],
-    row: &Row<Raw>,
+    row: &Row<Raw, ConfigText>,
     service_of: &impl Fn(ExternalId) -> &'a str,
 ) -> Value {
     let identity: Map<String, Value> = profile
@@ -409,7 +410,10 @@ fn row_json<'a>(
     })
 }
 
-fn event_json<'a>(event: &Event<Raw>, service_of: &impl Fn(ExternalId) -> &'a str) -> Value {
+fn event_json<'a>(
+    event: &Event<Raw, ConfigText>,
+    service_of: &impl Fn(ExternalId) -> &'a str,
+) -> Value {
     let label: String = event
         .label
         .iter()
@@ -428,7 +432,7 @@ fn event_json<'a>(event: &Event<Raw>, service_of: &impl Fn(ExternalId) -> &'a st
 
 fn finding_json(
     profile: &Profile,
-    finding: &Finding<Raw>,
+    finding: &Finding<Raw, ConfigText>,
     new_index: &BTreeMap<usize, usize>,
 ) -> Value {
     let row = |i: &usize| new_index[i];
@@ -459,7 +463,7 @@ fn finding_json(
             "group": group.as_ref().map(|g| g.text.as_str()),
             "value": value.text.as_str(),
             "rows": rows.iter().map(row).collect::<Vec<_>>(),
-            "differ": differ,
+            "differ": differ.iter().map(ConfigText::as_str).collect::<Vec<_>>(),
         }),
         Finding::Gaps { group, missing, .. } => json!({
             "kind": "gaps",

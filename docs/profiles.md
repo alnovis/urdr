@@ -80,13 +80,21 @@ label, a column or a check reaches output only if `[types]` says what it is:
 
 | Type | Output |
 |---|---|
-| `int` | An integer |
-| `decimal` | A decimal number, `[0-9]+(\.[0-9]+)?`; `format.money` is for integers in minor units, this is for amounts written with a point |
-| `text` | An explicit allow: the value goes through detectors, quoted and capped at 80 characters |
-| `{ category = "name" }` | A token of that category |
+| `int` | An integer: an optional sign and ASCII digits, of any length (a 20-digit key is an integer), kept as written |
+| `decimal` | A decimal number, `-?[0-9]+(\.[0-9]+)?`; a comma as the decimal separator (`123,45`) is not accepted. `format.money` is for integers in minor units, this is for amounts written with a point |
+| `text` | An explicit allow: the value goes through detectors, quoted and capped at 80 visible characters, tokens counted at their widest and never cut; omitted in `text = "rules-only"` |
+| `{ category = "name" }` | A token of that category, or `<key>` when it is the requested key |
 
-A value that does not parse as its type is shown as `<invalid>` and counted
-in the header. A group used only for identity, binding, filters, `links` or
+An `int` or `decimal` value still goes through the detectors: a card number
+is an integer too. A value that does not parse as its type is shown as
+`<invalid>` and counted in the header.
+
+Strings of the profile that output prints as written -- label templates,
+rule categories and stages, rule services, `stages`, `compare` names, check
+categories, linked profile names -- must hold no control, bidi or
+zero-width character and nothing that reads as a token (`<name:hex>`,
+`<key>`, `<invalid>`); `urd profile check` rejects them, so a template copied
+from a log carries neither into output. A group used only for identity, binding, filters, `links` or
 `compare` needs no type: its value does not reach output. `urd profile check`
 rejects a profile in which a group without a type reaches a label, a column
 or a check.

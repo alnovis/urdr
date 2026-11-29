@@ -14,8 +14,6 @@ pub struct Raw {
 pub enum Origin {
     /// A named group of a profile rule.
     Group(String),
-    /// A field of the normalized message, or a path into a decoded tree.
-    Field(String),
     /// The service name of a message.
     Service,
     /// The requested key, written as `<key>` in output.

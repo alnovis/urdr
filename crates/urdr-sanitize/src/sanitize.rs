@@ -8,7 +8,7 @@ use jiff::Timestamp;
 use serde_json::Number;
 use urdr_config::config::{Config, TextMode};
 use urdr_config::path::{Part, Path};
-use urdr_config::profile::Profile;
+use urdr_config::profile::{GroupType, Profile};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::tree::{Layer, Tree};
@@ -85,13 +85,14 @@ struct State {
 
 /// One profile's sanitizer over one tokenizer.
 pub struct Sanitizer<'a> {
-    detectors: &'a Detectors,
-    tokens: &'a Tokenizer,
+    pub(crate) detectors: &'a Detectors,
+    pub(crate) tokens: &'a Tokenizer,
     patterns: Vec<(Path, Target)>,
     roots: BTreeMap<String, String>,
-    named: BTreeSet<String>,
-    text: TextMode,
-    key: Option<NormText>,
+    pub(crate) named: BTreeSet<String>,
+    pub(crate) types: BTreeMap<String, GroupType>,
+    pub(crate) text: TextMode,
+    pub(crate) key: Option<NormText>,
 }
 
 impl<'a> Sanitizer<'a> {
@@ -130,6 +131,7 @@ impl<'a> Sanitizer<'a> {
                 .map(|r| (r.service.clone(), r.root.clone()))
                 .collect(),
             named,
+            types: profile.types.clone(),
             text: config.text_for(profile),
             key: key.map(NormText::new),
         })

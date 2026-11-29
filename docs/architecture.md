@@ -59,9 +59,9 @@ can create `SafeText` (see "Enforced invariants").
    to the engine, which runs again on the merged batch, sorted anew, so that
    positions are final. One level only.
 6. **Finish.** The engine computes trace, checks and follow-up links, and
-   which messages belong to which row, and returns `Report<Raw>`.
+   which messages belong to which row, and returns `Report<Raw, ConfigText>`.
 7. **Sanitize.** `urdr-sanitize` turns messages into `SafeMessage`s and the
-   report into `Report<SafeText>`, with one tokenizer per session, so a value
+   report into `Report<SafeValue, SafeText>`, with one tokenizer per session, so a value
    gets the same token in both. Then `row_links` in `urdr-app`, a pure
    function of the sanitized report and messages, collects the tokens of the
    `correlate` categories per row and keeps those found in two rows or more.
@@ -120,11 +120,18 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   - external: `m<N>`, the position of the message in its handle, which is
     sorted by time and then by internal id. Stable within the handle and
     independent of fetch order; `messages` and `message` take it.
-- `Report<T>`: header, trace columns, rows with their messages, row events, trace cells,
-  checks, row links, follow-up links and service counts, generic over the
-  text type. The engine produces `Report<Raw>` with row links empty; the
-  sanitizer maps it to `Report<SafeText>` and `row_links` fills them; the
-  renderer accepts only the latter. `Report::map` destructures the report
+- `Report<T, C>`: header, trace columns, rows with their messages, row events, trace cells,
+  checks, row links, follow-up links and service counts, generic over two
+  text types: `T` for values from logs, `C` for strings written in the
+  profile (label template text, rule categories, `compare` names, linked
+  profile names). The engine produces `Report<Raw, ConfigText>` with row
+  links empty; the sanitizer maps it to `Report<SafeValue, SafeText>`, each
+  value by its origin (profiles.md, "Group values in output"), and
+  `row_links` fills them; the renderer accepts only the latter.
+  `ConfigText` lives in `urdr-config` and only loading builds it, so the
+  engine can copy a profile string into the report but cannot pass a log
+  string off as one; the model stays free of the config crate by taking
+  `C` as a parameter. `Report::map` destructures the report
   without `..`, so a new field does not compile until the mapping handles it,
   and no raw string slips past the sanitizer unnoticed.
 - Determinism: maps in the engine are ordered (`BTreeMap` or `IndexMap`), and
@@ -177,7 +184,7 @@ What the bans buy:
 
 - The engine cannot render or reach the network: analysis cannot leak, and it
   stays pure, so golden and parity tests need no mocks.
-- The renderer never sees `Report<Raw>`; it does not depend on the engine.
+- The renderer never sees `Report<Raw, ConfigText>`; it does not depend on the engine.
 - Every library below `urdr-app` except `urdr-source` is free of network
   crates, even transitively (the list is in `xtask`): a dependency that
   quietly opens sockets fails CI wherever it enters.
