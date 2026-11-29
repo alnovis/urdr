@@ -71,7 +71,7 @@ fn head(id: ExternalId, message: &SafeMessage, widths: &Widths, format: &'static
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
-    handle: usize,
+    handle: &SafeText,
     offset: usize,
 ) -> SafeText {
     let widths = widths(cards.iter().map(|(_, m)| *m));
@@ -96,8 +96,8 @@ pub fn cards(
             SafeText::from(cards.len()),
             " of ",
             SafeText::from(total),
-            ", next: messages(h",
-            SafeText::from(handle),
+            ", next: messages(",
+            handle.clone(),
             ", offset=",
             SafeText::from(offset + cards.len()),
             ")"

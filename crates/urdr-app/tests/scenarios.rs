@@ -1,0 +1,296 @@
+//! The use cases over the file source and the store fixture, as a client
+//! calls them.
+
+use std::path::Path;
+
+use jiff::Timestamp;
+use urdr_app::{App, AppError, MAX_BYTES, MessagesRequest, TimelineRequest};
+use urdr_config::catalog::Catalog;
+use urdr_sanitize::token::Tokenizer;
+
+fn root() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn at(text: &str) -> Timestamp {
+    text.parse().unwrap()
+}
+
+/// The store profile, and a copy without `search`: in the synthetic fixture
+/// the messages that create rows do not carry the store id, so the
+/// profile's search terms would leave them out.
+fn catalog(fixture: &Path, extra_profiles: &[(&str, &str)]) -> Catalog {
+    let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
+    let all = store
+        .lines()
+        .filter(|l| !l.starts_with("search = "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let sources = format!(
+        "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n",
+        fixture.display()
+    );
+    let mut profiles = vec![("store", all.as_str()), ("searched", store.as_str())];
+    profiles.extend_from_slice(extra_profiles);
+    Catalog::from_texts("", &sources, &profiles).unwrap()
+}
+
+fn app_with(max_handles: usize) -> App {
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    App::with_limits(
+        catalog(&fixture, &[]),
+        Tokenizer::new(b"master", [7; 8]),
+        max_handles,
+        MAX_BYTES,
+    )
+    .unwrap()
+}
+
+fn request<'a>(profile: &'a str, key: &'a str) -> TimelineRequest<'a> {
+    TimelineRequest {
+        profile,
+        key,
+        source: "app",
+        from: Some(at("2026-11-25T10:00:00Z")),
+        to: Some(at("2026-11-25T10:30:00Z")),
+        now: at("2026-11-25T12:00:00Z"),
+    }
+}
+
+/// The handle of a timeline page, from its first line.
+fn handle(page: &str) -> String {
+    page.lines()
+        .next()
+        .and_then(|l| l.strip_prefix("handle: "))
+        .and_then(|l| l.split(' ').next())
+        .unwrap()
+        .to_string()
+}
+
+fn text(result: Result<urdr_sanitize::safe::SafeText, AppError>) -> String {
+    match result {
+        Ok(text) => text.to_string(),
+        Err(e) => format!("error: {}", e.text()),
+    }
+}
+
+#[test]
+fn a_timeline_has_its_header_and_sections() {
+    let mut app = app_with(5);
+    let page = text(app.timeline(&request("store", "1042")));
+    let mut lines = page.lines();
+    let first = lines.next().unwrap();
+    assert!(first.starts_with("handle: h-"), "{page}");
+    assert!(
+        first.ends_with(" | epoch 0707070707070707 | tokens 1"),
+        "{page}"
+    );
+    assert_eq!(handle(&page).len(), 18);
+    assert!(
+        lines.next().unwrap().starts_with(
+            "key 1042 | profile store | source app | 2026-11-25 10:00:00..10:30:00 UTC | "
+        ),
+        "{page}"
+    );
+    for section in ["## Checks", "## Trace", "## Rows", "## Services"] {
+        assert!(page.contains(section), "{section}: {page}");
+    }
+}
+
+#[test]
+fn the_same_report_again_from_an_offset() {
+    let mut app = app_with(5);
+    let page = text(app.timeline(&request("store", "1042")));
+    let again = text(app.timeline_page(&handle(&page), 2));
+    assert!(
+        again.contains("\nr3 ") && !again.contains("\nr1 "),
+        "{again}"
+    );
+    assert_eq!(text(app.timeline_page(&handle(&page), 0)), page);
+}
+
+#[test]
+fn messages_filter_on_sanitized_text() {
+    let mut app = app_with(5);
+    let page = text(app.timeline(&request("store", "1042")));
+    let h = handle(&page);
+    let all = text(app.messages(&MessagesRequest {
+        handle: &h,
+        ..MessagesRequest::default()
+    }));
+    assert!(all.starts_with("```"), "{all}");
+    let errors = text(app.messages(&MessagesRequest {
+        handle: &h,
+        level: Some("warn"),
+        ..MessagesRequest::default()
+    }));
+    assert!(
+        errors
+            .lines()
+            .skip(1)
+            .all(|l| l.starts_with("```") || l.contains(" warn | ")),
+        "{errors}"
+    );
+    let dedup = text(app.messages(&MessagesRequest {
+        handle: &h,
+        service: Some("dedup-worker"),
+        ..MessagesRequest::default()
+    }));
+    assert!(
+        dedup.contains(" dedup-worker ") && !dedup.contains(" ledger-etl "),
+        "{dedup}"
+    );
+    let found = text(app.messages(&MessagesRequest {
+        handle: &h,
+        contains: Some("deduplicated"),
+        ..MessagesRequest::default()
+    }));
+    assert!(
+        found.lines().filter(|l| l.starts_with('m')).count() >= 1,
+        "{found}"
+    );
+    let row = text(app.messages(&MessagesRequest {
+        handle: &h,
+        row: Some("r2"),
+        ..MessagesRequest::default()
+    }));
+    assert!(
+        row.lines().filter(|l| l.starts_with('m')).count() >= 2,
+        "{row}"
+    );
+    let first = text(app.messages(&MessagesRequest {
+        handle: &h,
+        limit: Some(1),
+        ..MessagesRequest::default()
+    }));
+    assert!(
+        first.contains(&format!("next: messages({h}, offset=1)")),
+        "{first}"
+    );
+}
+
+#[test]
+fn one_message_in_full_and_bad_ids() {
+    let mut app = app_with(5);
+    let page = text(app.timeline(&request("store", "1042")));
+    let h = handle(&page);
+    let one = text(app.message(&h, "m1"));
+    assert!(one.starts_with("m1 2026-11-25 "), "{one}");
+    assert!(text(app.message(&h, "m999")).starts_with("error: no such message: ids are m1 to m"));
+    assert_eq!(
+        text(app.message("h-zz", "m1")),
+        "error: unknown handle: a handle comes from timeline"
+    );
+    assert_eq!(
+        text(app.messages(&MessagesRequest {
+            handle: &h,
+            level: Some("fatal"),
+            ..MessagesRequest::default()
+        })),
+        "error: level is one of error, warn, info, debug, unknown"
+    );
+    assert!(
+        text(app.messages(&MessagesRequest {
+            handle: &h,
+            row: Some("r99"),
+            ..MessagesRequest::default()
+        }))
+        .starts_with("error: no such row: rows are r1 to r")
+    );
+}
+
+#[test]
+fn an_evicted_handle_says_how_to_rebuild_it() {
+    let mut app = app_with(1);
+    let first = handle(&text(app.timeline(&request("store", "1042"))));
+    text(app.timeline(&request("store", "1042")));
+    assert_eq!(
+        text(app.timeline_page(&first, 0)),
+        format!(
+            "error: handle {first} expired: rerun timeline(profile=store, key=1042, source=app, from=2026-11-25T10:00:00Z, to=2026-11-25T10:30:00Z)"
+        )
+    );
+}
+
+#[test]
+fn errors_name_only_configured_things() {
+    let mut app = app_with(5);
+    assert_eq!(
+        text(app.timeline(&request("orders", "1042"))),
+        "error: unknown profile; profiles: searched, store"
+    );
+    let mut bad_source = request("store", "1042");
+    bad_source.source = "remote";
+    assert_eq!(
+        text(app.timeline(&bad_source)),
+        "error: unknown source; sources: app"
+    );
+    assert_eq!(
+        text(app.timeline(&request("store", "10a2"))),
+        "error: key does not match the format of profile store: ^\\d{1,20}$ (example: 1042)"
+    );
+    let mut empty = request("store", "1042");
+    empty.to = empty.from;
+    assert_eq!(
+        text(app.timeline(&empty)),
+        "error: the window is empty: from must be before to"
+    );
+}
+
+#[test]
+fn a_sensitive_key_profile_is_refused_until_it_can_ask() {
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    let customers = "key = '^[+0-9]+$'\nexample = \"+49301234567\"\nkey_category = \"phone\"\n";
+    let mut app = App::new(
+        catalog(&fixture, &[("customers", customers)]),
+        Tokenizer::new(b"master", [7; 8]),
+    )
+    .unwrap();
+    assert!(
+        text(app.timeline(&request("customers", "+49301234567")))
+            .starts_with("error: profile customers has a sensitive key (key_category)")
+    );
+}
+
+#[test]
+fn a_failing_source_names_the_step_not_the_backend() {
+    let missing = root().join("target/no-such-fixture.jsonl");
+    let mut app = App::new(catalog(&missing, &[]), Tokenizer::new(b"master", [7; 8])).unwrap();
+    assert_eq!(
+        text(app.timeline(&request("store", "1042"))),
+        "error: source app failed at reading the file; check its configuration"
+    );
+}
+
+#[test]
+fn no_messages_is_a_result_with_a_hint() {
+    let mut app = app_with(5);
+    let mut quiet = request("store", "1042");
+    quiet.from = Some(at("2026-11-24T10:00:00Z"));
+    quiet.to = Some(at("2026-11-24T11:00:00Z"));
+    let page = text(app.timeline(&quiet));
+    assert!(page.contains(" | 0 messages"), "{page}");
+    assert!(page.ends_with("check the source's retention."), "{page}");
+}
+
+#[test]
+fn search_terms_choose_what_is_fetched() {
+    // 21 messages in the window; 11 mention the key or start with it.
+    let mut app = app_with(5);
+    assert!(text(app.timeline(&request("store", "1042"))).contains(" | 21 messages"));
+    assert!(text(app.timeline(&request("searched", "1042"))).contains(" | 11 messages"));
+}
+
+#[test]
+fn the_default_window_is_the_last_day() {
+    let mut app = app_with(5);
+    let mut recent = request("store", "1042");
+    recent.from = None;
+    recent.to = None;
+    recent.now = at("2026-11-25T20:00:00Z");
+    let page = text(app.timeline(&recent));
+    assert!(
+        page.contains("2026-11-24 20:00:00..2026-11-25 20:00:00 UTC"),
+        "{page}"
+    );
+}

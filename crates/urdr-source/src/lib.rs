@@ -33,9 +33,7 @@ pub struct Request {
 pub enum FetchError {
     #[error(transparent)]
     File(#[from] file::FileError),
-    #[error(
-        "fetch refused: {count} messages > max_messages {max}; narrow the window or use a filter"
-    )]
+    #[error("fetch refused: {count} messages > max_messages {max}; narrow the window")]
     TooMany { count: usize, max: usize },
 }
 

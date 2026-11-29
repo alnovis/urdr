@@ -4,6 +4,7 @@
 //! Depends on `urdr-model`. Must not depend on `urdr-source` or any network
 //! crate.
 
+pub mod catalog;
 pub mod config;
 pub mod error;
 pub mod path;

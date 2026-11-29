@@ -1,0 +1,141 @@
+//! Errors of the use cases. Their text is built from fixed templates and
+//! `SafeText` and says what to do next (mcp.md, "Errors"); a name nobody
+//! configured is not echoed, and a backend's own error text is never passed
+//! on (architecture.md, "Errors").
+
+use urdr_config::text::ConfigText;
+use urdr_sanitize::safe::SafeText;
+use urdr_sanitize::safe_format;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AppError {
+    UnknownProfile {
+        known: Vec<ConfigText>,
+    },
+    UnknownSource {
+        known: Vec<ConfigText>,
+    },
+    /// A profile with `key_category`: its key comes only from a person.
+    KeyFromUser {
+        profile: ConfigText,
+    },
+    KeyFormat {
+        profile: ConfigText,
+        format: ConfigText,
+        /// The example, or None for a profile with `key_category`, whose
+        /// example is described instead of shown.
+        example: Option<ConfigText>,
+    },
+    /// The profile does not load together with config.toml.
+    ProfileConfig {
+        profile: ConfigText,
+    },
+    EmptyWindow,
+    TooMany {
+        count: usize,
+        max: usize,
+    },
+    /// The source failed; `step` says where, never what the backend said.
+    Source {
+        source: ConfigText,
+        step: &'static str,
+    },
+    UnknownHandle,
+    HandleExpired {
+        handle: SafeText,
+        rerun: SafeText,
+    },
+    NoRow {
+        rows: usize,
+    },
+    NoMessage {
+        messages: usize,
+    },
+    Level,
+}
+
+fn names(known: &[ConfigText]) -> SafeText {
+    let mut out = SafeText::default();
+    for (i, name) in known.iter().enumerate() {
+        if i > 0 {
+            out.push(&SafeText::literal(", "));
+        }
+        out.push(&SafeText::from(name.clone()));
+    }
+    out
+}
+
+impl AppError {
+    pub fn text(&self) -> SafeText {
+        match self {
+            AppError::UnknownProfile { known } => {
+                safe_format!("unknown profile; profiles: ", names(known))
+            }
+            AppError::UnknownSource { known } => {
+                safe_format!("unknown source; sources: ", names(known))
+            }
+            AppError::KeyFromUser { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " has a sensitive key (key_category), which urdr takes only from the user; asking the user for it comes in a later version"
+            ),
+            AppError::KeyFormat {
+                profile,
+                format,
+                example,
+            } => {
+                let example = match example {
+                    Some(example) => safe_format!("example: ", SafeText::from(example.clone())),
+                    None => SafeText::literal("key: sensitive, accepted only from the user"),
+                };
+                safe_format!(
+                    "key does not match the format of profile ",
+                    SafeText::from(profile.clone()),
+                    ": ",
+                    SafeText::from(format.clone()),
+                    " (",
+                    example,
+                    ")"
+                )
+            }
+            AppError::ProfileConfig { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " does not fit config.toml: run urd profile check"
+            ),
+            AppError::EmptyWindow => {
+                SafeText::literal("the window is empty: from must be before to")
+            }
+            AppError::TooMany { count, max } => safe_format!(
+                "fetch refused: ",
+                SafeText::from(*count),
+                " messages > max_messages ",
+                SafeText::from(*max),
+                "; narrow the window"
+            ),
+            AppError::Source { source, step } => safe_format!(
+                "source ",
+                SafeText::from(source.clone()),
+                " failed at ",
+                SafeText::literal(step),
+                "; check its configuration"
+            ),
+            AppError::UnknownHandle => {
+                SafeText::literal("unknown handle: a handle comes from timeline")
+            }
+            AppError::HandleExpired { handle, rerun } => {
+                safe_format!("handle ", handle.clone(), " expired: rerun ", rerun.clone())
+            }
+            AppError::NoRow { rows } => {
+                safe_format!("no such row: rows are r1 to r", SafeText::from(*rows))
+            }
+            AppError::NoMessage { messages } => safe_format!(
+                "no such message: ids are m1 to m",
+                SafeText::from(*messages)
+            ),
+            AppError::Level => {
+                SafeText::literal("level is one of error, warn, info, debug, unknown")
+            }
+        }
+    }
+}

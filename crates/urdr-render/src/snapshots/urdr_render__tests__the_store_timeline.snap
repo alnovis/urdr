@@ -2,7 +2,7 @@
 source: crates/urdr-render/src/tests.rs
 expression: "page(BUDGET, 0)"
 ---
-handle: h3 | key <key> | profile store
+handle: h-0000000000000003 | key 1042 | profile store
 
 ## Checks
 Repeated receipt numbers: 418 (7) in r2, r3; differ: total
@@ -11,7 +11,7 @@ order-api warnings: r4 m13 warning 12:3 "sum mismatch"; r4 m13 warning 14:1 "no 
 Missing: r5 reached order-api, not ledger-etl
 Latency: r4 order-api -> ledger-etl +7.0 s (max 5.0 s)
 Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated; unattached m19 receipt is already processed
-Errors and warnings: errors 1, warnings 4, next: messages(h3, level=error)
+Errors and warnings: errors 1, warnings 4, next: messages(h-0000000000000003, level=error)
 
 ## Trace
 row  received  dedup-worker      ledger-etl

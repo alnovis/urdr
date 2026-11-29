@@ -6,8 +6,10 @@
 use std::fmt;
 
 use jiff::Timestamp;
+use regex::Regex;
 use urdr_config::text::ConfigText;
 use urdr_model::id::ExternalId;
+use urdr_model::norm::NormText;
 
 /// Text that went through the sanitizer, or a literal of the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,6 +80,22 @@ impl From<ExternalId> for SafeText {
 }
 
 impl SafeText {
+    /// A number as 16 hex digits, such as the random part of a handle.
+    pub fn hex(n: u64) -> Self {
+        Self(format!("{n:016x}"))
+    }
+
+    /// The requested key as written, when it is the whole of a match of
+    /// the profile's key format: the model sent it, and it passed the
+    /// profile's regex, so it is printed as is (obfuscation.md, "The
+    /// requested key").
+    pub fn checked_key(key: &NormText, format: &Regex) -> Option<Self> {
+        format
+            .find(key)
+            .is_some_and(|m| m.start() == 0 && m.end() == key.len())
+            .then(|| Self(key.to_string()))
+    }
+
     /// A time in UTC by a format written in the program.
     pub fn time(time: Timestamp, format: &'static str) -> Self {
         Self(time.strftime(format).to_string())
@@ -173,5 +191,15 @@ mod tests {
         let text = SafeText::new("a\nm13 b\r".into());
         assert_eq!(text.escaped_newlines().as_str(), "a\\nm13 b\\r");
         assert_eq!(text.truncated(3).as_str(), "a\nm");
+        assert_eq!(SafeText::hex(0x3fa9).as_str(), "0000000000003fa9");
+    }
+
+    #[test]
+    fn a_key_is_printed_only_when_its_format_takes_all_of_it() {
+        let format = Regex::new(r"[0-9]{1,20}").unwrap();
+        let key = |k: &str| SafeText::checked_key(&NormText::new(k), &format);
+        assert_eq!(key("1042").map(|t| t.to_string()).as_deref(), Some("1042"));
+        assert_eq!(key("1042 and more"), None);
+        assert_eq!(key("x1042"), None);
     }
 }

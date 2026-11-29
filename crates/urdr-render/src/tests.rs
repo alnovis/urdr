@@ -44,15 +44,20 @@ fn window(messages: &[Message]) -> (Timestamp, Timestamp) {
     (first, last)
 }
 
+fn handle() -> SafeText {
+    urdr_sanitize::safe_format!("h-", SafeText::hex(3))
+}
+
 fn page(budget: usize, offset: usize) -> String {
     let (profile, messages) = store();
     let window = window(&messages);
     let report = safe_report(&Config::default(), &profile, messages);
     timeline(&Timeline {
-        header: SafeText::literal("handle: h3 | key <key> | profile store"),
+        header: SafeText::literal("handle: h-0000000000000003 | key 1042 | profile store"),
         report: &report,
         profile: &profile,
-        handle: 3,
+        handle: handle(),
+        row_links: Vec::new(),
         window,
         offset,
         budget,
@@ -70,7 +75,10 @@ fn a_cut_section_says_how_to_go_on_and_later_ones_keep_their_titles() {
     let full = page(BUDGET, 0);
     let cut = page(700, 0);
     assert!(cut.chars().count() < full.chars().count());
-    assert!(cut.contains("next: timeline(handle=h3, offset="), "{cut}");
+    assert!(
+        cut.contains("next: timeline(handle=h-0000000000000003, offset="),
+        "{cut}"
+    );
     assert!(cut.contains(" -- omitted, "), "{cut}");
     // Going on from an offset starts the rows there.
     let later = page(BUDGET, 2);
@@ -163,16 +171,22 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         .enumerate()
         .map(|(i, m)| (ExternalId::from_position(i), m))
         .collect();
-    let out = cards(&page, 5, 3, 0).to_string();
+    let out = cards(&page, 5, &handle(), 0).to_string();
     insta::assert_snapshot!(out);
     assert_eq!(out.lines().filter(|l| l.starts_with("m13")).count(), 0);
-    assert!(out.ends_with("shown 2 of 5, next: messages(h3, offset=2)"));
+    assert!(out.ends_with("shown 2 of 5, next: messages(h-0000000000000003, offset=2)"));
 }
 
 #[test]
 fn rules_only_cards_have_no_block() {
     let messages = sanitized("text = \"rules-only\"", &["secret text"]);
-    let out = cards(&[(ExternalId::from_position(0), &messages[0])], 1, 3, 0).to_string();
+    let out = cards(
+        &[(ExternalId::from_position(0), &messages[0])],
+        1,
+        &handle(),
+        0,
+    )
+    .to_string();
     assert_eq!(out, "m1 10:04:12.345 ledger-etl unknown");
 }
 
@@ -180,7 +194,13 @@ fn rules_only_cards_have_no_block() {
 fn a_long_card_is_cut() {
     let long = "x".repeat(400);
     let messages = sanitized("", &[&long]);
-    let out = cards(&[(ExternalId::from_position(0), &messages[0])], 1, 3, 0).to_string();
+    let out = cards(
+        &[(ExternalId::from_position(0), &messages[0])],
+        1,
+        &handle(),
+        0,
+    )
+    .to_string();
     let line = out.lines().nth(1).unwrap();
     assert_eq!(line.chars().count(), CARD);
     assert!(line.ends_with("..."));

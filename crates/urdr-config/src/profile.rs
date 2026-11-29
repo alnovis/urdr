@@ -20,8 +20,8 @@ const KEY: &str = "key";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
-    pub key: String,
-    pub example: String,
+    pub key: ConfigText,
+    pub example: ConfigText,
     pub key_category: Option<String>,
     #[serde(default)]
     pub search: Vec<Search>,
@@ -437,6 +437,8 @@ impl Profile {
             .iter()
             .map(|s| ("stages".to_string(), s.as_str()))
             .collect();
+        printed.push(("key".to_string(), self.key.as_str()));
+        printed.push(("example".to_string(), self.example.as_str()));
         for (i, rule) in self.rules.iter().enumerate() {
             let at = format!("rule {}", i + 1);
             let fields = [

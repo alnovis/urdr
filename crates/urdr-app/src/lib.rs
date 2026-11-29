@@ -5,4 +5,12 @@
 //! Depends on every library crate above it. Must not depend on `rmcp` or
 //! `clap`.
 
+mod cache;
 pub mod check;
+pub mod error;
+mod row_links;
+pub mod session;
+
+pub use cache::{MAX_BYTES, MAX_HANDLES};
+pub use error::AppError;
+pub use session::{App, MessagesRequest, TimelineRequest};

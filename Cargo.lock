@@ -910,6 +910,8 @@ dependencies = [
 name = "urdr-app"
 version = "0.1.0"
 dependencies = [
+ "getrandom",
+ "jiff",
  "urdr-config",
  "urdr-decode",
  "urdr-engine",

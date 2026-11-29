@@ -22,8 +22,10 @@ use urdr_config::template;
 use urdr_config::text::ConfigText;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
+use urdr_model::norm::NormText;
 use urdr_model::raw::{Origin, Raw};
 use urdr_model::report::{Event, Header, Outcome, Part, Report, Row, ServiceCount};
+use urdr_model::tree::Tree;
 
 type Groups = BTreeMap<String, String>;
 
@@ -95,7 +97,26 @@ impl<'p> Engine<'p> {
     pub fn run(&self, messages: Vec<Message>) -> Report<Raw, ConfigText> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
-        let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m)).collect();
+        let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
+        self.analyze(messages, inputs)
+    }
+
+    /// Messages already in the order of `identify`, each with its decoded
+    /// fields: the tree the app built once for both lanes.
+    pub fn run_sorted(
+        &self,
+        messages: &[&Message],
+        fields: Vec<Tree<NormText>>,
+    ) -> Report<Raw, ConfigText> {
+        let inputs: Vec<Input> = messages
+            .iter()
+            .zip(fields)
+            .map(|(m, tree)| Input::new(m, Some(tree)))
+            .collect();
+        self.analyze(messages.to_vec(), inputs)
+    }
+
+    fn analyze(&self, messages: Vec<&Message>, inputs: Vec<Input>) -> Report<Raw, ConfigText> {
         let cut = inputs.iter().filter(|i| i.cut()).count();
         let matched: Vec<Option<(usize, Groups)>> =
             inputs.iter().map(|i| self.first_rule(i)).collect();

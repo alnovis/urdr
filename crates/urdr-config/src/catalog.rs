@@ -1,0 +1,179 @@
+//! Everything configured, by name: `config.toml`, the sources and the
+//! profiles (architecture.md, "Configuration"). Names are printed in
+//! headers and errors, so they are `ConfigText` of a fixed shape.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::config::{Config, ConfigError};
+use crate::profile::{Profile, ProfileError};
+use crate::source::{Source, sources_from_toml};
+use crate::text::ConfigText;
+
+#[derive(Debug, Clone, Default)]
+pub struct Catalog {
+    pub config: Config,
+    pub sources: BTreeMap<ConfigText, Source>,
+    pub profiles: BTreeMap<ConfigText, Profile>,
+}
+
+/// A name of a source or profile: a lower-case letter or digit, then up to
+/// 63 of those, `_` or `-`.
+pub fn name(text: &str) -> Option<ConfigText> {
+    let mut chars = text.chars();
+    let shaped = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && text.len() <= 64;
+    shaped.then(|| ConfigText::new(text))
+}
+
+impl Catalog {
+    /// From texts: `config.toml`, the sources file, and profiles by name.
+    pub fn from_texts(
+        config: &str,
+        sources: &str,
+        profiles: &[(&str, &str)],
+    ) -> Result<Self, Vec<String>> {
+        let mut problems = Vec::new();
+        let config = match Config::from_toml(config) {
+            Ok(config) => config,
+            Err(ConfigError::Toml(e)) => {
+                problems.push(format!("config.toml: {e}"));
+                Config::default()
+            }
+            Err(ConfigError::Invalid(found)) => {
+                problems.extend(found.into_iter().map(|p| format!("config.toml: {p}")));
+                Config::default()
+            }
+        };
+        let mut catalog = Catalog {
+            config,
+            ..Catalog::default()
+        };
+        match sources_from_toml(sources) {
+            Ok(found) => {
+                for (key, source) in found {
+                    match name(&key) {
+                        Some(name) => {
+                            catalog.sources.insert(name, source);
+                        }
+                        None => problems.push(format!("source '{key}': {SHAPE}")),
+                    }
+                }
+            }
+            Err(e) => problems.push(format!("sources: {e}")),
+        }
+        for &(key, text) in profiles {
+            let Some(name) = name(key) else {
+                problems.push(format!("profile '{key}': {SHAPE}"));
+                continue;
+            };
+            match Profile::from_toml(text) {
+                Ok(profile) => {
+                    catalog.profiles.insert(name, profile);
+                }
+                Err(ProfileError::Toml(e)) => problems.push(format!("profile {key}: {e}")),
+                Err(ProfileError::Invalid(found)) => {
+                    problems.extend(found.into_iter().map(|p| format!("profile {key}: {p}")));
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(catalog)
+        } else {
+            Err(problems)
+        }
+    }
+
+    /// From a directory: `config.toml` (optional), every `sources/*.toml`
+    /// and every `profiles/<name>.toml`.
+    pub fn load(dir: &Path) -> Result<Self, Vec<String>> {
+        let read = |path: &Path| {
+            std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
+        };
+        let config_path = dir.join("config.toml");
+        let config = if config_path.exists() {
+            read(&config_path)?
+        } else {
+            String::new()
+        };
+        let mut sources = String::new();
+        for path in toml_files(&dir.join("sources")).map_err(|e| vec![e])? {
+            sources.push_str(&read(&path)?);
+            sources.push('\n');
+        }
+        let mut profiles = Vec::new();
+        for path in toml_files(&dir.join("profiles")).map_err(|e| vec![e])? {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            profiles.push((stem, read(&path)?));
+        }
+        let profiles: Vec<(&str, &str)> = profiles
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        Self::from_texts(&config, &sources, &profiles)
+    }
+}
+
+const SHAPE: &str =
+    "a name is a lower-case letter or digit, then up to 63 lower-case letters, digits, '_' or '-'";
+
+/// The `*.toml` files of a directory in name order; none when it is absent.
+fn toml_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PROFILE: &str = "key = '^[0-9]+$'\nexample = \"1\"\n";
+    const SOURCES: &str =
+        "[source.app]\ntype = \"file\"\npath = \"app.jsonl\"\nformat = \"jsonl\"\n";
+
+    #[test]
+    fn names_are_shaped() {
+        assert!(name("orders").is_some());
+        assert!(name("logs-dev_2").is_some());
+        for bad in ["", "Orders", "-x", "a b", "a/b", &"x".repeat(65)] {
+            assert!(name(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_catalog_from_texts_keys_everything_by_name() {
+        let catalog = Catalog::from_texts("", SOURCES, &[("orders", PROFILE)]).unwrap();
+        assert!(catalog.profiles.contains_key("orders"));
+        assert!(catalog.sources.contains_key("app"));
+    }
+
+    #[test]
+    fn every_problem_names_its_file() {
+        let problems = Catalog::from_texts(
+            "phone_region = \"deu\"",
+            "[source.App]\ntype = \"file\"\npath = \"a\"\nformat = \"jsonl\"\n",
+            &[("Bad", PROFILE), ("broken", "key = 1")],
+        )
+        .unwrap_err();
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems[0].starts_with("config.toml: phone_region"));
+        assert!(problems[1].starts_with("source 'App': a name is"));
+        assert!(problems[2].starts_with("profile 'Bad': a name is"));
+        assert!(problems[3].starts_with("profile broken: "));
+    }
+}

@@ -87,14 +87,16 @@ is detected and `key_category` is not set, a warning is printed.
 
 ## Cache and handles
 
-- `timeline` always queries the source afresh. The fetched messages, already
-  sanitized, are cached in memory under a `handle`.
+- `timeline` with `profile` and `key` always queries the source afresh. The
+  fetched messages, already sanitized, are cached in memory under a
+  `handle`. `timeline` with `handle` (and `offset`) renders that cached
+  report again and never queries the source; the two forms do not mix.
 - `messages` and `message` read only that cache and never query the source.
-- Handles, the cache and the limits belong to the session. A stdio server has
-  one session and lives as long as the client session; its handles are `h1`,
-  `h2`, .... On the team server each MCP session is a session, handle ids are
-  random (`h-` and 64 bits), and a handle of another session gives the same
-  error as a missing one.
+- Handles, the cache and the limits belong to the session. Handle ids are
+  random, `h-` and 64 bits in hex (`h-3fa91c0e7b2d4f18`), in stdio mode as on
+  the team server. A stdio server has one session and lives as long as the
+  client session; on the team server each MCP session is a session, and a
+  handle of another session gives the same error as a missing one.
 - Limits: at most `max_messages` per fetch (default 10 000) -- above it the
   fetch is refused with a hint to narrow the window or use a `filter`; the
   cache holds at most 5 handles and 256 MB (LRU). An evicted handle returns an
@@ -120,14 +122,14 @@ only which sections appear.
 - Every response is capped; default ~24 000 characters (~6 000 tokens),
   configurable.
 - Truncation is never silent: a cut section ends with a line such as
-  `trace: shown 40 of 312 rows, next: timeline(handle=h3, offset=40)`, and
+  `trace: shown 40 of 312 rows, next: timeline(handle=h-3fa91c0e7b2d4f18, offset=40)`, and
   a section past the budget keeps its title with its size
   (`## Services -- omitted, 4 lines`). `timeline(handle, offset)` renders
   the same report again from the handle, rows from `offset`, without a new
   fetch.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
-  characters; more cards end with `shown 50 of 312, next: messages(h3,
-  offset=50)`.
+  characters; more cards end with `shown 50 of 312, next:
+  messages(h-3fa91c0e7b2d4f18, offset=50)`.
 - `message`: up to 20 000 characters of text.
 - Delays: `+80 ms` below a second, `+1.1 s` below a minute, `+2m 05s` below
   an hour, `+3h 12m` above. Times are `HH:MM:SS` UTC, with the date when the
@@ -167,8 +169,13 @@ Returned as a result with `isError: true` and a text that says what to do next:
 - `no credentials for source graylog-dev: see urd sources --check`
 - `key does not match the format of profile orders: ^\d{1,20}$ (example: 1042)`
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
-- `handle h3 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
-- `fetch refused: 48 210 messages > max_messages 10 000; narrow the window or use filter=till`
+- `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
+- `fetch refused: 48210 messages > max_messages 10000; narrow the window`
+  (a `filter` hint comes with the `filter` parameter)
+- `unknown profile; profiles: orders, payments` -- a name nobody configured
+  is not echoed
+- `source graylog-dev failed at reading the file; check its configuration`
+  -- the step, never the backend's own error text
 
 Zero messages is not an error: it is a normal result with a hint about the
 window (ingestion time, not data time) and the source's retention.
@@ -189,14 +196,14 @@ Not in v1: the consumer is a model, and it needs text. `structuredContent` with
 ## Example: `timeline` response (abridged)
 
 ```
-handle: h3 | epoch 7c41a2d9e0b35f18 | tokens 1
-key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00..10:30 UTC | 312 messages
+handle: h-3fa91c0e7b2d4f18 | epoch 7c41a2d9e0b35f18 | tokens 1
+key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages
 
 ## Checks
 Repeated receipt numbers: till 7, seq 418 received 2 times (10:04:12, 10:04:13); differ: total
 Rejected: r2 seq 418 dedup-worker +1.2 s "order is deduplicated"
 Missing: r2 seq 418 reached order-api, not ledger-etl
-Errors and warnings: 2 (messages(h3, level=error))
+Errors and warnings: errors 1, warnings 1, next: messages(h-3fa91c0e7b2d4f18, level=error)
 
 ## Trace
 row  seq  received  dedup-worker      ledger-etl

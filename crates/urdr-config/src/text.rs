@@ -31,6 +31,12 @@ impl Deref for ConfigText {
     }
 }
 
+impl std::borrow::Borrow<str> for ConfigText {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl AsRef<str> for ConfigText {
     fn as_ref(&self) -> &str {
         &self.0

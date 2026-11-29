@@ -9,7 +9,7 @@ use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
 use urdr_sanitize::report::{SafeReport, SafeValue};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
-use urdr_sanitize::token::Widths;
+use urdr_sanitize::token::{Token, Widths};
 
 use crate::text::{delay, duration, joined, padded, time, value, width};
 
@@ -19,13 +19,22 @@ pub struct Timeline<'a> {
     pub header: SafeText,
     pub report: &'a SafeReport,
     pub profile: &'a Profile,
-    /// The handle number, for continuation hints (`h3`).
-    pub handle: usize,
+    /// The handle, for continuation hints (`h-3fa91c0e7b2d4f18`).
+    pub handle: SafeText,
+    /// Tokens of `correlate` categories found in two rows or more.
+    pub row_links: Vec<RowLink>,
     pub window: (Timestamp, Timestamp),
     /// The first row shown in the trace and rows.
     pub offset: usize,
     /// The most characters of the response.
     pub budget: usize,
+}
+
+/// A token that occurs in several rows (profiles.md, "Row links").
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowLink {
+    pub token: Token,
+    pub rows: Vec<usize>,
 }
 
 type SafeRow = Row<SafeValue, SafeText>;
@@ -43,7 +52,10 @@ struct Section {
 }
 
 pub fn timeline(page: &Timeline) -> SafeText {
-    let widths = widths(page.report);
+    let mut widths = widths(page.report);
+    for link in &page.row_links {
+        widths.add(&link.token);
+    }
     let shown =
         |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
     let mut sections = Vec::new();
@@ -282,8 +294,8 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
                 SafeText::from(errors.len()),
                 ", warnings ",
                 SafeText::from(warnings.len()),
-                ", next: messages(h",
-                SafeText::from(page.handle),
+                ", next: messages(",
+                page.handle.clone(),
                 ", level=error)"
             ),
         })
@@ -469,7 +481,14 @@ fn rows(page: &Timeline, widths: &Widths) -> Section {
 }
 
 fn row_links(page: &Timeline, widths: &Widths) -> Section {
-    let lines = page
+    let shared = page.row_links.iter().map(|link| {
+        safe_format!(
+            widths.text(&link.token),
+            " appears in ",
+            row_list(&link.rows)
+        )
+    });
+    let follow = page
         .report
         .report
         .links
@@ -490,8 +509,8 @@ fn row_links(page: &Timeline, widths: &Widths) -> Section {
                 ") for ",
                 row_list(&link.rows)
             ),
-        })
-        .collect();
+        });
+    let lines = shared.chain(follow).collect();
     Section {
         title: "Row links",
         lines,
@@ -588,8 +607,8 @@ fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
                     SafeText::from(shown_rows),
                     " of ",
                     SafeText::from(total_rows),
-                    " rows, next: timeline(handle=h",
-                    SafeText::from(page.handle),
+                    " rows, next: timeline(handle=",
+                    page.handle.clone(),
                     ", offset=",
                     SafeText::from(page.offset + shown_rows),
                     ")"

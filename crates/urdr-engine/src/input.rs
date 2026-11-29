@@ -18,11 +18,13 @@ pub(crate) struct Input<'m> {
 }
 
 impl<'m> Input<'m> {
-    pub(crate) fn new(message: &'m Message) -> Self {
+    /// `fields` is the decoded tree of the message's fields when the caller
+    /// built it; otherwise it is built on the first `value`.
+    pub(crate) fn new(message: &'m Message, fields: Option<Tree<NormText>>) -> Self {
         Self {
             message,
             matched: cut_at(&message.text),
-            fields: OnceCell::new(),
+            fields: fields.map_or_else(OnceCell::new, OnceCell::from),
         }
     }
 
@@ -108,7 +110,7 @@ mod tests {
             "n": 7,
             "ok": true,
         }));
-        let input = Input::new(&m);
+        let input = Input::new(&m, None);
         assert_eq!(value(&input, "demo.order.id").as_deref(), Some("o-1"));
         assert_eq!(value(&input, "order.id").as_deref(), Some("o-2"));
         assert_eq!(value(&input, "n").as_deref(), Some("7"));
@@ -125,7 +127,7 @@ mod tests {
             "demo": {"order": {"id": "nested"}},
         }));
         assert_eq!(
-            value(&Input::new(&m), "demo.order.id").as_deref(),
+            value(&Input::new(&m, None), "demo.order.id").as_deref(),
             Some("flat")
         );
     }
@@ -139,7 +141,7 @@ mod tests {
             "payload": format!("{{\"order\":{{\"id\":\"o-3\",\"auth\":\"{inner}\"}}}}"),
             "note": "sent %41 here",
         }));
-        let input = Input::new(&m);
+        let input = Input::new(&m, None);
         assert_eq!(value(&input, "payload.order.id").as_deref(), Some("o-3"));
         assert_eq!(
             value(&input, "payload.order.auth.user").as_deref(),
@@ -157,7 +159,7 @@ mod tests {
     fn text_is_normalized_and_cut() {
         let mut m = message(serde_json::json!({}));
         m.text = format!("\u{FF14}{}", "a".repeat(MATCH_LIMIT)).into();
-        let input = Input::new(&m);
+        let input = Input::new(&m, None);
         assert!(input.cut());
         assert!(input.text().starts_with('4'));
         assert_eq!(input.text().len(), MATCH_LIMIT);
