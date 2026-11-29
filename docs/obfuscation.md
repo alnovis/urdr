@@ -180,7 +180,7 @@ other categories (`postgres://u:p@host` holds something like an email):
 | 8 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
 | 9 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
 | 10 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
-| 11 | `opaque` | 20 characters or more of `[A-Za-z0-9+/_-]` with up to two `=` at the end, or a UUID; not all digits; hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the string | none |
+| 11 | `opaque` | a UUID, or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run or the part | none |
 
 - **Phone.** A number with `+` that `phonenumber` finds valid, needing no
   region; or a number in a phone shape: groups `(3) 3-2-2`, `(3) 3-4`,
@@ -190,11 +190,30 @@ other categories (`postgres://u:p@host` holds something like an email):
   valid for the region. Detection never depends on `phone_region`; the
   region only improves the canonical form. `1042-7-418-0001` has no phone
   shape and is not a phone.
-- **Secret key names:** `password`, `passwd`, `pwd`, `secret`, `api_key`,
-  `apikey`, `access_token`, `token`; a key matches when, lower-cased and
-  with `-` read as `_`, it equals a name or ends with `_` and a name
-  (`db_password`, `client_secret`, `refresh_token`). In free text the value
-  after such a key is a `secret`; in a tree, see "No exemptions per field".
+- **Secret key names.** A key, lower-cased and without `_` and `-`, names a
+  secret when it ends with `password`, `passwd`, `pwd`, `secret`, `token`,
+  `apikey`, `accesskey`, `secretkey`, `privatekey`, `passphrase` or
+  `credentials` (`db_password`, `refresh_token`, `aws_secret_access_key`,
+  `x-api-key`; not `token_count` or `password_changed_at`), or is one of the
+  headers `authorization`, `cookie`, `set-cookie`. In free text only keys
+  are searched and each value is read apart, so the value of `url` never
+  swallows a `token=` inside it; a header's value runs inside its quotes,
+  else to the end of the line, so a second cookie is not left in clear.
+  `Authorization: Bearer` and `Basic` stay with the `bearer` detector. In a
+  tree, see "No exemptions per field". The cost: `PWD=/home/user` becomes a
+  token too.
+- **Unset values** are no secrets: a whole value of `null`, `none`,
+  `undefined`, `nil`, the empty string, `<redacted>`, or only `*`, `x` or
+  U+2022, in any case, stays as it is. Tokens for them would only join every
+  `password=null` into one "secret". `nullable_hunter2` is a secret.
+- **Opaque parts.** Paths and image references split at `/`, `:` and `@`
+  (`registry/team/app:1.4@sha256:<opaque:...>`,
+  `/var/lib/kubelet/pods/<opaque:...>/volumes`), so they stay readable and
+  only their hashes go. A run that is base64 is judged whole, since its
+  pieces would be short enough to pass, and the model decodes base64 pieces
+  too. Runs are never split at `-`: UUIDs, base64url and many hashes hold
+  dashes. Readable names with dashes rarely reach entropy 3.5; a pod name
+  with a hash becomes opaque whole, and links by it stay.
 - **IP.** Internal addresses become tokens too, and so do version numbers
   of four parts up to 255; both cost readability only, and the links stay.
 - **Overlaps.** A match inside one of higher priority is dropped. A match

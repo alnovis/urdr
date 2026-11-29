@@ -19,17 +19,24 @@ use crate::checksum;
 use crate::safe::SafeText;
 use crate::token::{Token, Tokenizer};
 
-/// Key names whose values are secrets, in text and in trees.
-pub const SECRET_NAMES: &[&str] = &[
+/// Endings of key names whose values are secrets, in text and in trees;
+/// names are compared lower-cased, without `_` and `-`.
+pub const SECRET_ENDINGS: &[&str] = &[
     "password",
     "passwd",
     "pwd",
     "secret",
-    "api_key",
-    "apikey",
-    "access_token",
     "token",
+    "apikey",
+    "accesskey",
+    "secretkey",
+    "privatekey",
+    "passphrase",
+    "credentials",
 ];
+
+/// Header names whose whole values are credentials.
+pub const SECRET_HEADERS: &[&str] = &["authorization", "cookie", "setcookie"];
 
 /// A part of scanned text: sanitized text, a token, or the requested key.
 #[derive(Debug, Clone, PartialEq)]
@@ -106,11 +113,15 @@ static BASIC: LazyLock<Regex> =
 static CONNECTION: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[a-z][a-z0-9+.-]{1,15}://([^\s:/@]*:[^\s@/]+@[^\s/?#]+)").unwrap()
 });
-static SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"(?i)\b(?:[a-z0-9]+[_-])*(?:password|passwd|pwd|secret|api[_-]?key|access[_-]token|token)["']?\s*[:=]\s*["']?([^\s"',;&]+)"#,
-    )
-    .unwrap()
+/// A key before `=` or `:`; its value is read apart, so a value never
+/// swallows the next key.
+static KEY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b([a-z0-9][a-z0-9_-]*)["']?\s*[:=]"#).unwrap());
+static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*["']?([^\s"',;&]+)"#).unwrap());
+/// A header value: inside its quotes when quoted, else to the end of the
+/// line, quotes within it included.
+static HEADER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\r\n]*[^\r\n \t]))"#).unwrap()
 });
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}").unwrap()
@@ -143,7 +154,7 @@ static IPV4: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b").unwrap());
 static IPV6: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[0-9a-f:]{3,39}").unwrap());
 static OPAQUE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_-]{20,}={0,2}").unwrap());
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/:@_-]{20,}={0,2}").unwrap());
 static UUID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b").unwrap()
 });
@@ -355,7 +366,7 @@ impl Detectors {
                 found
             }
             Kind::Connection => group(&CONNECTION),
-            Kind::Secret => group(&SECRET),
+            Kind::Secret => secrets(text),
             Kind::Email => whole(&EMAIL),
             Kind::Iban => whole(&IBAN)
                 .into_iter()
@@ -409,7 +420,7 @@ impl Detectors {
             Kind::Opaque => {
                 let mut found: Vec<_> = whole(&OPAQUE)
                     .into_iter()
-                    .filter(|&(s, e)| high_entropy(&text[s..e]))
+                    .flat_map(|(s, e)| opaque_parts(&text[s..e], s))
                     .collect();
                 found.extend(whole(&UUID));
                 found
@@ -490,6 +501,45 @@ fn side(mut chars: impl Iterator<Item = char>, sep: char) -> bool {
     }
 }
 
+/// The opaque spans of a run starting at `at`: the whole run when it is
+/// base64 (cutting it would leave pieces short enough to pass), else its
+/// parts between `/`, `:` and `@`, so a path or an image reference stays
+/// readable and only its hashes go.
+fn opaque_parts(run: &str, at: usize) -> Vec<(usize, usize)> {
+    if !run.contains([':', '@']) && base64_run(run) {
+        return if high_entropy(run) {
+            vec![(at, at + run.len())]
+        } else {
+            Vec::new()
+        };
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for (i, c) in run.char_indices().chain([(run.len(), '/')]) {
+        if matches!(c, '/' | ':' | '@') {
+            let part = &run[start..i];
+            if part.len() >= 20 && high_entropy(part) {
+                spans.push((at + start, at + i));
+            }
+            start = i + 1;
+        }
+    }
+    spans
+}
+
+/// Whether a whole run is base64, standard or URL-safe, with zero trailing
+/// bits.
+fn base64_run(run: &str) -> bool {
+    use base64::alphabet;
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const CONFIG: GeneralPurposeConfig = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(false);
+    let standard = GeneralPurpose::new(&alphabet::STANDARD, CONFIG);
+    let url_safe = GeneralPurpose::new(&alphabet::URL_SAFE, CONFIG);
+    standard.decode(run).is_ok() || url_safe.decode(run).is_ok()
+}
+
 /// The opaque rule: not all digits; hex only with entropy of 3.0 or more,
 /// else a digit, a letter and entropy of 3.5 or more.
 fn high_entropy(run: &str) -> bool {
@@ -559,10 +609,45 @@ fn resolve(hits: Vec<Span>) -> (Vec<Span>, usize) {
 /// Whether a key names a secret: lower-cased, `-` read as `_`, it equals a
 /// secret name or ends with `_` and one.
 pub fn is_secret_key(key: &str) -> bool {
-    let key = key.to_lowercase().replace('-', "_");
-    SECRET_NAMES
-        .iter()
-        .any(|name| key == *name || key.ends_with(&format!("_{name}")))
+    let key: String = key
+        .chars()
+        .filter(|&c| c != '_' && c != '-')
+        .flat_map(char::to_lowercase)
+        .collect();
+    SECRET_HEADERS.contains(&key.as_str()) || SECRET_ENDINGS.iter().any(|e| key.ends_with(e))
+}
+
+/// A value that holds no secret: unset or already masked, as a whole.
+pub fn is_unset(value: &str) -> bool {
+    let lower = value.trim().to_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "null" | "none" | "undefined" | "nil" | "<redacted>"
+    ) || lower.chars().all(|c| matches!(c, '*' | 'x' | '\u{2022}'))
+}
+
+/// Values after secret keys in free text; a header's value runs to the end
+/// of its line.
+fn secrets(text: &str) -> Vec<(usize, usize)> {
+    KEY.captures_iter(text)
+        .filter_map(|c| {
+            let name = c.get(1)?.as_str();
+            if !is_secret_key(name) {
+                return None;
+            }
+            let after = c.get(0)?.end();
+            let normalized = name.to_lowercase().replace(['-', '_'], "");
+            let header = SECRET_HEADERS.contains(&normalized.as_str());
+            let value = if header { &HEADER_VALUE } else { &VALUE };
+            let captures = value.captures(&text[after..])?;
+            let m = (1..captures.len()).find_map(|i| captures.get(i))?;
+            // Bearer and Basic credentials are the bearer detector's.
+            let scheme = m.as_str().split_whitespace().next().unwrap_or_default();
+            let bearer = normalized == "authorization"
+                && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"));
+            (!is_unset(m.as_str()) && !bearer).then_some((after + m.start(), after + m.end()))
+        })
+        .collect()
 }
 
 /// The one token of a node that is replaced whole: a JWT or Basic

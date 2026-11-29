@@ -239,6 +239,26 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
     }
 
     #[test]
+    fn opaque_runs_split_at_path_and_reference_separators() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b4f1b9f86d081884c7d659a2f";
+        assert_eq!(
+            plain(&format!("image registry/team/app:1.4@sha256:{hash}")),
+            format!(
+                "image registry/team/app:1.4@sha256:{}",
+                token("opaque", hash)
+            )
+        );
+        let pod = "9f86d081884c7d659a2feaa0c55ad01x";
+        assert_eq!(
+            plain(&format!("/var/lib/kubelet/pods/{pod}/volumes")),
+            format!("/var/lib/kubelet/pods/{}/volumes", token("opaque", pod))
+        );
+        // A base64 run with slashes goes whole: its pieces would pass.
+        let blob = "Zk9vQmFyQmF6/Q3V4UXV1eA+R2FycGx5V2FsZG8xMjM0NTY3ODkw";
+        assert_eq!(plain(blob), token("opaque", blob));
+    }
+
+    #[test]
     fn digits_of_other_scripts_after_the_unicode_step() {
         // Arabic-Indic and full-width digits.
         let card: String = "4111111111111111"
@@ -319,14 +339,97 @@ mod rules {
             "DB_PASSWORD",
             "client-secret",
             "refresh_token",
-            "x_api_key",
+            "x-api-key",
             "apikey",
+            "aws_secret_access_key",
+            "minio_access_key",
+            "ssh_private_key",
+            "gpg-passphrase",
+            "credentials",
+            "Authorization",
+            "Set-Cookie",
+            "PWD",
         ] {
             assert!(is_secret_key(secret), "{secret}");
         }
-        for other in ["tokens", "passwordless", "token_count", "user"] {
+        for other in [
+            "tokens",
+            "passwordless",
+            "token_count",
+            "password_changed_at",
+            "user",
+            "cookies_enabled",
+        ] {
             assert!(!is_secret_key(other), "{other}");
         }
+    }
+
+    #[test]
+    fn unset_and_masked_values_are_no_secrets() {
+        for unset in [
+            "null",
+            "NONE",
+            "undefined",
+            "nil",
+            "",
+            "***",
+            "xxxx",
+            "<REDACTED>",
+            "\u{2022}\u{2022}",
+        ] {
+            assert!(is_unset(unset), "{unset:?}");
+        }
+        for value in ["nullable_hunter2", "x1", "hunter2"] {
+            assert!(!is_unset(value), "{value}");
+        }
+        assert_eq!(plain("token=null password=***"), "token=null password=***");
+        assert_eq!(
+            plain("password=nullable_hunter2"),
+            format!("password={}", token("secret", "nullable_hunter2"))
+        );
+    }
+
+    #[test]
+    fn secret_keys_by_their_ending_and_values_apart() {
+        assert_eq!(
+            plain("aws_secret_access_key=AKIAxyz cwd PWD=/home/user"),
+            format!(
+                "aws_secret_access_key={} cwd PWD={}",
+                token("secret", "AKIAxyz"),
+                token("secret", "/home/user")
+            )
+        );
+        // The value of url does not swallow the token key inside it.
+        assert_eq!(
+            plain("url=http://x/cb?token=abc&n=1"),
+            format!("url=http://x/cb?token={}&n=1", token("secret", "abc"))
+        );
+        assert_eq!(plain("token_count=3"), "token_count=3");
+    }
+
+    #[test]
+    fn header_values_run_to_the_end_of_the_line() {
+        assert_eq!(
+            plain("Cookie: sid=a1; theme=dark\nnext"),
+            format!("Cookie: {}\nnext", token("secret", "sid=a1; theme=dark"))
+        );
+        let digest = "Digest username=\"u\", response=\"r\"";
+        assert_eq!(
+            plain(&format!("Authorization: {digest}")),
+            format!("Authorization: {}", token("secret", digest))
+        );
+        assert_eq!(
+            plain(r#"{"Cookie": "sid=a1; theme=dark", "n": 1}"#),
+            format!(
+                r#"{{"Cookie": "{}", "n": 1}}"#,
+                token("secret", "sid=a1; theme=dark")
+            )
+        );
+        let value = "abcDEF123456ghiJKL789";
+        assert_eq!(
+            plain(&format!("Authorization: Bearer {value}")),
+            format!("Authorization: Bearer {}", token("bearer", value))
+        );
     }
 }
 

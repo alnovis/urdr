@@ -12,7 +12,7 @@ use urdr_config::profile::Profile;
 use urdr_model::message::{Level, Message};
 use urdr_model::tree::{Layer, Tree};
 
-use crate::detect::{Detectors, Piece, is_secret_key, node_token};
+use crate::detect::{Detectors, Piece, is_secret_key, is_unset, node_token};
 use crate::safe::SafeText;
 use crate::token::{Token, Tokenizer};
 
@@ -348,7 +348,12 @@ impl<'a> Sanitizer<'a> {
             return Some(self.whole(value, category));
         }
         if is_secret_key(key) {
-            return Some(self.whole(value, "secret"));
+            let unset = matches!(value, Tree::Text(text) if is_unset(text));
+            return Some(if unset {
+                self.scalar(value, counts)
+            } else {
+                self.whole(value, "secret")
+            });
         }
         let allowed = states.iter().any(|s| self.complete(s));
         match (allowed, shape(value)) {
