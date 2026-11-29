@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use urdr_config::profile::{GroupType, SimpleType};
 
 /// The form values are compared in: an `int` group without leading zeros.
-fn canonical<'a>(value: &'a str, group_type: Option<&GroupType>) -> Cow<'a, str> {
+pub(crate) fn canonical<'a>(value: &'a str, group_type: Option<&GroupType>) -> Cow<'a, str> {
     match group_type {
         Some(GroupType::Simple(SimpleType::Int)) => value
             .parse::<i128>()

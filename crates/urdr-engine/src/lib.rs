@@ -1,12 +1,14 @@
-//! The profile engine: rules, rows, binding, expansion values, trace, checks,
-//! row links, follow-up links. Produces `Report<Raw>`.
+//! The profile engine: rules, rows and their messages, binding, expansion
+//! values, trace, checks, follow-up links. Produces `Report<Raw>`.
 //!
 //! Depends on `urdr-model`, `urdr-config` and `urdr-decode`. Must not depend
 //! on `urdr-sanitize`, `urdr-source`, `urdr-render` or any network crate.
 
+mod checks;
 mod entity;
 mod identity;
 mod rule;
+mod trace;
 
 use std::collections::BTreeMap;
 
@@ -17,9 +19,13 @@ use urdr_config::template::{Piece, pieces};
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::raw::{Origin, Raw};
-use urdr_model::report::{Event, Outcome, Part, Report, Row, ServiceCount};
+use urdr_model::report::{Event, Header, Outcome, Part, Report, Row, ServiceCount};
 
 type Groups = BTreeMap<String, String>;
+
+/// Text beyond this is not matched (profiles.md, "Regexes"); the header
+/// counts the messages cut.
+pub const MATCH_LIMIT: usize = 64 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -38,11 +44,11 @@ pub struct Engine<'p> {
     rules: Vec<rule::Rule>,
 }
 
-struct RowState {
-    values: Groups,
-    start: Timestamp,
-    messages: Vec<ExternalId>,
-    events: Vec<Event<Raw>>,
+pub(crate) struct RowState {
+    pub(crate) values: Groups,
+    pub(crate) start: Timestamp,
+    pub(crate) messages: Vec<ExternalId>,
+    pub(crate) events: Vec<Event<Raw>>,
 }
 
 /// The row an event goes to, and whether the fixed rule had a real choice.
@@ -72,24 +78,34 @@ impl<'p> Engine<'p> {
         })
     }
 
-    /// The report for messages in any order: they are sorted by time and
-    /// internal id first, and positions in that order are their ids. Rows
-    /// come first, events second, so an event logged before its row (clock
-    /// skew) still finds it.
+    /// The report for messages in any order. They are sorted by time and
+    /// internal id first, and positions in that order are their ids. Then
+    /// three passes: rows, events, and the plain mentions of rows, so an
+    /// event logged before its row (clock skew) still finds it.
     pub fn run(&self, messages: Vec<Message>) -> Report<Raw> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
-        let matched: Vec<Option<(usize, Groups)>> =
-            messages.iter().map(|m| self.first_rule(m)).collect();
-        let mentions: Vec<Vec<Groups>> = messages
+        let texts: Vec<&str> = messages.iter().map(|m| capped(&m.text)).collect();
+        let cut = messages
             .iter()
-            .map(|m| {
+            .zip(&texts)
+            .filter(|(m, t)| m.text.len() != t.len())
+            .count();
+        let matched: Vec<Option<(usize, Groups)>> = messages
+            .iter()
+            .zip(&texts)
+            .map(|(m, text)| self.first_rule(&m.service, text))
+            .collect();
+        let mentions: Vec<Vec<Groups>> = texts
+            .iter()
+            .map(|text| {
                 self.entity
                     .as_ref()
-                    .map(|e| e.mentions(&m.text))
+                    .map(|e| e.mentions(text))
                     .unwrap_or_default()
             })
             .collect();
+        let mut classified = vec![false; messages.len()];
 
         let mut rows: Vec<RowState> = Vec::new();
         for (index, message) in messages.iter().enumerate() {
@@ -105,6 +121,7 @@ impl<'p> Engine<'p> {
                 let known = self.profile.row.create == Create::Mention
                     && rows.iter().any(|r| self.same(&r.values, values));
                 if self.complete(values) && !known {
+                    classified[index] = true;
                     rows.push(RowState {
                         values: values.clone(),
                         start: message.time,
@@ -124,6 +141,7 @@ impl<'p> Engine<'p> {
             let (Some(bind), Some(outcome)) = (config.bind, config.outcome) else {
                 continue;
             };
+            classified[index] = true;
             let outcome = outcome_of(outcome);
             let targets: Vec<(Target, Groups)> = match bind {
                 Bind::Follows => vec![(follows(&rows, message.time), groups.clone())],
@@ -132,13 +150,8 @@ impl<'p> Engine<'p> {
                     groups.clone(),
                 )],
                 Bind::Entity => {
-                    let mut seen: Vec<&Groups> = Vec::new();
                     let mut targets = Vec::new();
-                    for mention in &mentions[index] {
-                        if seen.contains(&mention) {
-                            continue;
-                        }
-                        seen.push(mention);
+                    for mention in distinct(&mentions[index]) {
                         let target = self.choose(&rows, mention, outcome, message.time);
                         if let Some((row, _)) = target {
                             self.backfill(&mut rows[row], mention);
@@ -173,19 +186,48 @@ impl<'p> Engine<'p> {
             }
         }
 
+        // A message no rule classified still belongs to the row it mentions,
+        // chosen as for a passed event: `-` in the trace means no log line.
+        for (index, message) in messages.iter().enumerate() {
+            if classified[index] {
+                continue;
+            }
+            for mention in distinct(&mentions[index]) {
+                if let Some((row, _)) = self.choose(&rows, mention, Outcome::Passed, message.time) {
+                    rows[row].messages.push(ExternalId::from_position(index));
+                }
+            }
+        }
+        for row in &mut rows {
+            row.messages.sort();
+            row.messages.dedup();
+        }
+
         Report {
-            rows: rows.into_iter().map(into_row).collect(),
+            header: Header {
+                messages: messages.len(),
+                cut,
+            },
+            findings: checks::findings(self.profile, &rows, &messages, &unattached),
+            links: checks::links(self.profile, &rows),
+            rows: rows
+                .into_iter()
+                .map(|row| {
+                    let cells = trace::cells(&row, &self.profile.stages, &messages);
+                    into_row(row, cells)
+                })
+                .collect(),
             unattached,
             services: service_counts(&messages),
         }
     }
 
     /// The first rule that applies decides what the message is.
-    fn first_rule(&self, message: &Message) -> Option<(usize, Groups)> {
+    fn first_rule(&self, service: &str, text: &str) -> Option<(usize, Groups)> {
         self.rules
             .iter()
             .enumerate()
-            .find_map(|(i, r)| r.groups(message).map(|g| (i, g)))
+            .find_map(|(i, r)| r.groups(service, text).map(|g| (i, g)))
     }
 
     /// The fixed rule among rows of the same entity: a rejection goes to the
@@ -261,6 +303,28 @@ impl<'p> Engine<'p> {
     }
 }
 
+/// The text cut to `MATCH_LIMIT` bytes at a character boundary.
+fn capped(text: &str) -> &str {
+    if text.len() <= MATCH_LIMIT {
+        return text;
+    }
+    let mut end = MATCH_LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn distinct(mentions: &[Groups]) -> Vec<&Groups> {
+    let mut seen: Vec<&Groups> = Vec::new();
+    for mention in mentions {
+        if !seen.contains(&mention) {
+            seen.push(mention);
+        }
+    }
+    seen
+}
+
 /// The last row started at or before the event. Ambiguous on a tie in time:
 /// the row started together with the event, or together with the row before
 /// it, and the order of equal times says nothing about causality.
@@ -279,15 +343,13 @@ fn outcome_of(outcome: profile::Outcome) -> Outcome {
     }
 }
 
-fn into_row(state: RowState) -> Row<Raw> {
+fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw> {
     let RowState {
         values,
-        start: _,
-        mut messages,
+        start,
+        messages,
         events,
     } = state;
-    messages.sort();
-    messages.dedup();
     Row {
         values: values
             .into_iter()
@@ -296,8 +358,10 @@ fn into_row(state: RowState) -> Row<Raw> {
                 (group, Raw { text, origin })
             })
             .collect(),
+        start,
         messages,
         events,
+        cells,
     }
 }
 

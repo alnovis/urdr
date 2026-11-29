@@ -58,6 +58,9 @@ second, so an event logged before its row (clock skew) still finds it.
   marked `(ambiguous)` too.
 
 An event that finds no row is kept and shown as unattached, never dropped.
+A message no rule classifies but which mentions the entity still belongs to
+the row, chosen as for a `passed` event: in the trace `-` means no log line
+of the service, not only no classified one.
 
 Rows are created either by origin rules (`create = "origin"`) or on the first
 mention of an entity (`create = "mention"`). The default profile is a set of

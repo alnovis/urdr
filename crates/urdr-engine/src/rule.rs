@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use regex::Regex;
 use urdr_config::pattern;
 use urdr_config::profile::{self, Role};
-use urdr_model::message::Message;
 
 use crate::EngineError;
 
@@ -64,12 +63,12 @@ impl Rule {
     }
 
     /// The named groups of the match and the first match of every field
-    /// regex, or `None` when the rule does not apply to the message.
-    pub(crate) fn groups(&self, message: &Message) -> Option<BTreeMap<String, String>> {
-        if self.service.as_ref().is_some_and(|s| *s != message.service) {
+    /// regex in `text`, or `None` when the rule does not apply.
+    pub(crate) fn groups(&self, service: &str, text: &str) -> Option<BTreeMap<String, String>> {
+        if self.service.as_ref().is_some_and(|s| s != service) {
             return None;
         }
-        let caps = self.pattern.captures(&message.text)?;
+        let caps = self.pattern.captures(text)?;
         let mut groups: BTreeMap<String, String> = self
             .pattern
             .capture_names()
@@ -80,7 +79,7 @@ impl Rule {
             })
             .collect();
         for (name, regex) in &self.fields {
-            if let Some(value) = regex.captures(&message.text).and_then(|c| c.get(1)) {
+            if let Some(value) = regex.captures(text).and_then(|c| c.get(1)) {
                 groups.insert(name.clone(), value.as_str().to_string());
             }
         }

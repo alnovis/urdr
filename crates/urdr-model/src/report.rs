@@ -1,29 +1,44 @@
 //! The result of a timeline, generic over its text type: the engine builds
-//! `Report<Raw>`, the sanitizer maps it to `Report<SafeText>`. It grows with
-//! the engine; every `map` destructures without `..`, so a new field does not
-//! compile until it is mapped.
+//! `Report<Raw>`, the sanitizer maps it to `Report<SafeText>`. Every `map`
+//! destructures without `..`, so a new field does not compile until it is
+//! mapped. Rows are referred to by index, checks by their index in the
+//! profile; only values that came from logs are of type `T`.
 
 use std::collections::BTreeMap;
+
+use jiff::{SignedDuration, Timestamp};
 
 use crate::id::ExternalId;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report<T> {
+    pub header: Header,
     pub rows: Vec<Row<T>>,
     /// Events whose binding found no row; never dropped silently.
     pub unattached: Vec<Event<T>>,
+    pub findings: Vec<Finding<T>>,
+    pub links: Vec<Link<T>>,
     pub services: Vec<ServiceCount<T>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Header {
+    pub messages: usize,
+    /// Messages whose text was cut before matching (profiles.md, "Regexes").
+    pub cut: usize,
+}
+
 /// A row of the trace: the group values of the message that created it (its
-/// identity is the subset named by the profile's `row.identity`), the
-/// messages that belong to it by position in the sorted batch, and its
-/// events in time order.
+/// identity is the subset named by the profile's `row.identity`), when it
+/// started, the messages that belong to it by position in the sorted batch,
+/// its events in time order, and one trace cell per profile stage.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row<T> {
     pub values: BTreeMap<String, T>,
+    pub start: Timestamp,
     pub messages: Vec<ExternalId>,
     pub events: Vec<Event<T>>,
+    pub cells: Vec<Cell>,
 }
 
 /// What a rule said about a message, bound to a row.
@@ -51,6 +66,71 @@ pub enum Part<T> {
     Value(T),
 }
 
+/// A row at one stage: no message of that service belongs to the row, or the
+/// first one came `delay` after the row started (negative: clock skew).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cell {
+    Absent,
+    Seen {
+        delay: SignedDuration,
+        rejected: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventRef {
+    Row { row: usize, event: usize },
+    Unattached(usize),
+}
+
+/// What a check found; `check` is the index of the check in the profile.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Finding<T> {
+    Duplicate {
+        check: usize,
+        group: Option<T>,
+        value: T,
+        rows: Vec<usize>,
+        differ: Vec<String>,
+    },
+    /// Integers missing between the lowest and highest value, as ranges.
+    Gaps {
+        check: usize,
+        group: Option<T>,
+        missing: Vec<(i128, i128)>,
+    },
+    Category {
+        check: usize,
+        events: Vec<EventRef>,
+    },
+    Missing {
+        check: usize,
+        rows: Vec<usize>,
+    },
+    Latency {
+        check: usize,
+        row: usize,
+        delay: SignedDuration,
+    },
+    /// Always on.
+    Rejected {
+        events: Vec<EventRef>,
+    },
+    /// Always on.
+    Levels {
+        errors: Vec<ExternalId>,
+        warnings: Vec<ExternalId>,
+    },
+}
+
+/// A value that is a key of another profile: the output offers the call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link<T> {
+    pub profile: String,
+    pub value: T,
+    pub rows: Vec<usize>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ServiceCount<T> {
     pub service: T,
@@ -60,13 +140,19 @@ pub struct ServiceCount<T> {
 impl<T> Report<T> {
     pub fn map<U>(self, mut f: impl FnMut(T) -> U) -> Report<U> {
         let Report {
+            header,
             rows,
             unattached,
+            findings,
+            links,
             services,
         } = self;
         Report {
+            header,
             rows: rows.into_iter().map(|row| row.map(&mut f)).collect(),
             unattached: unattached.into_iter().map(|e| e.map(&mut f)).collect(),
+            findings: findings.into_iter().map(|x| x.map(&mut f)).collect(),
+            links: links.into_iter().map(|l| l.map(&mut f)).collect(),
             services: services.into_iter().map(|s| s.map(&mut f)).collect(),
         }
     }
@@ -76,16 +162,20 @@ impl<T> Row<T> {
     fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Row<U> {
         let Row {
             values,
+            start,
             messages,
             events,
+            cells,
         } = self;
         Row {
             values: values
                 .into_iter()
                 .map(|(group, value)| (group, f(value)))
                 .collect(),
+            start,
             messages,
             events: events.into_iter().map(|e| e.map(f)).collect(),
+            cells,
         }
     }
 }
@@ -111,6 +201,55 @@ impl<T> Event<T> {
                 .collect(),
             category,
             ambiguous,
+        }
+    }
+}
+
+impl<T> Finding<T> {
+    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Finding<U> {
+        match self {
+            Finding::Duplicate {
+                check,
+                group,
+                value,
+                rows,
+                differ,
+            } => Finding::Duplicate {
+                check,
+                group: group.map(&mut *f),
+                value: f(value),
+                rows,
+                differ,
+            },
+            Finding::Gaps {
+                check,
+                group,
+                missing,
+            } => Finding::Gaps {
+                check,
+                group: group.map(f),
+                missing,
+            },
+            Finding::Category { check, events } => Finding::Category { check, events },
+            Finding::Missing { check, rows } => Finding::Missing { check, rows },
+            Finding::Latency { check, row, delay } => Finding::Latency { check, row, delay },
+            Finding::Rejected { events } => Finding::Rejected { events },
+            Finding::Levels { errors, warnings } => Finding::Levels { errors, warnings },
+        }
+    }
+}
+
+impl<T> Link<T> {
+    fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Link<U> {
+        let Link {
+            profile,
+            value,
+            rows,
+        } = self;
+        Link {
+            profile,
+            value: f(value),
+            rows,
         }
     }
 }
@@ -141,39 +280,78 @@ mod tests {
 
     #[test]
     fn map_changes_texts_only() {
+        let start: Timestamp = "2026-11-28T10:00:00Z".parse().unwrap();
+        let seen = Cell::Seen {
+            delay: SignedDuration::from_millis(80),
+            rejected: false,
+        };
         let report = Report {
+            header: Header {
+                messages: 9,
+                cut: 1,
+            },
             rows: vec![Row {
                 values: BTreeMap::from([("seq".to_string(), "418")]),
+                start,
                 messages: vec![ExternalId::from_position(0), ExternalId::from_position(4)],
                 events: vec![event("seq")],
+                cells: vec![seen, Cell::Absent],
             }],
             unattached: vec![event("lost")],
+            findings: vec![
+                Finding::Duplicate {
+                    check: 0,
+                    group: Some("till 7"),
+                    value: "seq",
+                    rows: vec![0, 1],
+                    differ: vec!["total".into()],
+                },
+                Finding::Gaps {
+                    check: 1,
+                    group: None,
+                    missing: vec![(3, 4)],
+                },
+            ],
+            links: vec![Link {
+                profile: "payments".into(),
+                value: "p-1",
+                rows: vec![0],
+            }],
             services: vec![ServiceCount {
                 service: "order-api",
                 messages: 3,
             }],
         };
         let mapped = report.map(|s| s.to_uppercase());
-        assert_eq!(mapped.rows[0].values["seq"], "418");
+        assert_eq!(mapped.header.cut, 1);
+        let row = &mapped.rows[0];
+        assert_eq!(row.values["seq"], "418");
+        assert_eq!(row.start, start);
+        assert_eq!(row.cells, [seen, Cell::Absent]);
         assert_eq!(
-            mapped.rows[0].messages,
-            [ExternalId::from_position(0), ExternalId::from_position(4)]
-        );
-        let mapped_event = &mapped.rows[0].events[0];
-        assert_eq!(
-            mapped_event.label,
+            row.events[0].label,
             [
                 Part::Text("receipt ".into()),
                 Part::Value("SEQ".to_string())
             ]
         );
-        assert!(mapped_event.ambiguous);
-        assert_eq!(mapped_event.outcome, Outcome::Rejected);
+        assert!(row.events[0].ambiguous);
         assert_eq!(
             mapped.unattached[0].label[1],
             Part::Value("LOST".to_string())
         );
+        assert_eq!(
+            mapped.findings[0],
+            Finding::Duplicate {
+                check: 0,
+                group: Some("TILL 7".to_string()),
+                value: "SEQ".to_string(),
+                rows: vec![0, 1],
+                differ: vec!["total".into()],
+            }
+        );
+        assert_eq!(mapped.links[0].value, "P-1");
+        assert_eq!(mapped.links[0].profile, "payments");
         assert_eq!(mapped.services[0].service, "ORDER-API");
-        assert_eq!(mapped.services[0].messages, 3);
     }
 }

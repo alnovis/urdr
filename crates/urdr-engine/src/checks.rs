@@ -1,0 +1,249 @@
+//! Checks of the profile and the ones that are always on (profiles.md,
+//! "Checks"), and follow-up links. A finding is reported only when something
+//! was found.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use jiff::SignedDuration;
+use urdr_config::profile::{Check, GroupType, Profile};
+use urdr_model::id::ExternalId;
+use urdr_model::message::{Level, Message};
+use urdr_model::raw::{Origin, Raw};
+use urdr_model::report::{Event, EventRef, Finding, Link, Outcome};
+
+use crate::RowState;
+use crate::identity::canonical;
+use crate::trace::first_time;
+
+pub(crate) fn findings(
+    profile: &Profile,
+    rows: &[RowState],
+    messages: &[&Message],
+    unattached: &[Event<Raw>],
+) -> Vec<Finding<Raw>> {
+    let types = &profile.types;
+    let mut found = Vec::new();
+    for (check, config) in profile.checks.iter().enumerate() {
+        match config {
+            Check::Duplicate {
+                value,
+                group_by,
+                compare,
+                ..
+            } => found.extend(duplicates(
+                check,
+                rows,
+                value,
+                group_by.as_deref(),
+                compare,
+                types,
+            )),
+            Check::Gaps {
+                value, group_by, ..
+            } => found.extend(gaps(check, rows, value, group_by.as_deref(), types)),
+            Check::Category { category, .. } => {
+                let events = event_refs(rows, unattached, |e| {
+                    e.category.as_deref() == Some(category.as_str())
+                });
+                if !events.is_empty() {
+                    found.push(Finding::Category { check, events });
+                }
+            }
+            Check::Missing { from, to, .. } => {
+                let missing: Vec<usize> = (0..rows.len())
+                    .filter(|&i| {
+                        first_time(&rows[i], from, messages).is_some()
+                            && first_time(&rows[i], to, messages).is_none()
+                    })
+                    .collect();
+                if !missing.is_empty() {
+                    found.push(Finding::Missing {
+                        check,
+                        rows: missing,
+                    });
+                }
+            }
+            Check::Latency { from, to, max, .. } => {
+                let max = SignedDuration::try_from(max.0).unwrap_or(SignedDuration::MAX);
+                for (row, state) in rows.iter().enumerate() {
+                    let (Some(a), Some(b)) = (
+                        first_time(state, from, messages),
+                        first_time(state, to, messages),
+                    ) else {
+                        continue;
+                    };
+                    let delay = b.duration_since(a);
+                    if delay > max {
+                        found.push(Finding::Latency { check, row, delay });
+                    }
+                }
+            }
+        }
+    }
+    let rejected = event_refs(rows, unattached, |e| e.outcome == Outcome::Rejected);
+    if !rejected.is_empty() {
+        found.push(Finding::Rejected { events: rejected });
+    }
+    let with_level = |level: Level| -> Vec<ExternalId> {
+        (0..messages.len())
+            .filter(|&i| messages[i].level == level)
+            .map(ExternalId::from_position)
+            .collect()
+    };
+    let (errors, warnings) = (with_level(Level::Error), with_level(Level::Warn));
+    if !errors.is_empty() || !warnings.is_empty() {
+        found.push(Finding::Levels { errors, warnings });
+    }
+    found
+}
+
+/// Rows with the same value within one `group_by` value, in the order of
+/// their first row, and the `compare` groups that differ between them.
+fn duplicates(
+    check: usize,
+    rows: &[RowState],
+    value: &str,
+    group_by: Option<&str>,
+    compare: &[String],
+    types: &BTreeMap<String, GroupType>,
+) -> Vec<Finding<Raw>> {
+    let mut by_value: BTreeMap<(Option<String>, String), Vec<usize>> = BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Some(v) = row.values.get(value) else {
+            continue;
+        };
+        let group = group_by.and_then(|g| key(row, g, types));
+        by_value
+            .entry((group, canonical(v, types.get(value)).into_owned()))
+            .or_default()
+            .push(i);
+    }
+    let mut repeated: Vec<Vec<usize>> = by_value.into_values().filter(|r| r.len() > 1).collect();
+    repeated.sort_by_key(|r| r[0]);
+    repeated
+        .into_iter()
+        .map(|same| {
+            let differ = compare
+                .iter()
+                .filter(|c| {
+                    let seen: BTreeSet<Option<String>> =
+                        same.iter().map(|&i| key(&rows[i], c, types)).collect();
+                    seen.len() > 1
+                })
+                .cloned()
+                .collect();
+            let first = &rows[same[0]];
+            Finding::Duplicate {
+                check,
+                group: group_by.and_then(|g| raw(first, g)),
+                value: raw(first, value).expect("rows were grouped by this value"),
+                rows: same,
+                differ,
+            }
+        })
+        .collect()
+}
+
+/// Integers missing in the sequence of `value` within each `group_by` value.
+fn gaps(
+    check: usize,
+    rows: &[RowState],
+    value: &str,
+    group_by: Option<&str>,
+    types: &BTreeMap<String, GroupType>,
+) -> Vec<Finding<Raw>> {
+    let mut per_group: BTreeMap<Option<String>, (usize, BTreeSet<i128>)> = BTreeMap::new();
+    for (i, row) in rows.iter().enumerate() {
+        let Some(n) = row.values.get(value).and_then(|v| v.parse::<i128>().ok()) else {
+            continue;
+        };
+        let group = group_by.and_then(|g| key(row, g, types));
+        per_group
+            .entry(group)
+            .or_insert((i, BTreeSet::new()))
+            .1
+            .insert(n);
+    }
+    let mut found: Vec<(usize, Finding<Raw>)> = per_group
+        .into_values()
+        .filter_map(|(first, numbers)| {
+            let numbers: Vec<i128> = numbers.into_iter().collect();
+            let missing: Vec<(i128, i128)> = numbers
+                .windows(2)
+                .filter(|w| w[1] - w[0] > 1)
+                .map(|w| (w[0] + 1, w[1] - 1))
+                .collect();
+            (!missing.is_empty()).then(|| {
+                let finding = Finding::Gaps {
+                    check,
+                    group: group_by.and_then(|g| raw(&rows[first], g)),
+                    missing,
+                };
+                (first, finding)
+            })
+        })
+        .collect();
+    found.sort_by_key(|(first, _)| *first);
+    found.into_iter().map(|(_, finding)| finding).collect()
+}
+
+/// Rows with a value of each link group, one link per distinct value.
+pub(crate) fn links(profile: &Profile, rows: &[RowState]) -> Vec<Link<Raw>> {
+    let mut found = Vec::new();
+    for link in &profile.links {
+        let mut by_value: Vec<(String, Link<Raw>)> = Vec::new();
+        for (i, row) in rows.iter().enumerate() {
+            let Some(value) = key(row, &link.group, &profile.types) else {
+                continue;
+            };
+            match by_value.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, existing)) => existing.rows.push(i),
+                None => by_value.push((
+                    value,
+                    Link {
+                        profile: link.profile.clone(),
+                        value: raw(row, &link.group).expect("the row has the group"),
+                        rows: vec![i],
+                    },
+                )),
+            }
+        }
+        found.extend(by_value.into_iter().map(|(_, link)| link));
+    }
+    found
+}
+
+fn event_refs(
+    rows: &[RowState],
+    unattached: &[Event<Raw>],
+    wanted: impl Fn(&Event<Raw>) -> bool,
+) -> Vec<EventRef> {
+    let mut refs: Vec<EventRef> = Vec::new();
+    for (row, state) in rows.iter().enumerate() {
+        for (event, e) in state.events.iter().enumerate() {
+            if wanted(e) {
+                refs.push(EventRef::Row { row, event });
+            }
+        }
+    }
+    for (i, e) in unattached.iter().enumerate() {
+        if wanted(e) {
+            refs.push(EventRef::Unattached(i));
+        }
+    }
+    refs
+}
+
+/// The canonical value of a group, for comparing rows.
+fn key(row: &RowState, group: &str, types: &BTreeMap<String, GroupType>) -> Option<String> {
+    row.values
+        .get(group)
+        .map(|v| canonical(v, types.get(group)).into_owned())
+}
+
+fn raw(row: &RowState, group: &str) -> Option<Raw> {
+    row.values.get(group).map(|text| Raw {
+        text: text.clone(),
+        origin: Origin::Group(group.to_string()),
+    })
+}

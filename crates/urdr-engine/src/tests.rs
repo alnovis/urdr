@@ -1,8 +1,11 @@
 use super::*;
+use urdr_model::report::{Cell, EventRef, Finding};
 
 const PROFILE: &str = r#"
 key = '^[0-9.]{1,20}$'
 example = "1042"
+stages = ["order-api", "dedup-worker", "ledger-etl"]
+links = [{ group = "payment_id", profile = "payments" }]
 
 [entity]
 pattern = '{key}_(?P<till>\d+)_(?P<seq>\d+)'
@@ -27,6 +30,8 @@ match = '^Order parsed\. Order: (?P<kind>\w+) \{'
 role = "origin"
 fields.seq = '(?m)^receiptNumber: "?(\d+)'
 fields.till = '(?m)^tillId: "?(\d+)'
+fields.total = '(?m)^total: "?(\d+)'
+fields.payment_id = '(?m)^paymentId: "?([A-Za-z0-9-]+)'
 
 [[rule]]
 service = "order-api"
@@ -64,6 +69,32 @@ match = '^Stored receipt (?P<seq>\d+)'
 bind = "group"
 outcome = "passed"
 label = "stored for {key}"
+
+[[check]]
+kind = "duplicate"
+value = "seq"
+group_by = "till"
+compare = ["kind", "total"]
+
+[[check]]
+kind = "gaps"
+value = "seq"
+group_by = "till"
+
+[[check]]
+kind = "category"
+category = "warning"
+
+[[check]]
+kind = "missing"
+from = "order-api"
+to = "ledger-etl"
+
+[[check]]
+kind = "latency"
+from = "order-api"
+to = "ledger-etl"
+max = "5s"
 "#;
 
 fn profile(create: &str) -> Profile {
@@ -394,6 +425,188 @@ fn services_are_counted_most_first() {
         counts,
         [("order-api", 4), ("dedup-worker", 1), ("ledger-etl", 1)]
     );
+}
+
+fn sale(time: &str, till: &str, seq: &str, extra: &str) -> Message {
+    message(
+        time,
+        "order-api",
+        &format!("Order parsed. Order: SALE {{\ntillId: {till}\nreceiptNumber: {seq}\n{extra}}}"),
+    )
+}
+
+fn seen(seconds: i64, rejected: bool) -> Cell {
+    Cell::Seen {
+        delay: jiff::SignedDuration::from_secs(seconds),
+        rejected,
+    }
+}
+
+#[test]
+fn trace_cells_with_plain_mentions_rejections_and_skew() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            sale("01", "7", "418", ""),
+            message("02", "dedup-worker", "checking 1042_7_418"),
+            message(
+                "03",
+                "ledger-etl",
+                "Ignoring message from 7 receipt 419 is already processed",
+            ),
+            message("04", "ledger-etl", "Stored receipt 418"),
+            sale("05", "7", "419", ""),
+        ],
+    );
+    let ids = |row: usize| -> Vec<String> {
+        report.rows[row]
+            .messages
+            .iter()
+            .map(|m| m.to_string())
+            .collect()
+    };
+    assert_eq!(ids(0), ["m1", "m2", "m4"]);
+    assert_eq!(ids(1), ["m3", "m5"]);
+    assert_eq!(
+        report.rows[0].cells,
+        [seen(0, false), seen(1, false), seen(3, false)]
+    );
+    assert_eq!(
+        report.rows[1].cells,
+        [seen(0, false), Cell::Absent, seen(-2, true)]
+    );
+}
+
+#[test]
+fn duplicates_gaps_missing_and_latency() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            sale("01", "7", "418", "total: 100\n"),
+            sale("02", "7", "0418", "total: 120\n"),
+            sale("03", "7", "421", ""),
+            sale("04", "8", "5", ""),
+            message("09", "ledger-etl", "Stored receipt 418"),
+        ],
+    );
+    let raw = |text: &str, group: &str| Raw {
+        text: text.into(),
+        origin: Origin::Group(group.into()),
+    };
+    assert_eq!(
+        report.findings,
+        [
+            Finding::Duplicate {
+                check: 0,
+                group: Some(raw("7", "till")),
+                value: raw("418", "seq"),
+                rows: vec![0, 1],
+                differ: vec!["total".into()],
+            },
+            Finding::Gaps {
+                check: 1,
+                group: Some(raw("7", "till")),
+                missing: vec![(419, 420)],
+            },
+            Finding::Missing {
+                check: 3,
+                rows: vec![1, 2, 3],
+            },
+            Finding::Latency {
+                check: 4,
+                row: 0,
+                delay: jiff::SignedDuration::from_secs(8),
+            },
+        ]
+    );
+}
+
+#[test]
+fn categories_rejections_levels_and_unattached_events() {
+    let mut failing = message("05", "ledger-etl", "disk full");
+    failing.level = urdr_model::message::Level::Error;
+    let mut slow = message("06", "dedup-worker", "slow");
+    slow.level = urdr_model::message::Level::Warn;
+    let report = run(
+        &origin_profile(),
+        vec![
+            sale("01", "7", "418", ""),
+            message(
+                "02",
+                "order-api",
+                "Validation warning, order 1042_7_418\nwarning: [{12:3:sum mismatch}]",
+            ),
+            message("03", "dedup-worker", "order is deduplicated: 1042_7_418"),
+            message("04", "dedup-worker", "order is deduplicated, no id"),
+            failing,
+            slow,
+        ],
+    );
+    let wanted = [
+        Finding::Category {
+            check: 2,
+            events: vec![EventRef::Row { row: 0, event: 0 }],
+        },
+        Finding::Rejected {
+            events: vec![EventRef::Row { row: 0, event: 1 }, EventRef::Unattached(0)],
+        },
+        Finding::Levels {
+            errors: vec![ExternalId::from_position(4)],
+            warnings: vec![ExternalId::from_position(5)],
+        },
+    ];
+    for finding in wanted {
+        assert!(
+            report.findings.contains(&finding),
+            "{finding:?} not in {:?}",
+            report.findings
+        );
+    }
+}
+
+#[test]
+fn follow_up_links_per_distinct_value() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            sale("01", "7", "418", "paymentId: p-1\n"),
+            sale("02", "7", "419", "paymentId: p-1\n"),
+            sale("03", "7", "420", "paymentId: p-2\n"),
+            sale("04", "7", "421", ""),
+        ],
+    );
+    let links: Vec<_> = report
+        .links
+        .iter()
+        .map(|l| (l.profile.as_str(), l.value.text.as_str(), l.rows.clone()))
+        .collect();
+    assert_eq!(
+        links,
+        [
+            ("payments", "p-1", vec![0, 1]),
+            ("payments", "p-2", vec![2])
+        ]
+    );
+}
+
+#[test]
+fn text_beyond_the_limit_is_not_matched_and_counted() {
+    let long = format!(
+        "Order parsed. Order: SALE {{\n{}\nreceiptNumber: 5\n}}",
+        "a".repeat(MATCH_LIMIT)
+    );
+    let report = run(
+        &origin_profile(),
+        vec![message("01", "order-api", &long), sale("02", "7", "6", "")],
+    );
+    assert_eq!(
+        report.header,
+        Header {
+            messages: 2,
+            cut: 1
+        }
+    );
+    assert_eq!(values(&report).len(), 1);
 }
 
 #[test]
