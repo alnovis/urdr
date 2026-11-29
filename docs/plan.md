@@ -69,7 +69,7 @@ into JSON are needed only by the second domain (phase 6).
 | 6 | Trace with `skew?`, service counts, every check kind, follow-up links, messages of each row (row links come in phase 3) | `urdr-engine` | same |
 | 7 | Synthetic store fixture (order-api, dedup-worker, ledger-etl; protobuf text bodies; every mechanism and check), golden snapshots of `Report<Raw>` with `insta` in test code; the same messages shuffled give the same report | `profiles/store/`, tests | snapshots stable; each check fires at least once |
 | 8 | The Unicode step, used by the engine; the engine reads a message only through a narrow input: the normalized text for every pattern and values by path (normalized fields now, the decoded tree from phase 3) | `urdr-decode`, `urdr-engine` | unit tests: hidden characters, digits of every script against the Unicode `Nd` table; rules matching normalized text |
-| 9 | `urd profile check`: schema, regexes, example key, group types, `key_category` | `urdr` | CLI tests on a good and a broken profile |
+| 9 | `urd profile check`: schema, regexes, example key, group types; exit codes 0, 1 with every problem, 2 when unreadable. The `key_category` checks need categories and detectors and come in phase 3 | `urdr` | CLI tests on a good and a broken profile |
 | 10 | `xtask parity`: the parity JSON schema, conversion of `--save-raw` files to normalized JSONL, comparison with the prototype's `--dump-json` | `xtask` | acceptance check 1, locally |
 
 Raw output exists only in test code and in `xtask`, which depends on the
@@ -99,6 +99,10 @@ difference in the divergence file.
   and extension on collision; epochs; `<key>`; `<opaque>`; `text =
   "rules-only"`.
 - Sanitizing of `Report<Raw>` by origin: group types, categories, `text`.
+- `[[category]]` in config, and the `key_category` checks of `urd profile
+  check` (the category exists, the example passes its detector, a
+  `credential` category cannot start locally, a warning when detectors hit an
+  example without `key_category`).
 - Row links: `row_links` in its own module of `urdr-app`, a pure function of
   the sanitized report and messages over tokens of the `correlate`
   categories.

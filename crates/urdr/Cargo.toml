@@ -13,6 +13,7 @@ name = "urd"
 path = "src/main.rs"
 
 [dependencies]
+clap.workspace = true
 urdr-app.workspace = true
 urdr-config.workspace = true
 urdr-mcp.workspace = true
