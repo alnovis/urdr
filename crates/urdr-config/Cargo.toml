@@ -1,6 +1,6 @@
 [package]
 name = "urdr-config"
-description = "urdr configuration: sources, profiles, categories, schemas"
+description = "urdr configuration: sources, profiles, categories. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

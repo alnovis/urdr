@@ -1,12 +1,15 @@
 [package]
 name = "urdr"
-description = "An MCP server that prepares log data for an LLM: correlation by business key, checks, pseudonymization"
+description = "A CLI that prepares log data for an LLM: correlation by business key, checks, pseudonymization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
+readme = "../../README.md"
+keywords = ["logs", "llm", "pseudonymization", "observability", "mcp"]
+categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
 name = "urd"
@@ -18,7 +21,6 @@ jiff.workspace = true
 tracing-subscriber.workspace = true
 urdr-app.workspace = true
 urdr-config.workspace = true
-urdr-mcp.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

@@ -15,9 +15,47 @@ Licence: MIT OR Apache-2.0 (the audience is companies whose legal teams often
 ask for Apache-2.0's patent grant; the sibling projects are MIT-only), see
 [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
-Status: design done, implementation started; the order of work is in
-[plan.md](docs/plan.md), the code structure in
-[architecture.md](docs/architecture.md).
+Status: 0.1.0, a sanitizing CLI over log files (see below); the MCP server
+comes in 0.2.0. The order of work is in [plan.md](docs/plan.md), the code
+structure in [architecture.md](docs/architecture.md).
+
+## 0.1.0: what works
+
+```
+cargo install urdr
+urd timeline --profile orders --key 1042 --source app --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z
+urd messages --profile orders --key 1042 --source app --from ... --to ... --row r2
+urd message m12 --profile orders --key 1042 --source app --from ... --to ...
+urd profile check ~/.config/urdr/profiles/orders.toml
+urd profile test profiles/store
+```
+
+- `timeline` gives the summary of one key: checks, the trace of each row
+  through the pipeline stages, rows, links between rows, services. `messages`
+  and `message` show the sanitized messages behind it; each command is its
+  own process, so they take the same arguments and `--to` (mcp.md, "CLI
+  parity").
+- Sources are files: JSONL of normalized messages, or lines parsed with a
+  pattern. Config lives in `~/.config/urdr/` (`config.toml`, `sources/`,
+  `profiles/`; `--config-dir` for another place).
+- Profiles describe a pipeline in TOML ([profiles.md](docs/profiles.md));
+  `urd profile check` validates one, `urd profile test` compares a profile's
+  output over its synthetic fixture with the expected text. The example
+  profile is in [profiles/store](profiles/store).
+- Every value that reaches output passes the sanitizer: decoding of JSON,
+  escapes, URL encoding, base64 and JWT, detectors for emails, phones, cards,
+  IBANs, credentials, connection strings, secrets, IPs and opaque strings,
+  allowlists for fields, and keyed tokens that keep links
+  ([obfuscation.md](docs/obfuscation.md)).
+
+Not yet:
+
+- the MCP server (0.2.0) and HTTP sources such as Graylog and Loki;
+- revealing a token: the master secret is random per process until the key
+  store arrives, so tokens of two runs never match and cannot be turned back
+  into values;
+- profiles whose key is sensitive (`key_category`): urdr will ask for such a
+  key itself, which needs the prompt of 0.2.0.
 
 ## Why
 

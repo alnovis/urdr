@@ -1,6 +1,6 @@
 [package]
 name = "urdr-source"
-description = "urdr log sources: declarative HTTP, files, presets"
+description = "urdr log sources: files of JSONL or lines. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

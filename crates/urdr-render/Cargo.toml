@@ -1,6 +1,6 @@
 [package]
 name = "urdr-render"
-description = "urdr output: sections, budget, truncation, data blocks"
+description = "urdr output: sections, budget, truncation, data blocks. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

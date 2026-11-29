@@ -1135,7 +1135,6 @@ dependencies = [
  "urdr-app",
  "urdr-config",
  "urdr-decode",
- "urdr-mcp",
  "urdr-model",
  "urdr-render",
  "urdr-sanitize",

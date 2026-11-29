@@ -1,6 +1,6 @@
 [package]
 name = "urdr-decode"
-description = "urdr parsing: Unicode normalization, nested decoding, schema payloads"
+description = "urdr parsing: nested decoding of JSON, escapes, URL encoding, base64, JWT. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

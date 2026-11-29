@@ -1,6 +1,6 @@
 [package]
 name = "urdr-sanitize"
-description = "urdr sanitizer: allowlists, detectors, pseudonymization tokens"
+description = "urdr sanitizer: allowlists, detectors, pseudonymization tokens. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
