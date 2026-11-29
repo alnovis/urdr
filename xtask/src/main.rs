@@ -1,10 +1,33 @@
-//! Repository checks run in CI: `cargo xtask check-deps`, `cargo xtask check-names`.
+//! Repository checks run in CI (`cargo xtask check-deps`, `cargo xtask
+//! check-names`) and the local parity run against the prototype (`cargo xtask
+//! parity`, docs/parity.md).
+
+mod parity;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
+use clap::{Parser, Subcommand};
 use serde_json::Value;
+
+#[derive(Parser)]
+#[command(name = "xtask")]
+struct Cli {
+    #[command(subcommand)]
+    task: Task,
+}
+
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant, reason = "parsed once per run")]
+enum Task {
+    /// The crate table of docs/architecture.md over cargo metadata.
+    CheckDeps,
+    /// No backend names in crates other than urdr-source.
+    CheckNames,
+    /// The engine against the prototype on one fixture (docs/parity.md).
+    Parity(parity::Args),
+}
 
 const NETWORK: &[&str] = &[
     "axum",
@@ -98,30 +121,26 @@ const RULES: &[Rule] = &[
 ];
 
 fn main() -> ExitCode {
-    let command = std::env::args().nth(1);
-    match command.as_deref() {
-        Some("check-deps") => match metadata().and_then(|m| check_deps(&m)) {
-            Ok(violations) => report("check-deps", &violations),
-            Err(error) => {
-                eprintln!("check-deps: {error}");
-                ExitCode::from(2)
-            }
-        },
-        Some("check-names") => {
+    let (name, result) = match Cli::parse().task {
+        Task::CheckDeps => (
+            "check-deps",
+            metadata()
+                .and_then(|m| check_deps(&m))
+                .map(|v| report("check-deps", &v)),
+        ),
+        Task::CheckNames => {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-            match check_names(&root.join("crates"), "urdr-source") {
-                Ok(violations) => report("check-names", &violations),
-                Err(error) => {
-                    eprintln!("check-names: {error}");
-                    ExitCode::from(2)
-                }
-            }
+            (
+                "check-names",
+                check_names(&root.join("crates"), "urdr-source").map(|v| report("check-names", &v)),
+            )
         }
-        _ => {
-            eprintln!("usage: cargo xtask check-deps | check-names");
-            ExitCode::from(2)
-        }
-    }
+        Task::Parity(args) => ("parity", parity::run(&args)),
+    };
+    result.unwrap_or_else(|error| {
+        eprintln!("{name}: {error}");
+        ExitCode::from(2)
+    })
 }
 
 /// Backend names in the core (acceptance check 3): every file under `crates`

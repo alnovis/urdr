@@ -43,4 +43,5 @@ difference fails the check.
 
 The fixtures, the ported domain profile and the divergence file hold work
 data. The check runs locally, next to the prototype; none of them is committed
-to this repository.
+to this repository. The schema, the divergence file and who may read what:
+[parity.md](parity.md).

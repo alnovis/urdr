@@ -780,7 +780,15 @@ checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 name = "xtask"
 version = "0.0.0"
 dependencies = [
+ "clap",
+ "jiff",
+ "serde",
  "serde_json",
+ "toml",
+ "urdr-config",
+ "urdr-engine",
+ "urdr-model",
+ "urdr-source",
 ]
 
 [[package]]

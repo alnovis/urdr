@@ -70,7 +70,7 @@ into JSON are needed only by the second domain (phase 6).
 | 7 | Synthetic store fixture (order-api, dedup-worker, ledger-etl; protobuf text bodies; every mechanism and check), golden snapshots of `Report<Raw>` with `insta` in test code; the same messages shuffled give the same report | `profiles/store/`, tests | snapshots stable; each check fires at least once |
 | 8 | The Unicode step, used by the engine; the engine reads a message only through a narrow input: the normalized text for every pattern and values by path (normalized fields now, the decoded tree from phase 3) | `urdr-decode`, `urdr-engine` | unit tests: hidden characters, digits of every script against the Unicode `Nd` table; rules matching normalized text |
 | 9 | `urd profile check`: schema, regexes, example key, group types; exit codes 0, 1 with every problem, 2 when unreadable. The `key_category` checks need categories and detectors and come in phase 3 | `urdr` | CLI tests on a good and a broken profile |
-| 10 | `xtask parity`: the parity JSON schema, conversion of `--save-raw` files to normalized JSONL, comparison with the prototype's `--dump-json` | `xtask` | acceptance check 1, locally |
+| 10 | `xtask parity` (parity.md): the parity JSON schema, conversion of `--save-raw` files, comparison with the prototype's `--dump-json` and the divergence file, counts and paths only | `xtask` | tests on the synthetic fixture with a deliberately different "prototype" JSON; then acceptance check 1, run by a person on the real fixtures |
 
 Raw output exists only in test code and in `xtask`, which depends on the
 engine directly and is never published; the `urd` binary has none, not even
