@@ -215,11 +215,18 @@ other categories (`postgres://u:p@host` holds something like an email):
   pieces would be short enough to pass, and the model decodes base64 pieces
   too. Runs are never split at `-`: UUIDs, base64url and many hashes hold
   dashes. A name of words and numbers is not opaque: split at `-` and `_`,
-  every part is only letters or only digits (`http-nio-8080-exec-10`,
-  `pool-3-thread-12`), while random strings mix both inside one part. On
-  the QA sample this took `thread_name` from 1463 opaque tokens to 195 and
-  touched no hash field. A pod name with a hash becomes opaque whole, and
-  links by it stay.
+  every part is digits, or words followed by digits, with one word at
+  least; a word is an optional capital and three or more lower-case
+  letters (`http-nio-8080-exec-10`, `orderEventsConsumerWorker7`). Random
+  strings change case too often and too unevenly for that. The rule is
+  universal by a test, not by a sample: of uniform random strings
+  (base64, base64url, hex, alphanumeric, 20 to 64 characters) and of
+  secrets in the shapes they come in (vendor prefixes such as `sk_live_`
+  and `ghp_`, an AWS key id, a word joined to a random part), at most 1 in
+  10 000 may pass as a name; measured, at most 5 in 100 000. A random
+  identifier that carries no secret, such as a Kubernetes pod suffix, may
+  pass and is readable then. On the QA sample `thread_name` went from 1463
+  opaque tokens to 427.
 - **IP.** Internal addresses become tokens too, and so do version numbers
   of four parts up to 255; both cost readability only, and the links stay.
 - **Overlaps.** A match inside one of higher priority is dropped. A match

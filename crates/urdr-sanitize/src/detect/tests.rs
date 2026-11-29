@@ -245,11 +245,17 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
             "http-nio-8080-exec-10",
             "pool-3-thread-12-worker-77",
             "kafka_consumer_7_partition_12",
+            "orderEventsConsumerWorker7",
         ] {
             assert_eq!(plain(name), name);
         }
-        // A part that mixes letters and digits is not a word.
-        for random in ["tok_8Zq2LmX9vR4kP7wN3sT6", "worker-Xk9mQ2vL8pR4tY7wZ1nB3"] {
+        // Parts that are no words: mixed letters and digits, short or
+        // jumping case.
+        for random in [
+            "tok_8Zq2LmX9vR4kP7wN3sT6",
+            "worker-Xk9mQ2vL8pR4tY7wZ1nB3",
+            "xK-492-bTq_7-QwErTy-88812",
+        ] {
             assert!(plain(random).contains("<opaque:"), "{random}");
         }
     }
@@ -544,5 +550,141 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
         assert!(shown.starts_with("1 1 1 "));
         assert!(!shown.contains("1234567894"));
         assert!(shown.ends_with('>') && shown.contains("<tax_id:"));
+    }
+}
+
+/// The name rule is universal only if it lets almost no secret through,
+/// whatever data it was found on: at most 1 string in 10 000 may pass as a
+/// name. Counted over all generated strings, not only those the opaque rule
+/// would hide, so the rate is an upper bound.
+///
+/// The threat modelled is a secret or a random identifier of value (a
+/// session id, an API key, a content hash) read as a name and printed. The
+/// generators are uniform random strings and the shapes real secrets come
+/// in: vendor prefixes, an AWS key id, a word joined to a random part.
+/// Random identifiers that carry no secret (a Kubernetes pod suffix, a
+/// ReplicaSet hash) are not part of the model and do not belong here.
+mod universality {
+    use super::*;
+
+    const STRINGS: usize = 200_000;
+    const MAX_RATE: f64 = 1e-4;
+    const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    const ALPHABETS: [(&str, &str); 4] = [
+        (
+            "base64",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
+        ),
+        (
+            "base64url",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_",
+        ),
+        ("hex", "0123456789abcdef"),
+        (
+            "alphanumeric",
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789",
+        ),
+    ];
+
+    /// xorshift64: the same strings on every run, no dependency.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        /// Fills `buffer` from the ASCII `alphabet`, one byte per draw.
+        fn fill<'b>(&mut self, alphabet: &[u8], buffer: &'b mut [u8]) -> &'b str {
+            for byte in buffer.iter_mut() {
+                *byte = alphabet[self.next() as usize % alphabet.len()];
+            }
+            std::str::from_utf8(buffer).expect("the alphabets are ASCII")
+        }
+    }
+
+    #[test]
+    fn the_name_rule_lets_almost_no_random_string_through() {
+        let mut random = Random(SEED);
+        let mut rates = Vec::new();
+        let mut over = Vec::new();
+        for (name, alphabet) in ALPHABETS {
+            for len in [20, 32, 64] {
+                let mut buffer = vec![0u8; len];
+                let passed = (0..STRINGS)
+                    .filter(|_| is_name(random.fill(alphabet.as_bytes(), &mut buffer)))
+                    .count();
+                let rate = passed as f64 / STRINGS as f64;
+                rates.push(format!("{name} {len}: {passed} of {STRINGS}"));
+                if rate > MAX_RATE {
+                    over.push(format!("{name} {len}: {rate:.1e}"));
+                }
+            }
+        }
+        println!("{}", rates.join("\n"));
+        assert!(
+            over.is_empty(),
+            "over {MAX_RATE:e} with seed {SEED:#x}: {over:?}"
+        );
+    }
+
+    const MIXED: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    const UPPER_DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const DIGITS: &[u8] = b"0123456789";
+    const BASE64URL: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+    /// A secret in one of the shapes real ones come in.
+    fn secret(random: &mut Random, shape: &str) -> String {
+        let mut part = |alphabet: &[u8], len: usize| {
+            let mut buffer = vec![0u8; len];
+            random.fill(alphabet, &mut buffer).to_string()
+        };
+        match shape {
+            "sk_live_" => format!("sk_live_{}", part(MIXED, 24)),
+            "ghp_" => format!("ghp_{}", part(MIXED, 36)),
+            "xoxb-" => format!(
+                "xoxb-{}-{}-{}",
+                part(DIGITS, 12),
+                part(DIGITS, 13),
+                part(MIXED, 24)
+            ),
+            "AKIA" => format!("AKIA{}", part(UPPER_DIGITS, 16)),
+            "word_random" => format!("session_{}", part(BASE64URL, 24)),
+            "word-random" => format!("token-{}", part(BASE64URL, 32)),
+            other => unreachable!("no shape {other}"),
+        }
+    }
+
+    #[test]
+    fn the_name_rule_lets_almost_no_secret_shape_through() {
+        let mut random = Random(SEED);
+        let mut rates = Vec::new();
+        let mut over = Vec::new();
+        for shape in [
+            "sk_live_",
+            "ghp_",
+            "xoxb-",
+            "AKIA",
+            "word_random",
+            "word-random",
+        ] {
+            let passed = (0..STRINGS)
+                .filter(|_| is_name(&secret(&mut random, shape)))
+                .count();
+            let rate = passed as f64 / STRINGS as f64;
+            rates.push(format!("{shape}: {passed} of {STRINGS}"));
+            if rate > MAX_RATE {
+                over.push(format!("{shape}: {rate:.1e}"));
+            }
+        }
+        println!("{}", rates.join("\n"));
+        assert!(
+            over.is_empty(),
+            "over {MAX_RATE:e} with seed {SEED:#x}: {over:?}"
+        );
     }
 }

@@ -46,3 +46,7 @@ unicode-normalization = "0.1.26"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The sanitizer's tests run hundreds of thousands of inputs.
+[profile.test.package.urdr-sanitize]
+opt-level = 2

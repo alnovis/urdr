@@ -677,11 +677,16 @@ fn base64_run(run: &str) -> bool {
     standard.decode(run).is_ok() || url_safe.decode(run).is_ok()
 }
 
-/// The opaque rule: not all digits, not a name; hex only with entropy of
-/// 3.0 or more, else a digit, a letter and entropy of 3.5 or more.
+/// The opaque rule: random-looking and not a name.
 fn high_entropy(run: &str) -> bool {
     let body = run.trim_end_matches('=');
-    if body.bytes().all(|b| b.is_ascii_digit()) || name_like(body) {
+    random_looking(body) && !is_name(body)
+}
+
+/// Not all digits; hex only with entropy of 3.0 or more, else a digit, a
+/// letter and entropy of 3.5 or more.
+fn random_looking(body: &str) -> bool {
+    if body.bytes().all(|b| b.is_ascii_digit()) {
         return false;
     }
     if body.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -693,13 +698,48 @@ fn high_entropy(run: &str) -> bool {
 }
 
 /// A name built of words and numbers, as thread and pool names are
-/// (`http-nio-8080-exec-10`): split at `-` and `_`, every part is only
-/// letters or only digits. Random strings mix both inside one part.
-fn name_like(text: &str) -> bool {
-    let mut parts = text.split(['-', '_']);
-    let all = |part: &str, f: fn(&u8) -> bool| !part.is_empty() && part.bytes().all(|b| f(&b));
-    text.contains(['-', '_'])
-        && parts.all(|p| all(p, u8::is_ascii_alphabetic) || all(p, u8::is_ascii_digit))
+/// (`http-nio-8080-exec-10`, `orderEventsConsumerWorker7`): split at `-`
+/// and `_`, every part is digits, or words followed by digits, and one word
+/// at least. A word is an optional capital and three or more lower-case
+/// letters. Random strings change case too often and too unevenly for that
+/// (the rate is pinned by a test on random strings).
+fn is_name(text: &str) -> bool {
+    let mut word = false;
+    let parts = text.split(['-', '_']).all(|part| {
+        if part.is_empty() {
+            return false;
+        }
+        let letters = part.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if !part.bytes().skip(letters).all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        if letters == 0 {
+            return true;
+        }
+        word = true;
+        words(&part.as_bytes()[..letters])
+    });
+    parts && word
+}
+
+/// Letters that are words: each an optional capital, then three or more
+/// lower-case letters.
+fn words(letters: &[u8]) -> bool {
+    let mut i = 0;
+    while i < letters.len() {
+        if letters[i].is_ascii_uppercase() {
+            i += 1;
+        }
+        let lower = letters[i..]
+            .iter()
+            .take_while(|b| b.is_ascii_lowercase())
+            .count();
+        if lower < 3 {
+            return false;
+        }
+        i += lower;
+    }
+    true
 }
 
 fn entropy(text: &str) -> f64 {
