@@ -265,8 +265,10 @@ content. The text names the source, the HTTP status and the step that failed.
 ## urdr's own logs
 
 urdr's diagnostics are an output too. `tracing` writes to stderr (stdout is
-the MCP channel in stdio mode) with counts, external message ids, handles and
-tokens only, never values and never internal message ids. The canary test captures the logs and checks them like any other
+the MCP channel in stdio mode) at the level of `URDR_LOG` (`warn` by
+default, `info` adds one line per `timeline`), with counts, external message
+ids, handles, tokens and configured names only, never values and never
+internal message ids. The canary test captures the logs and checks them like any other
 output.
 
 ## Concurrency

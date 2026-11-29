@@ -1,5 +1,7 @@
 //! Running `urd` as a person does, never against the machine's own config.
 
+#![allow(dead_code, reason = "each test binary uses a part of these")]
+
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -19,10 +21,16 @@ pub fn scratch() -> PathBuf {
 /// `urd` with `config_home` as home and config directory, so the checks
 /// never read the config of the machine they run on.
 pub fn urd_in(config_home: &Path, args: &[&str]) -> Output {
+    urd_env(config_home, args, &[])
+}
+
+/// `urd_in` with extra environment variables, such as `URDR_LOG`.
+pub fn urd_env(config_home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_urd"))
         .args(args)
         .env("HOME", config_home)
         .env("XDG_CONFIG_HOME", config_home)
+        .envs(env.iter().copied())
         .output()
         .unwrap()
 }

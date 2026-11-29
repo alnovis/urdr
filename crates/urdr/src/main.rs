@@ -113,7 +113,20 @@ enum ProfileCommand {
     },
 }
 
+/// urdr's own logs go to stderr (stdout is the MCP channel in stdio mode),
+/// at the level of `URDR_LOG`, by default `warn`.
+fn logs() {
+    let filter = tracing_subscriber::EnvFilter::try_from_env("URDR_LOG")
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .init();
+}
+
 fn main() -> ExitCode {
+    logs();
     let cli = Cli::parse();
     let dir = cli.config_dir.as_deref();
     match cli.command {

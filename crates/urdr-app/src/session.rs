@@ -144,6 +144,7 @@ impl App {
     /// Fetches, analyzes and sanitizes, keeps the result under a new handle
     /// and returns its name.
     pub fn open(&mut self, request: &TimelineRequest) -> Result<String, AppError> {
+        let started = std::time::Instant::now();
         let id = self.next_id();
         let (name, profile) = self
             .catalog
@@ -292,6 +293,18 @@ impl App {
                     .len()
             })
             .sum();
+        // Counts, handles and configured names only (architecture.md,
+        // "urdr's own logs").
+        tracing::info!(
+            handle = %handle_name,
+            profile = %name,
+            source = %source_name,
+            messages = safe.len(),
+            rows = rows.len(),
+            hidden = counts.hidden,
+            elapsed_ms = started.elapsed().as_millis(),
+            "timeline"
+        );
         self.cache.insert(Handle {
             id,
             name: handle_name,
@@ -363,6 +376,12 @@ impl App {
             })
             .map(|(i, m)| (ExternalId::from_position(i), m))
             .collect();
+        tracing::debug!(
+            handle = %handle.name,
+            matching = matching.len(),
+            offset = request.offset,
+            "messages"
+        );
         let limit = request.limit.unwrap_or(LIMIT).clamp(1, MAX_LIMIT);
         let page: Vec<_> = matching
             .iter()
@@ -521,12 +540,18 @@ fn fetch(
 
 /// A fetch error as the step that failed, never the source's own text.
 pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
-    let failed = |step: &'static str| AppError::Source {
-        source: name.clone(),
-        step,
+    let failed = |step: &'static str| {
+        tracing::warn!(source = %name, step, "fetch failed");
+        AppError::Source {
+            source: name.clone(),
+            step,
+        }
     };
     match error {
-        FetchError::TooMany { count, max } => AppError::TooMany { count, max },
+        FetchError::TooMany { count, max } => {
+            tracing::warn!(source = %name, count, max, "fetch refused");
+            AppError::TooMany { count, max }
+        }
         FetchError::File(FileError::Io { .. }) => failed("reading the file"),
         FetchError::File(FileError::Config { .. }) => failed("configuration"),
         FetchError::File(_) => failed("parsing a line"),

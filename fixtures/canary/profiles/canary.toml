@@ -1,0 +1,34 @@
+key = '^\d{1,20}$'
+example = "7300"
+correlate = ["email", "phone"]
+links = [{ group = "payment_id", profile = "canary" }]
+allow = ["api_secret", "user_email", "client_ip"]
+
+[row]
+identity = ["seq"]
+required = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+detail = "text"
+
+# `buyer` and `payment_id` have no type: their values must never reach
+# output.
+[[rule]]
+service = "api"
+match = '^case [a-z0-9-]+: order (?P<seq>\d+) created'
+role = "origin"
+fields.buyer = '(?m)^buyer: (\S+)'
+fields.payment_id = '(?m)^payment: (\S+)'
+
+[[rule]]
+service = "api"
+match = '^case [a-z0-9-]+: order (?P<seq>\d+) note (?P<detail>.*)$'
+bind = "group"
+outcome = "note"
+label = "note {detail}"
+
+[[column]]
+title = "Order"
+value = "{seq}"

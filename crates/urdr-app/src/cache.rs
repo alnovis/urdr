@@ -61,6 +61,7 @@ impl Cache {
                 && self.handles.iter().map(|h| h.bytes).sum::<usize>() > self.max_bytes)
         {
             let old = self.handles.pop_back().expect("more than one handle");
+            tracing::info!(handle = %old.name, bytes = old.bytes, "handle evicted");
             self.expired.push_front((old.id, old.name, old.rerun));
             self.expired.truncate(REMEMBERED);
         }

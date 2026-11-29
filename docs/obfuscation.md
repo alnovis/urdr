@@ -659,4 +659,17 @@ error texts. It covers:
 - a handle of another session;
 - urdr's own logs, next to tool output and error texts.
 
+The fixture lives in `fixtures/canary/`: `fixture.jsonl`, a profile and its
+`rules-only` twin, and `planted.toml`, the list the test checks. The test
+(`crates/urdr/tests/canary.rs`) runs every CLI command over both profiles,
+the `contains` filter with every planted value (it must match nothing, or
+the filter is an oracle), and requests that fail with a planted value in
+an argument. From every planted value it derives the forms that must not
+appear: the value, its digits, URL and base64 encodings, JSON escapes, and
+every layer of a nested encoding. Two limits are part of the design and
+the test follows them: values of untyped groups are checked outside data
+blocks only, since inside them they are free text, where names are not
+detected; a homoglyph spelling gives a token of its own, not the token of
+the ASCII value, since NFKC does not fold scripts into each other.
+
 Until it passes, no production environment is connected.

@@ -1,0 +1,32 @@
+key = '^\d{1,20}$'
+example = "7300"
+text = "rules-only"
+correlate = ["email", "phone"]
+links = [{ group = "payment_id", profile = "canary" }]
+
+[row]
+identity = ["seq"]
+required = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+detail = "text"
+
+[[rule]]
+service = "api"
+match = '^case [a-z0-9-]+: order (?P<seq>\d+) created'
+role = "origin"
+fields.buyer = '(?m)^buyer: (\S+)'
+fields.payment_id = '(?m)^payment: (\S+)'
+
+[[rule]]
+service = "api"
+match = '^case [a-z0-9-]+: order (?P<seq>\d+) note (?P<detail>.*)$'
+bind = "group"
+outcome = "note"
+label = "note {detail}"
+
+[[column]]
+title = "Order"
+value = "{seq}"

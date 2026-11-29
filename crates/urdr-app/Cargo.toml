@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 getrandom.workspace = true
 jiff.workspace = true
+tracing.workspace = true
 urdr-config.workspace = true
 urdr-decode.workspace = true
 urdr-engine.workspace = true
