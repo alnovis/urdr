@@ -29,14 +29,15 @@ holds nothing secret and may be shown to an agent.
 ```
 cargo xtask parity \
     --profile <ported profile.toml> \
-    --key <key the fixture was saved for> \
+    [--key <key>] \
     --fixture <--save-raw file, or normalized *.jsonl> \
     --prototype <the prototype's --dump-json output> \
     --divergences <divergences.toml> \
     --dump <where to write urdr's JSON>
 ```
 
-Without `--prototype` it only writes `--dump`. A `--save-raw` file (format 1)
+Without `--prototype` it only writes `--dump`; without `--key` it takes the
+key the `--save-raw` file was saved for. A `--save-raw` file (format 1)
 is mapped to normalized messages with `--time-field` (default `timestamp`),
 `--service-field` (first non-empty of `application`, `facility`, `source`),
 `--text-field` (first non-empty of `full_message`, `message`), `--level-field`
@@ -103,8 +104,9 @@ Rows:
 
 `unattached`: events that found no row, in time order.
 
-`checks`, in any order (both sides are sorted by kind and JSON text before
-comparing); only checks that found something:
+`checks`, in any order, and the `rows` lists inside them in any order too
+(before comparing, both sides get their row lists sorted and their checks
+sorted by kind and JSON text); only checks that found something:
 
 | `kind` | Fields |
 |---|---|

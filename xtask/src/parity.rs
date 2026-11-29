@@ -23,9 +23,9 @@ pub struct Args {
     /// The ported profile.
     #[arg(long)]
     profile: PathBuf,
-    /// The key the fixture was saved for.
+    /// The key; by default the one a --save-raw file was saved for.
     #[arg(long)]
-    key: String,
+    key: Option<String>,
     /// A --save-raw file of the prototype, or normalized JSONL (*.jsonl).
     #[arg(long)]
     fixture: PathBuf,
@@ -75,8 +75,13 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         .map_err(|e| format!("{}: {e}", args.profile.display()))?;
     let profile = Profile::from_toml(&profile_text)
         .map_err(|_| "the profile is invalid: run urd profile check on it".to_string())?;
-    let messages = load(&args.fixture, &mapping)?;
-    let ours = parity_json(&profile, &args.key, messages)?;
+    let (messages, saved_key) = load(&args.fixture, &mapping)?;
+    let key = args
+        .key
+        .clone()
+        .or(saved_key)
+        .ok_or("no --key, and the fixture names none")?;
+    let ours = parity_json(&profile, &key, messages)?;
     let fixture_name = file_name(&args.fixture);
     let shown = if args.hide_names {
         "fixture"
@@ -141,13 +146,14 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Messages from a `--save-raw` file (format 1) or normalized JSONL.
-/// Errors name positions and field names, never values.
-pub fn load(path: &Path, mapping: &Mapping) -> Result<Vec<Message>, String> {
+/// Messages from a `--save-raw` file (format 1), with the key it was saved
+/// for, or from normalized JSONL. Errors name positions and field names,
+/// never values.
+pub fn load(path: &Path, mapping: &Mapping) -> Result<(Vec<Message>, Option<String>), String> {
     let shown = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
     if path.extension().is_some_and(|e| e == "jsonl") {
-        return text
+        let messages = text
             .lines()
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty())
@@ -155,10 +161,16 @@ pub fn load(path: &Path, mapping: &Mapping) -> Result<Vec<Message>, String> {
                 serde_json::from_str(line)
                     .map_err(|_| format!("{shown}: line {}: not a normalized message", i + 1))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
+        return Ok((messages, None));
     }
     let document: Value = serde_json::from_str(&text).map_err(|_| format!("{shown}: not JSON"))?;
-    convert(&document, mapping).map_err(|e| format!("{shown}: {e}"))
+    let messages = convert(&document, mapping).map_err(|e| format!("{shown}: {e}"))?;
+    let key = document
+        .get("key")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok((messages, key))
 }
 
 pub fn convert(document: &Value, mapping: &Mapping) -> Result<Vec<Message>, String> {
@@ -292,10 +304,16 @@ fn to_json(profile: &Profile, report: &Report<Raw>, sorted: &[Message]) -> Value
     document
 }
 
-/// Checks in a fixed order, by kind and then by their JSON text, so that
-/// neither side has to sort them; applied to both documents before comparing.
+/// Checks in a fixed order, by kind and then by their JSON text, and the row
+/// lists in them ascending with unattached (null) last, so that neither side
+/// has to sort them; applied to both documents before comparing.
 fn sort_checks(document: &mut Value) {
     if let Some(checks) = document.get_mut("checks").and_then(Value::as_array_mut) {
+        for check in checks.iter_mut() {
+            if let Some(rows) = check.get_mut("rows").and_then(Value::as_array_mut) {
+                rows.sort_by_key(|r| r.as_u64().unwrap_or(u64::MAX));
+            }
+        }
         checks.sort_by_key(|c| (c["kind"].to_string(), c.to_string()));
     }
 }

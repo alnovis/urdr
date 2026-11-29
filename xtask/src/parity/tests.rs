@@ -45,7 +45,7 @@ fn store() -> Value {
         &std::fs::read_to_string(root.join("profiles/store/profile.toml")).unwrap(),
     )
     .unwrap();
-    let messages = load(&root.join("profiles/store/fixture.jsonl"), &mapping(None)).unwrap();
+    let (messages, _) = load(&root.join("profiles/store/fixture.jsonl"), &mapping(None)).unwrap();
     parity_json(&profile, "1042", messages).unwrap()
 }
 
