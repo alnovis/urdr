@@ -6,6 +6,7 @@ use urdr_config::profile::Profile;
 use urdr_engine::Engine;
 use urdr_model::id::ExternalId;
 use urdr_model::message::Message;
+use urdr_model::report::Finding;
 use urdr_sanitize::detect::Detectors;
 use urdr_sanitize::report::SafeReport;
 use urdr_sanitize::safe::SafeText;
@@ -63,6 +64,54 @@ fn page(budget: usize, offset: usize) -> String {
         budget,
     })
     .to_string()
+}
+
+/// The errors-and-warnings line of the store report with its levels
+/// replaced.
+fn levels_line(errors: usize, warnings: usize) -> String {
+    let (profile, messages) = store();
+    let window = window(&messages);
+    let mut report = safe_report(&Config::default(), &profile, messages);
+    let ids = |n: usize| (0..n).map(ExternalId::from_position).collect();
+    for finding in &mut report.report.findings {
+        if let Finding::Levels { .. } = finding {
+            *finding = Finding::Levels {
+                errors: ids(errors),
+                warnings: ids(warnings),
+            };
+        }
+    }
+    let page = timeline(&Timeline {
+        header: SafeText::literal("header"),
+        report: &report,
+        profile: &profile,
+        handle: handle(),
+        row_links: Vec::new(),
+        window,
+        offset: 0,
+        budget: BUDGET,
+    })
+    .to_string();
+    page.lines()
+        .find(|l| l.starts_with("Errors and warnings:"))
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn the_levels_hint_follows_the_data() {
+    assert_eq!(
+        levels_line(2, 1),
+        "Errors and warnings: errors 2, warnings 1, next: messages(h-0000000000000003, level=error)"
+    );
+    assert_eq!(
+        levels_line(0, 3),
+        "Errors and warnings: errors 0, warnings 3, next: messages(h-0000000000000003, level=warn)"
+    );
+    assert_eq!(
+        levels_line(0, 0),
+        "Errors and warnings: errors 0, warnings 0"
+    );
 }
 
 #[test]

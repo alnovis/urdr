@@ -1,5 +1,5 @@
 handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1
-key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 18 messages
+key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 19 messages
 
 ## Checks
 Repeated receipt numbers: 418 (7) in r2, r3; differ: total
@@ -7,8 +7,8 @@ Gaps in receipt numbering: missing 419..420 (7)
 order-api warnings: r4 m13 warning 12:3 "sum mismatch"; r4 m13 warning 14:1 "no tax line"
 Missing: r5 reached order-api, not ledger-etl
 Latency: r4 order-api -> ledger-etl +7.0 s (max 5.0 s)
-Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated
-Errors and warnings: errors 0, warnings 3, next: messages(h-0000000000000001, level=error)
+Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated; unattached m19 receipt is already processed
+Errors and warnings: errors 0, warnings 3, next: messages(h-0000000000000001, level=warn)
 
 ## Trace
 row  received  dedup-worker      ledger-etl
@@ -39,4 +39,4 @@ follow: timeline(profile=payments) for r1 -- key hidden: its group has no type
 follow: timeline(profile=payments) for r2, r3 -- key hidden: its group has no type
 
 ## Services
-order-api 9 | ledger-etl 5 | dedup-worker 4
+order-api 9 | ledger-etl 6 | dedup-worker 4

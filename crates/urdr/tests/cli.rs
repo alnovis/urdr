@@ -60,11 +60,11 @@ fn timeline_prints_the_page_and_how_to_go_on() {
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(stdout.starts_with("handle: h-"), "{stdout}");
-    assert!(stdout.contains(" | 18 messages\n"), "{stdout}");
+    assert!(stdout.contains(" | 19 messages\n"), "{stdout}");
     assert!(
         stdout.ends_with(
             "\n\nrerun: urd messages --profile store --key 1042 --source app \
-             --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 18\n"
+             --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 19\n"
         ),
         "{stdout}"
     );
@@ -79,7 +79,7 @@ fn messages_and_message_need_a_closed_window() {
         "error: --to is required: message numbers depend on the window\n"
     );
     let mut rest = WINDOW.to_vec();
-    rest.extend_from_slice(&["--row", "r2", "--expect-messages", "18"]);
+    rest.extend_from_slice(&["--row", "r2", "--expect-messages", "19"]);
     let out = store(&["messages"], &rest);
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
@@ -96,12 +96,12 @@ fn messages_and_message_need_a_closed_window() {
 #[test]
 fn another_count_of_messages_is_refused() {
     let mut rest = WINDOW.to_vec();
-    rest.extend_from_slice(&["--expect-messages", "17"]);
+    rest.extend_from_slice(&["--expect-messages", "18"]);
     let out = store(&["message", "m1"], &rest);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         text(&out.stderr),
-        "error: the window now holds 18 messages, not 17: numbers changed; rerun timeline\n"
+        "error: the window now holds 19 messages, not 18: numbers changed; rerun timeline\n"
     );
 }
 

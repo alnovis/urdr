@@ -10,7 +10,7 @@ Gaps in receipt numbering: missing 419..420 (7)
 order-api warnings: r4 m13 warning 12:3 "sum mismatch"; r4 m13 warning 14:1 "no tax line"
 Missing: r5 reached order-api, not ledger-etl
 Latency: r4 order-api -> ledger-etl +7.0 s (max 5.0 s)
-Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated; unattached m19 receipt is already processed
+Rejected: r2 m7 order is deduplicated (ambiguous); r3 m10 receipt is already processed (ambiguous); r6 m18 order is deduplicated; unattached m19 receipt is already processed; unattached m20 receipt is already processed
 Errors and warnings: errors 1, warnings 4, next: messages(h-0000000000000003, level=error)
 
 ## Trace
@@ -42,4 +42,4 @@ follow: timeline(profile=payments) for r1 -- key hidden: its group has no type
 follow: timeline(profile=payments) for r2, r3 -- key hidden: its group has no type
 
 ## Services
-order-api 9 | ledger-etl 7 | dedup-worker 5
+order-api 9 | ledger-etl 8 | dedup-worker 5

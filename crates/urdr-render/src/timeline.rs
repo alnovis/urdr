@@ -289,15 +289,33 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
                 "Rejected: ",
                 joined(events.iter().map(|e| event_ref(report, e, widths)), "; ")
             ),
-            Finding::Levels { errors, warnings } => safe_format!(
-                "Errors and warnings: errors ",
-                SafeText::from(errors.len()),
-                ", warnings ",
-                SafeText::from(warnings.len()),
-                ", next: messages(",
-                page.handle.clone(),
-                ", level=error)"
-            ),
+            Finding::Levels { errors, warnings } => {
+                let counts = safe_format!(
+                    "Errors and warnings: errors ",
+                    SafeText::from(errors.len()),
+                    ", warnings ",
+                    SafeText::from(warnings.len())
+                );
+                // The hint follows the data: errors first, then warnings.
+                let level = if !errors.is_empty() {
+                    Some("error")
+                } else if !warnings.is_empty() {
+                    Some("warn")
+                } else {
+                    None
+                };
+                match level {
+                    Some(level) => safe_format!(
+                        counts,
+                        ", next: messages(",
+                        page.handle.clone(),
+                        ", level=",
+                        SafeText::literal(level),
+                        ")"
+                    ),
+                    None => counts,
+                }
+            }
         })
         .collect();
     Section {

@@ -311,11 +311,11 @@ value = "{seq}"
 
 #[test]
 fn search_terms_choose_what_is_fetched() {
-    // 21 messages in the window; 18 mention the key, the rest are another
+    // 22 messages in the window; 19 mention the key, the rest are another
     // store and unrelated noise.
     let mut app = app_with(5);
     let page = text(app.timeline(&request("store", "1042")));
-    assert!(page.contains(" | 18 messages"), "{page}");
+    assert!(page.contains(" | 19 messages"), "{page}");
     let lag = text(app.messages(&MessagesRequest {
         handle: &handle(&page),
         contains: Some("queue lag"),
@@ -364,12 +364,12 @@ fn the_cli_goes_on_with_the_window_explicit_and_the_count_checked() {
     assert_eq!(
         app.continuation(&h).unwrap().to_string(),
         "rerun: urd messages --profile store --key 1042 --source app \
-         --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 18"
+         --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 19"
     );
-    assert_eq!(app.expect_messages(&h, 18), Ok(()));
+    assert_eq!(app.expect_messages(&h, 19), Ok(()));
     assert_eq!(
-        text(app.expect_messages(&h, 17).map(|_| Default::default())),
-        "error: the window now holds 18 messages, not 17: numbers changed; rerun timeline"
+        text(app.expect_messages(&h, 18).map(|_| Default::default())),
+        "error: the window now holds 19 messages, not 18: numbers changed; rerun timeline"
     );
 }
 

@@ -17,5 +17,6 @@
 {"time":"2026-11-25T10:06:00Z","service":"order-api","level":"info","text":"Order parsed. Order: REFUND {\nstoreId: \"1042\"\nreceiptNumber: \"5\"\npaymentType: 3\ntotal: 300\n}"}
 {"time":"2026-11-25T10:06:00.500Z","service":"dedup-worker","level":"info","text":"order is deduplicated: 1042_8_5"}
 {"time":"2026-11-25T10:07:00Z","service":"ledger-etl","level":"info","text":"Ignoring message from 9 receipt 999 is already processed"}
+{"time":"2026-11-25T10:07:02Z","service":"ledger-etl","level":"info","text":"Ignoring message from 1042 receipt 999 is already processed"}
 {"time":"2026-11-25T10:07:05Z","service":"ledger-etl","level":"error","text":"database timeout while storing a batch"}
 {"time":"2026-11-25T10:07:10Z","service":"dedup-worker","level":"warn","text":"queue lag 3s"}

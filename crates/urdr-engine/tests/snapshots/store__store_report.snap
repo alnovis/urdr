@@ -2,7 +2,7 @@
 source: crates/urdr-engine/tests/store.rs
 expression: describe(&report(fixture()))
 ---
-header: 21 messages, 0 cut
+header: 22 messages, 0 cut
 columns "dedup-worker"<service> | "ledger-etl"<service>
 r1 2026-11-25T10:03:58Z kind="SALE"<kind> payment="1"<payment> payment_id="pay-71"<payment_id> seq="417"<seq> till="7"<till> total="1200"<total>
   messages m2 m3 m4
@@ -30,15 +30,16 @@ r6 2026-11-25T10:06:00Z kind="REFUND"<kind> payment="3"<payment> seq="5"<seq> ti
   m18 Rejected "order is deduplicated"
 unattached m1 Note "store state not found"
 unattached m19 Rejected "receipt is already processed"
+unattached m20 Rejected "receipt is already processed"
 check 0 duplicate "418"<seq> in "7"<till> rows [1, 2] differ ["total"]
 check 1 gaps in "7"<till> missing [(419, 420)]
 check 2 category [Row { row: 3, event: 1 }, Row { row: 3, event: 2 }]
 check 3 missing rows [4]
 check 4 latency row 3 7000ms
-rejected [Row { row: 1, event: 0 }, Row { row: 2, event: 0 }, Row { row: 5, event: 0 }, Unattached(1)]
-levels errors m20 warnings m1 m12 m13 m21
+rejected [Row { row: 1, event: 0 }, Row { row: 2, event: 0 }, Row { row: 5, event: 0 }, Unattached(1), Unattached(2)]
+levels errors m21 warnings m1 m12 m13 m22
 link payments "pay-71"<payment_id> rows [0]
 link payments "pay-77"<payment_id> rows [1, 2]
 service "order-api"<service> 9
-service "ledger-etl"<service> 7
+service "ledger-etl"<service> 8
 service "dedup-worker"<service> 5
