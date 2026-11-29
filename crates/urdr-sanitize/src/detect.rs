@@ -317,7 +317,12 @@ impl Detectors {
     /// The canonical form of `raw` under a category named by a path: a
     /// built-in name or one of the config's; another name keeps `raw`.
     pub fn canonical_for(&self, category: &str, raw: &str) -> String {
-        let kind = BUILT_IN
+        self.kind_named(category)
+            .map_or_else(|| raw.to_string(), |kind| self.canonical(kind, raw))
+    }
+
+    fn kind_named(&self, category: &str) -> Option<Kind> {
+        BUILT_IN
             .iter()
             .copied()
             .chain([Kind::Opaque])
@@ -327,18 +332,59 @@ impl Detectors {
                     .iter()
                     .position(|c| c.name == category)
                     .map(Kind::Custom)
-            });
-        kind.map_or_else(|| raw.to_string(), |kind| self.canonical(kind, raw))
+            })
+    }
+
+    /// Whether a bare value, such as a profile's example key, passes the
+    /// detector of `category`: its whole text is one match. None where that
+    /// cannot be told: a category without a regex; bearer, connection and
+    /// secret, whose detectors need words around the value; opaque. A
+    /// config category with a group `value` has its context outside the
+    /// value, so only its checksum is tried.
+    pub fn detects(&self, category: &str, text: &NormText) -> Option<bool> {
+        let kind = self.kind_named(category)?;
+        match kind {
+            Kind::Bearer | Kind::Connection | Kind::Secret | Kind::Opaque => None,
+            Kind::Custom(i) => {
+                let custom = &self.custom[i];
+                let regex = custom.regex.as_ref()?;
+                if regex.capture_names().flatten().any(|name| name == "value") {
+                    custom
+                        .checksum
+                        .as_ref()
+                        .map(|sum| checksum::passes(sum, text))
+                } else {
+                    Some(self.covers(kind, text))
+                }
+            }
+            _ => Some(self.covers(kind, text)),
+        }
+    }
+
+    fn covers(&self, kind: Kind, text: &str) -> bool {
+        self.find(kind, text)
+            .iter()
+            .any(|&(start, end)| start == 0 && end == text.len())
+    }
+
+    /// The E.164 form of a phone number, when it parses for the region.
+    pub fn e164(&self, raw: &str) -> Option<String> {
+        match phonenumber::parse(self.region.as_ref().map(|r| r.id), raw) {
+            Ok(number) if number.is_valid() => {
+                Some(number.format().mode(phonenumber::Mode::E164).to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the config set a phone region.
+    pub fn has_region(&self) -> bool {
+        self.region.is_some()
     }
 
     /// E.164 when the number parses, else its digits.
     fn phone_canonical(&self, raw: &str) -> String {
-        match phonenumber::parse(self.region.as_ref().map(|r| r.id), raw) {
-            Ok(number) if number.is_valid() => {
-                number.format().mode(phonenumber::Mode::E164).to_string()
-            }
-            _ => canonical::digits(raw),
-        }
+        self.e164(raw).unwrap_or_else(|| canonical::digits(raw))
     }
 
     /// The byte ranges a detector's tokens cover.

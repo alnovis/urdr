@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::config::TextMode;
+use crate::error::TomlError;
 use crate::path::{Part, Path};
 use crate::pattern;
 use crate::template::placeholders;
@@ -266,7 +267,7 @@ pub enum Format {
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
     #[error("{0}")]
-    Toml(String),
+    Toml(TomlError),
     #[error("{}", .0.join("\n"))]
     Invalid(Vec<String>),
 }
@@ -274,8 +275,7 @@ pub enum ProfileError {
 impl Profile {
     /// Parses and validates; every problem found is reported at once.
     pub fn from_toml(text: &str) -> Result<Self, ProfileError> {
-        let profile: Profile =
-            toml::from_str(text).map_err(|e| ProfileError::Toml(e.to_string()))?;
+        let profile: Profile = toml::from_str(text).map_err(|e| ProfileError::Toml(e.into()))?;
         let problems = profile.problems();
         if problems.is_empty() {
             Ok(profile)

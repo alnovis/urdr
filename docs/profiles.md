@@ -319,13 +319,30 @@ these.
 
 This is where outside users come in, so it gets its own tooling:
 
-- `urd profile check <file>`: schema with `deny_unknown_fields`, regex
-  compilation, the example key against `key`, fixed `type` names against the
-  schema, a type for every group that reaches output. For `key_category`: the
-  category exists, the example passes its detector when it has a regex, and a
-  `credential` category is reported as not startable locally until v1.x;
-  without `key_category`, a warning when detectors find something in the
-  example.
+- `urd profile check [--config <file>] [--deny-warnings] <file>`: the
+  profile with the config (by default `urdr/config.toml` in
+  `$XDG_CONFIG_HOME`, else `~/.config`; without one a `note:` line says the
+  built-in defaults were used). Exit 0 when valid, 1 with every problem on
+  its own line, 2 when a file cannot be read; `--deny-warnings` makes
+  warnings fail too, for CI. A TOML error is printed as
+  `path:line:column: message`; a problem found after parsing as
+  `path: place: message`.
+  - Problems: schema with `deny_unknown_fields`, regex compilation, the
+    example key against `key`, fixed `type` names, a type for every group
+    that reaches output, printed strings without hidden characters or token
+    shapes, `config.toml` itself, categories of fields (declared, not
+    changed by the profile). For `key_category`: it names a declared
+    category, not an output mark, not a built-in turned off, and not
+    `opaque` (a fallback, not a key category); the example passes the
+    category's detector where a bare value can be told (not for `bearer`,
+    `connection`, `secret`; a config category with a group `value` checks
+    its checksum); with a canonical form of E.164 and `phone_region` set,
+    the example must parse as a phone number of the region.
+  - Warnings: a `credential` key category cannot start locally until v1.x;
+    an E.164 example without a country code and no `phone_region` gives a
+    digit-string token; an example the detectors recognize without
+    `key_category` (opaque aside); built-in categories turned off;
+    `text = "full"` under a `rules-only` config.
 - `urd profile explain --profile <name> <message-file>`: which rules matched,
   with groups, and why each other rule did not.
 - Golden tests: a profile ships with a file-source fixture and its expected

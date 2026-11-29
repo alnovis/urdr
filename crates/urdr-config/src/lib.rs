@@ -5,6 +5,7 @@
 //! crate.
 
 pub mod config;
+pub mod error;
 pub mod path;
 pub mod pattern;
 pub mod profile;

@@ -1,0 +1,122 @@
+//! What `urd profile check` checks beyond each file's schema: the profile
+//! with the config and the detectors (profiles.md, "Tools for profile
+//! authors"). Problems make the check fail; warnings do not, unless asked.
+
+use std::collections::BTreeSet;
+
+use urdr_config::config::{Class, Config, MARKS, TextMode};
+use urdr_config::profile::Profile;
+use urdr_model::norm::NormText;
+use urdr_sanitize::detect::{Detectors, Piece};
+use urdr_sanitize::token::Tokenizer;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    pub problems: Vec<String>,
+    pub warnings: Vec<String>,
+}
+
+pub fn check(config: &Config, profile: &Profile) -> Checked {
+    let mut checked = Checked::default();
+    if let Err(problems) = config.categories_for(profile) {
+        checked.problems.extend(problems);
+    }
+    let detectors = match Detectors::new(config) {
+        Ok(detectors) => detectors,
+        Err(problem) => {
+            checked.problems.push(problem);
+            return checked;
+        }
+    };
+    let example = NormText::new(&profile.example);
+    match &profile.key_category {
+        Some(category) => key_category(config, &detectors, category, &example, &mut checked),
+        None => {
+            // An opaque match says nothing about sensitivity, and opaque is
+            // no key category, so it is not suggested.
+            let tokens = Tokenizer::new(b"check", [0; 8]);
+            let found: BTreeSet<String> = detectors
+                .scan(&example, None, &tokens)
+                .pieces
+                .iter()
+                .filter_map(|piece| match piece {
+                    Piece::Token(token) if token.category() != "opaque" => {
+                        Some(token.category().to_string())
+                    }
+                    _ => None,
+                })
+                .collect();
+            for category in found {
+                checked.warnings.push(format!(
+                    "example '{example}' looks like {category}; a sensitive key declares key_category = \"{category}\""
+                ));
+            }
+        }
+    }
+    if !config.disable.is_empty() {
+        checked.warnings.push(format!(
+            "categories turned off in config.toml: {}",
+            config.disable.join(", ")
+        ));
+    }
+    if profile.text == Some(TextMode::Full) && config.text == Some(TextMode::RulesOnly) {
+        checked
+            .warnings
+            .push("text = \"full\" has no effect: config.toml sets \"rules-only\"".into());
+    }
+    checked
+}
+
+fn key_category(
+    config: &Config,
+    detectors: &Detectors,
+    category: &str,
+    example: &NormText,
+    checked: &mut Checked,
+) {
+    let problem = if category == "opaque" {
+        Some("key_category: opaque is a fallback, not a key category; describe the key with a config category".to_string())
+    } else if MARKS.contains(&category) {
+        Some(format!(
+            "key_category: '{category}' is an output mark, not a category"
+        ))
+    } else if config.disable.iter().any(|d| d == category) {
+        Some(format!(
+            "key_category: built-in category '{category}' is turned off in config.toml"
+        ))
+    } else if config.class_of(category).is_none() {
+        Some(format!(
+            "key_category: category '{category}' is not declared"
+        ))
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        checked.problems.push(problem);
+        return;
+    }
+    if detectors.detects(category, example) == Some(false) {
+        checked.problems.push(format!(
+            "key_category: example '{example}' does not pass the {category} detector"
+        ));
+    }
+    if config.is_e164(category) {
+        match &config.phone_region {
+            Some(region) if detectors.e164(example).is_none() => checked.problems.push(format!(
+                "key_category: example '{example}' does not parse as a phone number of region {region}, so the key's token would not match the number in messages"
+            )),
+            None if !example.starts_with('+') => checked.warnings.push(format!(
+                "key_category: example '{example}' has no country code and config.toml sets no phone_region; the key's token is a digit string, not E.164, and differs from the same number written with +"
+            )),
+            _ => {}
+        }
+    }
+    if config.class_of(category) == Some(Class::Credential) {
+        checked.warnings.push(format!(
+            "key_category '{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
+        ));
+    }
+}
+
+#[cfg(test)]
+mod tests;

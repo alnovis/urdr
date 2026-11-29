@@ -4,3 +4,5 @@
 //!
 //! Depends on every library crate above it. Must not depend on `rmcp` or
 //! `clap`.
+
+pub mod check;

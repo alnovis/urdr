@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Deserializer};
 
+use crate::error::TomlError;
 use crate::path::Path;
 use crate::pattern;
 use crate::profile::Profile;
@@ -142,14 +143,14 @@ fn numeric_keys<'de, D: Deserializer<'de>>(
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("{0}")]
-    Toml(String),
+    Toml(TomlError),
     #[error("{}", .0.join("\n"))]
     Invalid(Vec<String>),
 }
 
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let config: Config = toml::from_str(text).map_err(|e| ConfigError::Toml(e.to_string()))?;
+        let config: Config = toml::from_str(text).map_err(|e| ConfigError::Toml(e.into()))?;
         let problems = config.problems();
         if problems.is_empty() {
             Ok(config)
@@ -238,6 +239,29 @@ impl Config {
         } else {
             Err(problems)
         }
+    }
+
+    /// The class of a category by name: fixed for built-ins (email, phone
+    /// and IP address are contact data), declared by config categories.
+    pub fn class_of(&self, category: &str) -> Option<Class> {
+        match category {
+            "email" | "phone" | "ip" => Some(Class::Contact),
+            other if BUILT_IN.contains(&other) => Some(Class::Credential),
+            other => self
+                .custom
+                .iter()
+                .find(|c| c.name == other)
+                .map(|c| c.class),
+        }
+    }
+
+    /// Whether a category's canonical form is E.164.
+    pub fn is_e164(&self, category: &str) -> bool {
+        category == "phone"
+            || self
+                .custom
+                .iter()
+                .any(|c| c.name == category && c.canonical == Canonical::E164)
     }
 
     /// The text mode for `profile`: the stricter of the two.
