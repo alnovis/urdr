@@ -1,18 +1,42 @@
 //! Label and column templates: text with `{name}` placeholders.
 
-/// The names inside `{...}`, in order; an unclosed brace ends the scan.
-pub fn placeholders(template: &str) -> Vec<&str> {
-    let mut names = Vec::new();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Piece<'a> {
+    Text(&'a str),
+    Name(&'a str),
+}
+
+/// The template as text and placeholders in order; an unclosed brace and
+/// everything after it is text.
+pub fn pieces(template: &str) -> Vec<Piece<'_>> {
+    let mut found = Vec::new();
     let mut rest = template;
     while let Some(start) = rest.find('{') {
         let after = &rest[start + 1..];
         let Some(end) = after.find('}') else {
             break;
         };
-        names.push(&after[..end]);
+        if start > 0 {
+            found.push(Piece::Text(&rest[..start]));
+        }
+        found.push(Piece::Name(&after[..end]));
         rest = &after[end + 1..];
     }
-    names
+    if !rest.is_empty() {
+        found.push(Piece::Text(rest));
+    }
+    found
+}
+
+/// The names inside `{...}`, in order.
+pub fn placeholders(template: &str) -> Vec<&str> {
+    pieces(template)
+        .into_iter()
+        .filter_map(|piece| match piece {
+            Piece::Name(name) => Some(name),
+            Piece::Text(_) => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -27,5 +51,19 @@ mod tests {
             ["tag", "code"]
         );
         assert!(placeholders("no placeholders").is_empty());
+    }
+
+    #[test]
+    fn splits_text_and_names() {
+        assert_eq!(
+            pieces("warning {tag}:{code} {detail"),
+            [
+                Piece::Text("warning "),
+                Piece::Name("tag"),
+                Piece::Text(":"),
+                Piece::Name("code"),
+                Piece::Text(" {detail"),
+            ]
+        );
     }
 }

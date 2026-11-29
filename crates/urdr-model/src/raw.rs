@@ -16,4 +16,6 @@ pub enum Origin {
     Field(String),
     /// The service name of a message.
     Service,
+    /// The requested key, written as `<key>` in output.
+    Key,
 }

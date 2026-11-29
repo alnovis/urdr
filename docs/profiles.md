@@ -37,16 +37,27 @@ A message is tried against the rules in profile order, and the first rule
 that applies decides what the message is; put specific rules before general
 ones.
 
-Fixed engine rule, not configured: when several rows share an identity, a
-`passed` event goes to the first one, a `rejected` event to the last one
-received before the event, a `follows` event to the last row started before
-it. Every event attached this way while more than one candidate row existed is
-marked `(ambiguous)` in the output, because parallel processing can break the
-rule. So is an event whose binding compared it with a candidate of the same
-timestamp: messages of equal time are ordered by their internal id, which is
-deterministic but says nothing about causality. A `bind = "expand"` event joins the row whose matched messages carry
-the same expansion value, regardless of time order; when several rows do, it
-is marked `(ambiguous)` too.
+Fixed engine rule, not configured. Rows are built first and events bound
+second, so an event logged before its row (clock skew) still finds it.
+
+- `bind = "group"` and `bind = "entity"`: the candidates are the rows with
+  the same identity. A `passed` event or a note goes to the first one; a
+  `rejected` event to the last one started at or before it, or to the first
+  one if none was. With more than one candidate the event is marked
+  `(ambiguous)`: parallel processing can break the rule. An entity-bound
+  message gives one event per distinct entity it mentions, and its mention
+  fills the `backfill` groups the row lacks.
+- `bind = "follows"`: the last row started at or before the event, whatever
+  its identity. Marked `(ambiguous)` on a tie in time -- the row started in
+  the same instant as the event, or as the row before it -- because messages
+  of equal time are ordered by their internal id, which is deterministic but
+  says nothing about causality. More rows existing earlier is no ambiguity
+  here: following the last one is the rule itself.
+- `bind = "expand"`: the event joins the row whose matched messages carry the
+  same expansion value, regardless of time order; when several rows do, it is
+  marked `(ambiguous)` too.
+
+An event that finds no row is kept and shown as unattached, never dropped.
 
 Rows are created either by origin rules (`create = "origin"`) or on the first
 mention of an entity (`create = "mention"`). The default profile is a set of

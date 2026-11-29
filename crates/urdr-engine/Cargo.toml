@@ -9,6 +9,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+jiff.workspace = true
 regex.workspace = true
 thiserror.workspace = true
 urdr-config.workspace = true

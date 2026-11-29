@@ -1,0 +1,407 @@
+use super::*;
+
+const PROFILE: &str = r#"
+key = '^[0-9.]{1,20}$'
+example = "1042"
+
+[entity]
+pattern = '{key}_(?P<till>\d+)_(?P<seq>\d+)'
+boundary = '[0-9_]'
+
+[row]
+identity = ["till", "seq"]
+required = ["seq"]
+create = "origin"
+backfill = ["till"]
+
+[types]
+seq = "int"
+till = "int"
+tag = "int"
+code = "int"
+detail = "text"
+
+[[rule]]
+service = "order-api"
+match = '^Order parsed\. Order: (?P<kind>\w+) \{'
+role = "origin"
+fields.seq = '(?m)^receiptNumber: "?(\d+)'
+fields.till = '(?m)^tillId: "?(\d+)'
+
+[[rule]]
+service = "order-api"
+match = '^Store state not found'
+bind = "follows"
+outcome = "note"
+label = "store state not found"
+
+[[rule]]
+service = "order-api"
+match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
+each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
+bind = "follows"
+outcome = "note"
+category = "warning"
+label = "warning {tag}:{code} {detail}"
+
+[[rule]]
+service = "dedup-worker"
+match = 'order is deduplicated'
+bind = "entity"
+outcome = "rejected"
+label = "order is deduplicated"
+
+[[rule]]
+service = "ledger-etl"
+match = '^Ignoring message from \d+ receipt (?P<seq>\d+) is already processed'
+bind = "group"
+outcome = "rejected"
+label = "receipt {seq} is already processed"
+
+[[rule]]
+service = "ledger-etl"
+match = '^Stored receipt (?P<seq>\d+)'
+bind = "group"
+outcome = "passed"
+label = "stored for {key}"
+"#;
+
+fn profile(create: &str) -> Profile {
+    Profile::from_toml(&PROFILE.replace("create = \"origin\"", create)).unwrap()
+}
+
+fn origin_profile() -> Profile {
+    profile("create = \"origin\"")
+}
+
+fn message(time: &str, service: &str, text: &str) -> Message {
+    Message {
+        time: format!("2026-11-28T10:00:{time}Z").parse().unwrap(),
+        service: service.into(),
+        level: Default::default(),
+        text: text.into(),
+        fields: BTreeMap::new(),
+    }
+}
+
+fn order(time: &str, till: Option<&str>, seq: &str) -> Message {
+    let till = till.map(|t| format!("tillId: {t}\n")).unwrap_or_default();
+    message(
+        time,
+        "order-api",
+        &format!("Order parsed. Order: SALE {{\n{till}receiptNumber: \"{seq}\"\n}}"),
+    )
+}
+
+fn run(profile: &Profile, messages: Vec<Message>) -> Report<Raw> {
+    Engine::new(profile, "1042").unwrap().run(messages)
+}
+
+fn values(report: &Report<Raw>) -> Vec<BTreeMap<&str, &str>> {
+    report
+        .rows
+        .iter()
+        .map(|r| {
+            r.values
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.text.as_str()))
+                .collect()
+        })
+        .collect()
+}
+
+fn describe(event: &Event<Raw>) -> String {
+    let label: String = event
+        .label
+        .iter()
+        .map(|part| match part {
+            Part::Text(text) => text.clone(),
+            Part::Value(raw) => format!("[{}]", raw.text),
+        })
+        .collect();
+    let outcome = match event.outcome {
+        Outcome::Passed => "passed",
+        Outcome::Rejected => "rejected",
+        Outcome::Note => "note",
+    };
+    let ambiguous = if event.ambiguous { " (ambiguous)" } else { "" };
+    format!("{} {outcome} {label}{ambiguous}", event.message)
+}
+
+fn events(report: &Report<Raw>) -> Vec<Vec<String>> {
+    report
+        .rows
+        .iter()
+        .map(|r| r.events.iter().map(describe).collect())
+        .collect()
+}
+
+fn batch() -> Vec<Message> {
+    vec![
+        order("01", Some("7"), "418"),
+        message("02", "dedup-worker", "order is deduplicated: 1042_7_418"),
+        order("03", Some("7"), "418"),
+        order("04", Some("8"), "419"),
+        message("05", "ledger-etl", "Stored receipt 419"),
+        message(
+            "06",
+            "order-api",
+            "Order parsed. Order: SALE {\ntillId: 9\n}",
+        ),
+    ]
+}
+
+#[test]
+fn every_origin_message_starts_a_row() {
+    let report = run(&origin_profile(), batch());
+    assert_eq!(
+        values(&report),
+        [
+            BTreeMap::from([("kind", "SALE"), ("seq", "418"), ("till", "7")]),
+            BTreeMap::from([("kind", "SALE"), ("seq", "418"), ("till", "7")]),
+            BTreeMap::from([("kind", "SALE"), ("seq", "419"), ("till", "8")]),
+        ]
+    );
+    let firsts: Vec<_> = report
+        .rows
+        .iter()
+        .map(|r| r.messages[0].to_string())
+        .collect();
+    assert_eq!(firsts, ["m1", "m3", "m4"]);
+}
+
+#[test]
+fn rows_from_the_first_mention_only() {
+    let report = run(
+        &profile("create = \"mention\""),
+        vec![
+            message("01", "a", "got 1042_7_418"),
+            message("02", "b", "1042_07_0418 again, and 1042_7_419"),
+            message("03", "c", "11042_7_420 is another store"),
+        ],
+    );
+    assert_eq!(
+        values(&report),
+        [
+            BTreeMap::from([("seq", "418"), ("till", "7")]),
+            BTreeMap::from([("seq", "419"), ("till", "7")]),
+        ]
+    );
+}
+
+#[test]
+fn rejection_goes_to_the_last_row_started_before_it() {
+    let report = run(&origin_profile(), batch());
+    assert_eq!(
+        events(&report),
+        [
+            vec!["m2 rejected order is deduplicated (ambiguous)".to_string()],
+            vec![],
+            vec!["m5 passed stored for [1042]".to_string()],
+        ]
+    );
+    assert_eq!(
+        report.rows[0].messages,
+        [ExternalId::from_position(0), ExternalId::from_position(1)]
+    );
+}
+
+#[test]
+fn passed_goes_to_the_first_row_and_rejected_after_both_to_the_last() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            order("01", Some("7"), "418"),
+            order("03", Some("7"), "418"),
+            message("05", "ledger-etl", "Stored receipt 418"),
+            message(
+                "06",
+                "ledger-etl",
+                "Ignoring message from 7 receipt 418 is already processed",
+            ),
+        ],
+    );
+    assert_eq!(
+        events(&report),
+        [
+            vec!["m3 passed stored for [1042] (ambiguous)".to_string()],
+            vec!["m4 rejected receipt [418] is already processed (ambiguous)".to_string()],
+        ]
+    );
+}
+
+#[test]
+fn an_event_before_its_row_still_finds_it() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            message("01", "ledger-etl", "Stored receipt 418"),
+            order("02", Some("7"), "418"),
+        ],
+    );
+    assert_eq!(
+        events(&report),
+        [vec!["m1 passed stored for [1042]".to_string()]]
+    );
+}
+
+#[test]
+fn follows_takes_the_last_row_and_marks_ties() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            message("00", "order-api", "Store state not found"),
+            order("01", Some("7"), "418"),
+            message("02", "order-api", "Store state not found"),
+            order("03", Some("7"), "419"),
+            message("03", "order-api", "Store state not found"),
+        ],
+    );
+    let found = events(&report);
+    assert_eq!(found[0], ["m3 note store state not found"]);
+    // The note and the second order share a timestamp; which sorts first
+    // depends on their hashes, and either way the note is ambiguous.
+    assert_eq!(found[1].len(), 1);
+    assert!(
+        found[1][0].ends_with(" note store state not found (ambiguous)"),
+        "{found:?}"
+    );
+    assert_eq!(
+        report.unattached.iter().map(describe).collect::<Vec<_>>(),
+        ["m1 note store state not found"]
+    );
+}
+
+#[test]
+fn each_item_is_an_event() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            order("01", Some("7"), "418"),
+            message(
+                "02",
+                "order-api",
+                "Validation warning, order 1042_7_418\nwarning: [{12:3:sum mismatch}, {14:1:no vat}]",
+            ),
+        ],
+    );
+    assert_eq!(
+        events(&report),
+        [vec![
+            "m2 note warning [12]:[3] [sum mismatch]".to_string(),
+            "m2 note warning [14]:[1] [no vat]".to_string(),
+        ]]
+    );
+    assert_eq!(
+        report.rows[0].events[0].category.as_deref(),
+        Some("warning")
+    );
+}
+
+#[test]
+fn entity_binding_backfills_missing_identity() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            order("01", None, "418"),
+            message("02", "dedup-worker", "order is deduplicated: 1042_7_418"),
+            message("03", "ledger-etl", "Stored receipt 418"),
+        ],
+    );
+    assert_eq!(values(&report)[0]["till"], "7");
+    assert_eq!(
+        events(&report),
+        [vec![
+            "m2 rejected order is deduplicated".to_string(),
+            "m3 passed stored for [1042]".to_string(),
+        ]]
+    );
+}
+
+#[test]
+fn an_event_without_a_row_is_kept() {
+    let report = run(
+        &origin_profile(),
+        vec![
+            message(
+                "01",
+                "ledger-etl",
+                "Ignoring message from 7 receipt 500 is already processed",
+            ),
+            message("02", "dedup-worker", "order is deduplicated, no id"),
+        ],
+    );
+    assert!(report.rows.is_empty());
+    assert_eq!(
+        report.unattached.iter().map(describe).collect::<Vec<_>>(),
+        [
+            "m1 rejected receipt [500] is already processed",
+            "m2 rejected order is deduplicated",
+        ]
+    );
+}
+
+#[test]
+fn label_parts_keep_their_origin() {
+    let report = run(&origin_profile(), batch());
+    let label = &report.rows[2].events[0].label;
+    assert_eq!(
+        label[1],
+        Part::Value(Raw {
+            text: "1042".into(),
+            origin: Origin::Key
+        })
+    );
+    let report = run(
+        &origin_profile(),
+        vec![
+            order("01", Some("7"), "418"),
+            message(
+                "02",
+                "ledger-etl",
+                "Ignoring message from 7 receipt 418 is already processed",
+            ),
+        ],
+    );
+    assert_eq!(
+        report.rows[0].events[0].label[1],
+        Part::Value(Raw {
+            text: "418".into(),
+            origin: Origin::Group("seq".into())
+        })
+    );
+}
+
+#[test]
+fn input_order_does_not_change_the_report() {
+    let profile = origin_profile();
+    let engine = Engine::new(&profile, "1042").unwrap();
+    let mut shuffled = batch();
+    shuffled.reverse();
+    shuffled.swap(1, 4);
+    assert_eq!(engine.run(shuffled), engine.run(batch()));
+}
+
+#[test]
+fn services_are_counted_most_first() {
+    let report = run(&origin_profile(), batch());
+    let counts: Vec<_> = report
+        .services
+        .iter()
+        .map(|s| (s.service.text.as_str(), s.messages))
+        .collect();
+    assert_eq!(
+        counts,
+        [("order-api", 4), ("dedup-worker", 1), ("ledger-etl", 1)]
+    );
+}
+
+#[test]
+fn a_key_outside_the_profile_format_is_refused_without_echo() {
+    let profile = origin_profile();
+    let error = Engine::new(&profile, "10a42").err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "key does not match the format of the profile"
+    );
+}
