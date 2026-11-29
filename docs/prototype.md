@@ -27,15 +27,19 @@ rules as friction (threat-model.md).
 
 ## Parity check
 
-The prototype has saved Graylog responses as fixtures. The prototype dumps its
-result (rows, trace cells, checks) as normalized JSON; the Rust engine with the
-ported profile must produce the same JSON on the same fixtures. Compare
-content, not Markdown: the output format will change.
+The prototype has saved Graylog responses as fixtures. Its output is Markdown
+or text only, so it gets a `--dump-json` flag that writes its result (rows,
+trace cells, checks) in a schema `xtask parity` defines; the Rust engine with
+the ported profile must produce the same JSON on the same fixtures. Compare
+content, not Markdown: parsing tables would test the prototype's formatter,
+and the output format will change anyway.
 
 Parity would also preserve the prototype's bugs. So differences are allowed
 only through a divergence file: each entry names the fixture, the field, the
 prototype's value, the new value and the reason (a prototype bug, a deliberate
-change). An unexplained difference fails the check.
+change, a tie in time: messages of equal timestamps may be ordered
+differently, and urdr marks such bindings `(ambiguous)`). An unexplained
+difference fails the check.
 
 The fixtures, the ported domain profile and the divergence file hold work
 data. The check runs locally, next to the prototype; none of them is committed

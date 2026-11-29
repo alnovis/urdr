@@ -38,7 +38,9 @@ Fixed engine rule, not configured: when several rows share an identity, a
 received before the event, a `follows` event to the last row started before
 it. Every event attached this way while more than one candidate row existed is
 marked `(ambiguous)` in the output, because parallel processing can break the
-rule. A `bind = "expand"` event joins the row whose matched messages carry
+rule. So is an event whose binding compared it with a candidate of the same
+timestamp: messages of equal time are ordered by their internal id, which is
+deterministic but says nothing about causality. A `bind = "expand"` event joins the row whose matched messages carry
 the same expansion value, regardless of time order; when several rows do, it
 is marked `(ambiguous)` too.
 

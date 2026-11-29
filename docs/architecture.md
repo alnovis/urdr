@@ -57,11 +57,16 @@ can create `SafeText` (see "Enforced invariants").
 5. **Expand.** If the profile has `expand`, `urdr-app` validates the values
    against its `match`, fetches once more, parses, and hands the messages back
    to the engine. One level only.
-6. **Finish.** The engine computes trace, checks, row links and follow-up
-   links and returns `Report<Raw>`.
+6. **Finish.** The engine computes trace, checks and follow-up links, and
+   which messages belong to which row, and returns `Report<Raw>`.
 7. **Sanitize.** `urdr-sanitize` turns messages into `SafeMessage`s and the
    report into `Report<SafeText>`, with one tokenizer per session, so a value
-   gets the same token in both.
+   gets the same token in both. Then `row_links` in `urdr-app`, a pure
+   function of the sanitized report and messages, collects the tokens of the
+   `correlate` categories per row and keeps those found in two rows or more.
+   It runs on tokens, not on raw values, because path categories (an address
+   in a structured field) exist only in the sanitized tree; and the engine
+   could not detect categories anyway without depending on the sanitizer.
 8. **Cache.** Sanitized messages are stored under a new handle in the
    session's cache.
 9. **Render.** `urdr-render` lays out sections in the core's fixed order
@@ -88,10 +93,27 @@ All in `urdr-model`, with no logic beyond construction and traversal.
 - `Raw`: a raw string with its origin -- a regex group of a rule, a path into
   a tree, a service name. The sanitizer needs the origin to apply the group's
   type or category.
-- `Report<T>`: header, rows, row events, trace cells, checks, row links,
-  follow-up links and service counts, generic over the text type. The engine
-  produces `Report<Raw>`; the sanitizer maps it to `Report<SafeText>`; the
-  renderer accepts only the latter.
+- Message ids, two of them:
+  - internal: a hash of the canonical content -- time in UTC nanoseconds,
+    service, level, text, and fields serialized with sorted keys and one
+    representation per value -- with a suffix by occurrence for identical
+    messages. Used for sorting, binding, row membership and row links. It
+    never leaves the process, not even in urdr's own logs: an unkeyed hash of
+    content the model mostly sees (time, service, the text around tokens)
+    would let anyone check guesses for the values under the tokens offline;
+  - external: `m<N>`, the position of the message in its handle, which is
+    sorted by time and then by internal id. Stable within the handle and
+    independent of fetch order; `messages` and `message` take it.
+- `Report<T>`: header, rows with their messages, row events, trace cells,
+  checks, row links, follow-up links and service counts, generic over the
+  text type. The engine produces `Report<Raw>` with row links empty; the
+  sanitizer maps it to `Report<SafeText>` and `row_links` fills them; the
+  renderer accepts only the latter. `Report::map` destructures the report
+  without `..`, so a new field does not compile until the mapping handles it,
+  and no raw string slips past the sanitizer unnoticed.
+- Determinism: maps in the engine are ordered (`BTreeMap` or `IndexMap`), and
+  rows, events and checks are sorted explicitly. The same messages in any
+  fetch order give the same report.
 
 `SafeText` itself lives in `urdr-sanitize`, because its constructor must be
 private to that crate.
@@ -109,9 +131,9 @@ its own. Everything else is a module.
 | `urdr-decode` | Unicode normalization; URL, JSON escapes, base64, JSON in text; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
 | `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
 | `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |
-| `urdr-engine` | Rules, rows, binding, expansion values, trace, checks, row links, follow-up links | model, config, decode | sanitize, source, render, network crates |
+| `urdr-engine` | Rules, rows and their messages, binding, expansion values, trace, checks, follow-up links | model, config, decode | sanitize, source, render, network crates |
 | `urdr-render` | Section order, budget, truncation lines, data blocks, message cards | model, sanitize | engine, source, network crates |
-| `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; audit log; key store | all of the above | `rmcp`, `clap` |
+| `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; key store | all of the above | `rmcp`, `clap` |
 | `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
 | `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off | app, mcp, config | -- |
 
@@ -183,8 +205,14 @@ urdr/
   LICENSE-APACHE
 ```
 
-The parity runner in `xtask` takes paths to the prototype's fixtures and
-dumps; nothing from the work repository is committed here.
+The parity runner in `xtask` takes paths to the prototype's fixtures, its
+`--dump-json` output and the ported profile; nothing from the work repository
+is committed here. `xtask` itself depends on `urdr-config`, `urdr-source` and
+`urdr-engine` and calls the engine directly: it is never published, so raw
+output exists neither in the `urd` binary nor behind a cargo feature someone
+could turn on. The parity JSON schema (rows with identity and column values,
+trace cells as delay, `rejected` or `-`, checks with kind, subject and
+values) is defined in `xtask`; the prototype writes exactly that schema.
 
 ## Sessions and state
 
@@ -211,8 +239,8 @@ content. The text names the source, the HTTP status and the step that failed.
 ## urdr's own logs
 
 urdr's diagnostics are an output too. `tracing` writes to stderr (stdout is
-the MCP channel in stdio mode) with counts, ids, handles and tokens only,
-never values. The canary test captures the logs and checks them like any other
+the MCP channel in stdio mode) with counts, external message ids, handles and
+tokens only, never values and never internal message ids. The canary test captures the logs and checks them like any other
 output.
 
 ## Concurrency

@@ -94,9 +94,10 @@ plugins.
 
 1. Parity: on the prototype's saved fixtures, the Rust engine with the
    ported profile produces the same rows, trace cells and checks as the
-   prototype, compared as normalized JSON; every difference is explained in a
-   divergence file. Runs locally next to the prototype; nothing from it is
-   committed here.
+   prototype, compared as JSON in a schema urdr defines and the prototype
+   writes with `--dump-json`; every difference is explained in a divergence
+   file. Runs locally next to the prototype; nothing from it is committed
+   here.
 2. Leak canary: planted values of every category, encoded variants, spelling
    variants (one value -> one token), injected instructions in fields that
    reach labels, forged tokens; no planted value in any output, error texts

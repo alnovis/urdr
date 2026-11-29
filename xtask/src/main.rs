@@ -92,7 +92,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "xtask",
-        depends_on: &[],
+        depends_on: &["urdr-model", "urdr-config", "urdr-source", "urdr-engine"],
         banned: &[],
     },
 ];

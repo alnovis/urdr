@@ -55,24 +55,30 @@ dependency edge.
 
 ## 2. Engine on files (L)
 
-- `urdr-model`: messages, trees, `Report<T>`.
-- `urdr-config`: sources and profiles as far as the store profile needs.
-- `urdr-decode`: Unicode normalization; URL, JSON escapes, base64, JSON in
-  text.
-- `urdr-source`: the file source (JSONL in normalized form; line logs with a
-  regex).
-- `urdr-engine`: rules, entity, rows, identity, backfill, binding with
-  `(ambiguous)`, trace with `skew?`, all check kinds, row links, follow-up
-  links.
-- `urd profile check` (schema, regexes, example key) and `urd profile test`
-  (golden).
-- A synthetic fixture and golden output for the store profile, committed.
+The engine comes before decoding: it is where the profile format can still
+fall short, and the store profile works with regexes over text, while paths
+into JSON are needed only by the second domain (phase 6).
 
-Raw output exists only behind the `parity` cargo feature, built by
-`xtask parity`, never in a released binary. The prototype's fixtures are work
-data, and whatever an agent reads goes to its model provider: `xtask parity`
-prints only counts and the paths of differences, and a person reads the
-values in the divergence file.
+| # | Step | Crate | Check |
+|---|---|---|---|
+| 1 | `Tree<T>`, `Raw` with its origin, message ids (internal and external), `Report<T>` growing with the engine; `Report::map` by destructuring without `..` | `urdr-model` | unit tests of construction, traversal and `map` |
+| 2 | Profile schema as far as the store profile needs, file source config; `deny_unknown_fields`, regexes with size limits, example key, group types | `urdr-config` | the store profile of profiles.md parses; errors for an unknown field, a bad regex, a wrong example, an untyped group in a label |
+| 3 | `Source` trait; file source: line logs by a regex with named groups, `tz`, window, `max_messages`; internal ids from canonical content | `urdr-source` | unit tests; error texts quote no data |
+| 4 | Engine core: rules, entity with escaped `{key}` and `boundary`, rows (`origin`, `mention`), identity, `required`; ordered maps, sorting by time and internal id | `urdr-engine` | small synthetic messages per mechanism |
+| 5 | Binding (`follows`, `group`, `entity`), the fixed rule with `(ambiguous)` for several candidates and for ties in time, notes, `each`, `backfill`, label templates | `urdr-engine` | same |
+| 6 | Trace with `skew?`, service counts, every check kind, follow-up links, messages of each row (row links come in phase 3) | `urdr-engine` | same |
+| 7 | Synthetic store fixture (order-api, dedup-worker, ledger-etl; protobuf text bodies; every mechanism and check), golden snapshots of `Report<Raw>` with `insta` in test code; the same messages shuffled give the same report | `profiles/store/`, tests | snapshots stable; each check fires at least once |
+| 8 | Decoding for the analysis lane: the Unicode step, JSON in text, JSON escapes, URL, base64 by the decided rules, depth 3 | `urdr-decode` | unit tests: hidden characters, digits of other scripts, the measured candidates |
+| 9 | `urd profile check`: schema, regexes, example key, group types, `key_category` | `urdr` | CLI tests on a good and a broken profile |
+| 10 | `xtask parity`: the parity JSON schema, conversion of `--save-raw` files to normalized JSONL, comparison with the prototype's `--dump-json` | `xtask` | acceptance check 1, locally |
+
+Raw output exists only in test code and in `xtask`, which depends on the
+engine directly and is never published; the `urd` binary has none, not even
+behind a cargo feature. The prototype's fixtures are work data, and whatever
+an agent reads goes to its model provider: `xtask parity` prints only counts
+and the paths of differences, and a person reads the values in the divergence
+file. The prototype gets a `--dump-json` flag that writes the schema `xtask`
+defines; that is a change in the work repository, made separately.
 
 Done when: acceptance check 1 passes locally -- the ported store profile
 matches the prototype's normalized JSON on its fixtures, with every
@@ -86,6 +92,11 @@ difference in the divergence file.
   and extension on collision; epochs; `<key>`; `<opaque>`; `text =
   "rules-only"`.
 - Sanitizing of `Report<Raw>` by origin: group types, categories, `text`.
+- Row links: `row_links` in its own module of `urdr-app`, a pure function of
+  the sanitized report and messages over tokens of the `correlate`
+  categories.
+- `urd profile test`: golden output of a profile over its file fixture,
+  sanitized and rendered.
 - `urdr-render`: section order, budget, truncation lines, data blocks with the
   closing delimiter escaped, message cards.
 - `urdr-app` (first part): session, handles, byte-bounded cache;

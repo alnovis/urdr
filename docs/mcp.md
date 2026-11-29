@@ -10,8 +10,13 @@ Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 | `sources` | -- | Configured sources: name, type, retention, max window |
 | `profiles` | -- | Profiles: name, description, key format (regex + example), `key_category`, filters, links |
 | `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle` |
-| `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id, time, service, level, first line |
+| `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
 | `message` | `handle`, `id` | One message in full: text and allowed fields |
+
+A message id is `m` and the position of the message in its handle, sorted by
+time; it is stable within the handle. The content hash urdr uses internally
+is never shown: it would let anyone check guesses for the values under the
+tokens (architecture.md, "Data model").
 | `context` | `handle` | v2: metrics around the timeline |
 
 All tools carry `readOnlyHint: true`; `timeline` also `openWorldHint: true`
