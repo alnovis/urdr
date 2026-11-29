@@ -282,9 +282,9 @@ fn message(number: usize, raw: &Value, mapping: &Mapping) -> Result<Message, Str
         .collect();
     Ok(Message {
         time,
-        service,
+        service: service.into(),
         level: message_level,
-        text,
+        text: text.into(),
         fields: object
             .iter()
             .filter(|(k, _)| !mapped.contains(k.as_str()))
@@ -321,7 +321,7 @@ fn to_json(profile: &Profile, report: &Report<Raw>, sorted: &[Message]) -> Value
             .map(|g| {
                 row.values
                     .get(g)
-                    .map(|raw| raw.text.clone())
+                    .map(|raw| raw.text.to_string())
                     .unwrap_or_default()
             })
             .collect()
@@ -374,13 +374,17 @@ fn row_json<'a>(
         .row
         .identity
         .iter()
-        .filter_map(|g| row.values.get(g).map(|raw| (g.clone(), json!(raw.text))))
+        .filter_map(|g| {
+            row.values
+                .get(g)
+                .map(|raw| (g.clone(), json!(raw.text.as_str())))
+        })
         .collect();
     let values: Map<String, Value> = row
         .values
         .iter()
         .filter(|(g, _)| !profile.row.identity.contains(g))
-        .map(|(g, raw)| (g.clone(), json!(raw.text)))
+        .map(|(g, raw)| (g.clone(), json!(raw.text.as_str())))
         .collect();
     let cells: Map<String, Value> = columns
         .iter()
@@ -393,7 +397,7 @@ fn row_json<'a>(
                     json!({"delay_ms": delay.as_millis() as i64, "rejected": rejected})
                 }
             };
-            (column.text.clone(), value)
+            (column.text.to_string(), value)
         })
         .collect();
     json!({
@@ -452,14 +456,14 @@ fn finding_json(
             ..
         } => json!({
             "kind": "duplicate",
-            "group": group.as_ref().map(|g| g.text.clone()),
-            "value": value.text,
+            "group": group.as_ref().map(|g| g.text.as_str()),
+            "value": value.text.as_str(),
             "rows": rows.iter().map(row).collect::<Vec<_>>(),
             "differ": differ,
         }),
         Finding::Gaps { group, missing, .. } => json!({
             "kind": "gaps",
-            "group": group.as_ref().map(|g| g.text.clone()),
+            "group": group.as_ref().map(|g| g.text.as_str()),
             "missing": missing.iter().map(|(a, b)| [*a as i64, *b as i64]).collect::<Vec<_>>(),
         }),
         Finding::Category { check, events } => {

@@ -10,6 +10,7 @@ use urdr_config::config::{Config, TextMode};
 use urdr_config::path::{Part, Path};
 use urdr_config::profile::Profile;
 use urdr_model::message::{Level, Message};
+use urdr_model::norm::NormText;
 use urdr_model::tree::{Layer, Tree};
 
 use crate::detect::{Detectors, Piece, is_secret_key, is_unset, node_token};
@@ -90,7 +91,7 @@ pub struct Sanitizer<'a> {
     roots: BTreeMap<String, String>,
     named: BTreeSet<String>,
     text: TextMode,
-    key: Option<String>,
+    key: Option<NormText>,
 }
 
 impl<'a> Sanitizer<'a> {
@@ -130,7 +131,7 @@ impl<'a> Sanitizer<'a> {
                 .collect(),
             named,
             text: config.text_for(profile),
-            key: key.map(str::to_string),
+            key: key.map(NormText::new),
         })
     }
 
@@ -139,21 +140,23 @@ impl<'a> Sanitizer<'a> {
     pub fn message(
         &self,
         message: &Message,
-        text: &Tree<String>,
-        fields: &Tree<String>,
+        text: &Tree<NormText>,
+        fields: &Tree<NormText>,
         rule_root: Option<&str>,
     ) -> SafeMessage {
         let mut counts = Counts::default();
-        let service = if self.named.contains(&message.service) {
-            SafeNode::Text(vec![Piece::Text(SafeText::new(message.service.clone()))])
+        let service = if self.named.contains(message.service.as_str()) {
+            SafeNode::Text(vec![Piece::Text(SafeText::new(
+                message.service.to_string(),
+            ))])
         } else {
             SafeNode::Text(self.scan(&message.service, &mut counts))
         };
         let (text, fields) = match self.text {
             TextMode::RulesOnly => (None, None),
             TextMode::Full => {
-                let root =
-                    rule_root.or_else(|| self.roots.get(&message.service).map(String::as_str));
+                let root = rule_root
+                    .or_else(|| self.roots.get(message.service.as_str()).map(String::as_str));
                 let states = match root {
                     Some(root) => self.enter(&self.start(), &[root], root, &mut counts).0,
                     None => Vec::new(),
@@ -183,8 +186,8 @@ impl<'a> Sanitizer<'a> {
             .collect()
     }
 
-    fn scan(&self, text: &str, counts: &mut Counts) -> Vec<Piece> {
-        let scan = self.detectors.scan(text, self.key.as_deref(), self.tokens);
+    fn scan(&self, text: &NormText, counts: &mut Counts) -> Vec<Piece> {
+        let scan = self.detectors.scan(text, self.key.as_ref(), self.tokens);
         counts.merged += scan.merged;
         scan.pieces
     }
@@ -245,7 +248,7 @@ impl<'a> Sanitizer<'a> {
 
     /// The message text: text is written scanned, JSON inside it only
     /// through paths under its root.
-    fn text_node(&self, node: &Tree<String>, states: &[State], counts: &mut Counts) -> SafeNode {
+    fn text_node(&self, node: &Tree<NormText>, states: &[State], counts: &mut Counts) -> SafeNode {
         match node {
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
             Tree::Join(parts) => SafeNode::Join(
@@ -271,7 +274,7 @@ impl<'a> Sanitizer<'a> {
     /// An object or array reached by `states`: only what paths allow.
     fn structure(
         &self,
-        node: &Tree<String>,
+        node: &Tree<NormText>,
         states: &[State],
         counts: &mut Counts,
     ) -> Option<SafeNode> {
@@ -288,7 +291,7 @@ impl<'a> Sanitizer<'a> {
                     match self.entry(value, key, &next, counts) {
                         Some(safe) => {
                             let key = if literal {
-                                SafeKey::Name(SafeText::new(key.clone()))
+                                SafeKey::Name(SafeText::new(key.to_string()))
                             } else {
                                 self.key_token(key, counts)
                             };
@@ -330,7 +333,7 @@ impl<'a> Sanitizer<'a> {
     /// A value under a key, by the states that reached it.
     fn entry(
         &self,
-        value: &Tree<String>,
+        value: &Tree<NormText>,
         key: &str,
         states: &[State],
         counts: &mut Counts,
@@ -371,7 +374,7 @@ impl<'a> Sanitizer<'a> {
     }
 
     /// A scalar of an allowed path.
-    fn scalar(&self, node: &Tree<String>, counts: &mut Counts) -> SafeNode {
+    fn scalar(&self, node: &Tree<NormText>, counts: &mut Counts) -> SafeNode {
         match node {
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
             Tree::Join(parts) => SafeNode::Join(
@@ -390,7 +393,7 @@ impl<'a> Sanitizer<'a> {
                     .collect(),
             ),
             Tree::Number(n) => {
-                let pieces = self.scan(&n.to_string(), counts);
+                let pieces = self.scan(&NormText::new(&n.to_string()), counts);
                 match pieces.as_slice() {
                     [Piece::Text(_)] => SafeNode::Number(n.clone()),
                     _ => SafeNode::Text(pieces),
@@ -412,7 +415,7 @@ impl<'a> Sanitizer<'a> {
 
     /// A whole value as one token of `category`: a scalar by its text, an
     /// object or array by its canonical JSON.
-    fn whole(&self, value: &Tree<String>, category: &str) -> SafeNode {
+    fn whole(&self, value: &Tree<NormText>, category: &str) -> SafeNode {
         let raw = value_string(value);
         let canonical = self.detectors.canonical_for(category, &raw);
         if self
@@ -427,7 +430,7 @@ impl<'a> Sanitizer<'a> {
 
     /// A key matched by `*`: a detector's token when one takes the whole
     /// key, else an opaque token.
-    fn key_token(&self, key: &str, counts: &mut Counts) -> SafeKey {
+    fn key_token(&self, key: &NormText, counts: &mut Counts) -> SafeKey {
         match self.scan(key, counts).as_slice() {
             [Piece::Token(token)] => SafeKey::Token(token.clone()),
             [Piece::Key] => SafeKey::Key,
@@ -454,7 +457,7 @@ fn join(parts: &[Part]) -> Option<(String, usize)> {
 }
 
 /// A JWT or Basic node, replaced whole.
-fn atomic(node: &Tree<String>) -> bool {
+fn atomic(node: &Tree<NormText>) -> bool {
     matches!(
         node,
         Tree::Decoded {
@@ -470,7 +473,7 @@ enum Shape {
     Array,
 }
 
-fn shape(node: &Tree<String>) -> Shape {
+fn shape(node: &Tree<NormText>) -> Shape {
     match node {
         Tree::Object(_) => Shape::Object,
         Tree::Array(_) => Shape::Array,
@@ -481,21 +484,21 @@ fn shape(node: &Tree<String>) -> Shape {
 
 /// A value as text: a string as it reads after decoding, an object or array
 /// as canonical JSON with sorted keys.
-fn value_string(node: &Tree<String>) -> String {
+fn value_string(node: &Tree<NormText>) -> String {
     match node {
-        Tree::Text(text) => text.clone(),
+        Tree::Text(text) => text.to_string(),
         Tree::Number(n) => n.to_string(),
         Tree::Bool(b) => b.to_string(),
         Tree::Null => "null".into(),
-        Tree::Opaque { original, .. } => original.clone(),
-        Tree::Decoded { original, .. } if atomic(node) => original.clone(),
+        Tree::Opaque { original, .. } => original.to_string(),
+        Tree::Decoded { original, .. } if atomic(node) => original.to_string(),
         Tree::Decoded { decoded, .. } => value_string(decoded),
         Tree::Join(parts) => parts.iter().map(value_string).collect(),
         Tree::Object(_) | Tree::Array(_) => canonical_json(node),
     }
 }
 
-fn canonical_json(node: &Tree<String>) -> String {
+fn canonical_json(node: &Tree<NormText>) -> String {
     match node {
         Tree::Object(entries) => {
             let mut sorted: Vec<_> = entries.iter().collect();

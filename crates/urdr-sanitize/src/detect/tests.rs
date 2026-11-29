@@ -1,5 +1,4 @@
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use urdr_decode::unicode::normalize;
 
 use super::*;
 use crate::token::Widths;
@@ -12,9 +11,11 @@ fn detectors(config: &str) -> Detectors {
     Detectors::new(&Config::from_toml(config).unwrap()).unwrap()
 }
 
-/// The scan written out, tokens at 12 hex digits.
+/// The scan of `text` after the Unicode step written out, tokens at 12 hex
+/// digits.
 fn out(detectors: &Detectors, text: &str, key: Option<&str>) -> String {
-    let scan = detectors.scan(text, key, &tokens());
+    let key = key.map(NormText::new);
+    let scan = detectors.scan(&NormText::new(text), key.as_ref(), &tokens());
     let mut widths = Widths::default();
     for piece in &scan.pieces {
         if let Piece::Token(token) = piece {
@@ -265,9 +266,11 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
             .chars()
             .map(|c| char::from_u32(0x0660 + c.to_digit(10).unwrap()).unwrap())
             .collect();
-        assert_eq!(plain(&normalize(&card)), token("card", "4111111111111111"));
-        let phone = normalize("+\u{FF14}\u{FF19} 30 12345678").into_owned();
-        assert_eq!(plain(&phone), token("phone", "+493012345678"));
+        assert_eq!(plain(&card), token("card", "4111111111111111"));
+        assert_eq!(
+            plain("+\u{FF14}\u{FF19} 30 12345678"),
+            token("phone", "+493012345678")
+        );
     }
 }
 
@@ -287,7 +290,7 @@ mod rules {
     fn a_partial_overlap_merges_into_the_higher_category() {
         // The opaque run starts inside the email's top-level domain.
         let text = "a@example.com9f8e7d6c5b4a39281706aa";
-        let scan = detectors("").scan(text, None, &tokens());
+        let scan = detectors("").scan(&NormText::new(text), None, &tokens());
         assert_eq!(scan.merged, 1);
         assert_eq!(plain(text), token("email", text));
     }
@@ -438,7 +441,7 @@ mod nodes {
     use urdr_decode::tree;
 
     /// The first JWT or Basic node of a decoded text.
-    fn atomic(node: &Tree<String>) -> Option<&Tree<String>> {
+    fn atomic(node: &Tree<NormText>) -> Option<&Tree<NormText>> {
         match node {
             Tree::Decoded {
                 layer: Layer::Jwt | Layer::Basic,

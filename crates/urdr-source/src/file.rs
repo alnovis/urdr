@@ -11,6 +11,7 @@ use serde_json::error::Category;
 use urdr_config::pattern;
 use urdr_config::source::{FileFormat, FileSource as FileConfig};
 use urdr_model::message::Message;
+use urdr_model::norm::NormText;
 
 use crate::level::level;
 use crate::time::parse_time;
@@ -158,8 +159,7 @@ pub fn parse_lines(
                     "does not match the pattern and continues no message",
                 ));
             };
-            last.text.push('\n');
-            last.text.push_str(&line);
+            last.text = NormText::new(&format!("{}\n{line}", last.text));
             continue;
         };
         let group = |name: &str| caps.name(name).map(|m| m.as_str()).unwrap_or("");
@@ -168,12 +168,12 @@ pub fn parse_lines(
             .ok_or_else(|| error(time_column, "time not recognized"))?;
         messages.push(Message {
             time,
-            service: group("service").to_string(),
+            service: NormText::new(group("service")),
             level: caps
                 .name("level")
                 .map(|m| level(m.as_str()))
                 .unwrap_or_default(),
-            text: group("text").to_string(),
+            text: NormText::new(group("text")),
             fields: BTreeMap::new(),
         });
     }
@@ -325,7 +325,7 @@ mod tests {
     }
 
     fn texts(found: Vec<Message>) -> Vec<String> {
-        found.into_iter().map(|m| m.text).collect()
+        found.into_iter().map(|m| m.text.to_string()).collect()
     }
 
     #[test]

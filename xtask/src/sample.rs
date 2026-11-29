@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::Args as ClapArgs;
 use urdr_decode::tree::{self, Parsed};
+use urdr_model::norm::NormText;
 use urdr_model::tree::{OpaqueReason, Tree};
 use urdr_source::file::read_jsonl;
 
@@ -73,7 +74,7 @@ impl Counts {
     }
 }
 
-fn opaque(node: &Tree<String>, out: &mut BTreeMap<String, usize>) {
+fn opaque(node: &Tree<NormText>, out: &mut BTreeMap<String, usize>) {
     match node {
         Tree::Opaque { reason, .. } => {
             let name = match reason {

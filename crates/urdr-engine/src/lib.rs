@@ -187,8 +187,11 @@ impl<'p> Engine<'p> {
                     };
                     match target {
                         Some((row, _)) => {
-                            let stage = config.stage.as_ref().unwrap_or(&message.service);
-                            rows[row].stages.insert(event.message, stage.clone());
+                            let stage = config
+                                .stage
+                                .clone()
+                                .unwrap_or_else(|| message.service.to_string());
+                            rows[row].stages.insert(event.message, stage);
                             rows[row].messages.push(event.message);
                             rows[row].events.push(event);
                         }
@@ -236,7 +239,7 @@ impl<'p> Engine<'p> {
             columns: columns
                 .into_iter()
                 .map(|text| Raw {
-                    text,
+                    text: text.into(),
                     origin: Origin::Service,
                 })
                 .collect(),
@@ -299,12 +302,12 @@ impl<'p> Engine<'p> {
             .filter_map(|piece| match piece {
                 Piece::Text(text) => Some(Part::Text(text.to_string())),
                 Piece::Name("key") => Some(Part::Value(Raw {
-                    text: self.key.clone(),
+                    text: self.key.as_str().into(),
                     origin: Origin::Key,
                 })),
                 Piece::Name(name) => groups.get(name).map(|text| {
                     Part::Value(Raw {
-                        text: text.clone(),
+                        text: text.as_str().into(),
                         origin: Origin::Group(name.to_string()),
                     })
                 }),
@@ -369,6 +372,7 @@ fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw> {
             .into_iter()
             .map(|(group, text)| {
                 let origin = Origin::Group(group.clone());
+                let text = text.into();
                 (group, Raw { text, origin })
             })
             .collect(),
@@ -391,7 +395,7 @@ fn service_counts(messages: &[&Message]) -> Vec<ServiceCount<Raw>> {
         .into_iter()
         .map(|(service, messages)| ServiceCount {
             service: Raw {
-                text: service.to_string(),
+                text: service.into(),
                 origin: Origin::Service,
             },
             messages,

@@ -82,8 +82,15 @@ sanitized text and render.
 
 All in `urdr-model`, with no logic beyond construction and traversal.
 
-- `Message`: `time` (UTC), `service`, `level`, `text`, `fields`, as in
-  sources.md.
+- `NormText`: text after the Unicode step (obfuscation.md, "Pipeline",
+  step 1). Its only constructor normalizes, so a function that takes it
+  cannot receive text that skipped the step: the sanitizer takes
+  `NormText`, and only `urdr-decode` produces decoded layers. A part of
+  normalized text stays normalized; a join of parts (a label template and a
+  value) may compose characters, so detectors run on each value by its
+  origin, never on a finished label.
+- `Message`: `time` (UTC), `service` and `text` as `NormText`, normalized
+  when a source reads them, `level`, `fields`, as in sources.md.
 - `Tree<T>`: the result of parsing. Nodes are objects, arrays, text `T`,
   numbers, booleans, null and `Unparsed { kind, len }` for a payload that did
   not decode. Each node keeps the layers it came through (`url`, `b64`, `json`,
@@ -102,7 +109,7 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   type or category.
 - Message ids, two of them:
   - internal: a hash of the canonical content -- time in UTC nanoseconds,
-    service, level, text, and fields serialized with sorted keys and one
+    service and text as normalized, level, and fields serialized with sorted keys and one
     representation per value -- with a suffix by occurrence for identical
     messages. It only orders messages of equal time; after sorting, the
     engine, the report and row links refer to a message by its position,
@@ -135,9 +142,9 @@ its own. Everything else is a module.
 
 | Crate | Owns | Depends on | Must not depend on |
 |---|---|---|---|
-| `urdr-model` | Messages, trees, paths, `Report<T>`, ids | -- | any other crate of the workspace, network crates |
+| `urdr-model` | Messages, trees, paths, `Report<T>`, ids; Unicode normalization (`NormText`) | -- | any other crate of the workspace, network crates |
 | `urdr-config` | TOML schema of config, sources, profiles, categories, schemas; loading, merging, validation; JSON Schema | model | source, network crates |
-| `urdr-decode` | Unicode normalization; URL, JSON escapes, base64, JSON in text; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
+| `urdr-decode` | URL, JSON escapes, base64, JSON in text, normalizing every layer; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
 | `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
 | `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |
 | `urdr-engine` | Rules, rows and their messages, binding, expansion values, trace, checks, follow-up links | model, config, decode | sanitize, source, render, network crates |

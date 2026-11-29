@@ -2,31 +2,26 @@
 //! text after the Unicode step, cut to `MATCH_LIMIT`; values are reached by
 //! path through the decoded fields (profiles.md, "Regexes").
 
-use std::borrow::Cow;
 use std::cell::OnceCell;
 
 use urdr_config::path::Path;
-use urdr_decode::unicode::normalize;
 use urdr_model::message::Message;
+use urdr_model::norm::NormText;
 use urdr_model::tree::Tree;
 
 use crate::MATCH_LIMIT;
 
 pub(crate) struct Input<'m> {
     message: &'m Message,
-    normalized: Cow<'m, str>,
     matched: usize,
-    fields: OnceCell<Tree<String>>,
+    fields: OnceCell<Tree<NormText>>,
 }
 
 impl<'m> Input<'m> {
     pub(crate) fn new(message: &'m Message) -> Self {
-        let normalized = normalize(&message.text);
-        let matched = cut_at(&normalized);
         Self {
             message,
-            normalized,
-            matched,
+            matched: cut_at(&message.text),
             fields: OnceCell::new(),
         }
     }
@@ -37,11 +32,11 @@ impl<'m> Input<'m> {
 
     /// The text rules and the entity match.
     pub(crate) fn text(&self) -> &str {
-        &self.normalized[..self.matched]
+        &self.message.text[..self.matched]
     }
 
     pub(crate) fn cut(&self) -> bool {
-        self.matched < self.normalized.len()
+        self.matched < self.message.text.len()
     }
 
     /// A field of the message, or a value inside nested and decoded objects,
@@ -59,12 +54,14 @@ impl<'m> Input<'m> {
 }
 
 /// A node as it was written, after the Unicode step.
-fn source(node: &Tree<String>) -> Option<String> {
+fn source(node: &Tree<NormText>) -> Option<String> {
     match node {
-        Tree::Text(text) => Some(text.clone()),
+        Tree::Text(text) => Some(text.to_string()),
         Tree::Number(n) => Some(n.to_string()),
         Tree::Bool(b) => Some(b.to_string()),
-        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => Some(original.clone()),
+        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => {
+            Some(original.to_string())
+        }
         Tree::Join(parts) => parts.iter().map(source).collect(),
         Tree::Object(_) | Tree::Array(_) | Tree::Null => None,
     }
@@ -159,7 +156,7 @@ mod tests {
     #[test]
     fn text_is_normalized_and_cut() {
         let mut m = message(serde_json::json!({}));
-        m.text = format!("\u{FF14}{}", "a".repeat(MATCH_LIMIT));
+        m.text = format!("\u{FF14}{}", "a".repeat(MATCH_LIMIT)).into();
         let input = Input::new(&m);
         assert!(input.cut());
         assert!(input.text().starts_with('4'));

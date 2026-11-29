@@ -11,6 +11,7 @@ use urdr_config::config::Config;
 use urdr_config::profile::Profile;
 use urdr_decode::tree;
 use urdr_model::message::Message;
+use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, Piece};
 use urdr_sanitize::sanitize::{SafeKey, SafeNode, Sanitizer};
 use urdr_sanitize::token::Tokenizer;
@@ -118,7 +119,7 @@ fn profile_allowing(messages: &[Message]) -> Result<Profile, String> {
 /// Whether a detector takes the whole name, as it would a value.
 fn takes_whole(detectors: &Detectors, tokens: &Tokenizer, name: &str) -> bool {
     detectors
-        .scan(name, None, tokens)
+        .scan(&NormText::new(name), None, tokens)
         .pieces
         .iter()
         .any(|p| !matches!(p, Piece::Text(_)))

@@ -3,14 +3,14 @@ use serde_json::json;
 
 use super::*;
 
-fn t(s: &str) -> Tree<String> {
-    Tree::Text(s.to_string())
+fn t(s: &str) -> Tree<NormText> {
+    Tree::Text(NormText::new(s))
 }
 
-fn decoded(layer: Layer, original: &str, inner: Tree<String>) -> Tree<String> {
+fn decoded(layer: Layer, original: &str, inner: Tree<NormText>) -> Tree<NormText> {
     Tree::Decoded {
         layer,
-        original: original.to_string(),
+        original: NormText::new(original),
         decoded: Box::new(inner),
     }
 }
@@ -24,7 +24,7 @@ fn check(input: &str) -> Parsed {
     parsed
 }
 
-fn count_opaque(tree: &Tree<String>, reason: OpaqueReason) -> usize {
+fn count_opaque(tree: &Tree<NormText>, reason: OpaqueReason) -> usize {
     match tree {
         Tree::Opaque { reason: r, .. } => usize::from(*r == reason),
         Tree::Object(entries) => entries.iter().map(|(_, v)| count_opaque(v, reason)).sum(),
@@ -340,7 +340,7 @@ mod candidates {
                         &two,
                         Tree::Opaque {
                             reason: OpaqueReason::Depth,
-                            original: one,
+                            original: one.into(),
                         },
                     ),
                 ),
@@ -404,12 +404,12 @@ mod jwt {
         )
     }
 
-    fn header_tree() -> Tree<String> {
+    fn header_tree() -> Tree<NormText> {
         Tree::Object(vec![("alg".into(), t("HS256")), ("typ".into(), t("JWT"))])
     }
 
     /// The parts of a JWT found as the whole of `input`.
-    fn parts(input: &str) -> Vec<(String, Tree<String>)> {
+    fn parts(input: &str) -> Vec<(NormText, Tree<NormText>)> {
         match check(input).tree {
             Tree::Decoded {
                 layer: Layer::Jwt,
@@ -444,7 +444,7 @@ mod jwt {
                             "signature".into(),
                             Tree::Opaque {
                                 reason: OpaqueReason::Binary,
-                                original: signature,
+                                original: signature.into(),
                             },
                         ),
                     ]),
@@ -590,7 +590,7 @@ mod limits {
                 &encoded,
                 Tree::Opaque {
                     reason: OpaqueReason::Limit,
-                    original: long
+                    original: long.into()
                 }
             )
         );

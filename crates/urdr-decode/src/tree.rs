@@ -13,7 +13,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::Value;
 use urdr_model::tree::{Layer, OpaqueReason, Tree};
 
-use crate::unicode::normalize;
+use urdr_model::norm::NormText;
 
 /// Layers decoded on one path; a payload found below them is opaque.
 pub const MAX_DEPTH: usize = 3;
@@ -38,7 +38,7 @@ const URL_SAFE: GeneralPurpose = GeneralPurpose::new(&alphabet::URL_SAFE, BASE64
 /// A decoded text or value with what the decoder saw on the way.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parsed {
-    pub tree: Tree<String>,
+    pub tree: Tree<NormText>,
     /// One entry per base64 run that decoded to binary bytes: its printable
     /// runs, for the header counts only. Such a run stays text in `tree`.
     pub binary: Vec<Vec<String>>,
@@ -70,7 +70,7 @@ pub fn fields(fields: &BTreeMap<String, Value>) -> Parsed {
     let tree = Tree::Object(
         fields
             .iter()
-            .map(|(k, v)| (normalize(k).into_owned(), json(v, 0, &mut ctx)))
+            .map(|(k, v)| (NormText::new(k), json(v, 0, &mut ctx)))
             .collect(),
     );
     Parsed {
@@ -95,15 +95,15 @@ impl Ctx {
     }
 }
 
-fn opaque(reason: OpaqueReason, original: &str) -> Tree<String> {
+fn opaque(reason: OpaqueReason, original: &str) -> Tree<NormText> {
     Tree::Opaque {
         reason,
-        original: original.to_string(),
+        original: NormText::new(original),
     }
 }
 
-fn decode(text: &str, depth: usize, ctx: &mut Ctx) -> Tree<String> {
-    let text = normalize(text);
+fn decode(text: &str, depth: usize, ctx: &mut Ctx) -> Tree<NormText> {
+    let text = NormText::new(text);
     let decoded = if depth > 0 { text.len() } else { 0 };
     if !ctx.spend(1, decoded) {
         return opaque(OpaqueReason::Limit, &text);
@@ -134,7 +134,7 @@ fn decode(text: &str, depth: usize, ctx: &mut Ctx) -> Tree<String> {
 
 /// Text between JSON payloads: escaped JSON as a whole, else URL, JWT and
 /// base64 runs inside it.
-fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<String>>) {
+fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<NormText>>) {
     if text.is_empty() {
         return;
     }
@@ -176,7 +176,7 @@ fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<Stri
 
 /// A URL stretch, a JWT or a printable base64 run at the start of `rest`,
 /// with its length.
-fn candidate(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<String>, usize)> {
+fn candidate(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<NormText>, usize)> {
     let url = rest.find(url_end).unwrap_or(rest.len());
     match percent_decoded(&rest[..url]) {
         Some(Some(decoded)) => {
@@ -235,7 +235,7 @@ fn word_char(c: char) -> bool {
 
 /// Basic credentials: a base64 run that decodes to printable text with a
 /// `:`, as one layer kept whole.
-fn basic(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<String>, usize)> {
+fn basic(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<NormText>, usize)> {
     let run = base64_run(rest);
     let credentials = printable(&base64_decoded(&rest[..run])?)?;
     if !credentials.contains(':') {
@@ -243,25 +243,25 @@ fn basic(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<String>, usize
     }
     let tree = layer(Layer::Basic, &rest[..run], depth, |_| {
         ctx.spend(1, credentials.len());
-        Tree::Text(credentials)
+        Tree::Text(NormText::new(&credentials))
     });
     Some((tree, run))
 }
 
 /// Appends text, merged with a text part just before it.
-fn push_text(parts: &mut Vec<Tree<String>>, text: &str) {
+fn push_text(parts: &mut Vec<Tree<NormText>>, text: &str) {
     if text.is_empty() {
         return;
     }
     match parts.last_mut() {
-        Some(Tree::Text(last)) => last.push_str(text),
-        _ => parts.push(Tree::Text(text.to_string())),
+        Some(Tree::Text(last)) => *last = NormText::new(&format!("{last}{text}")),
+        _ => parts.push(Tree::Text(NormText::new(text))),
     }
 }
 
-fn join(mut parts: Vec<Tree<String>>) -> Tree<String> {
+fn join(mut parts: Vec<Tree<NormText>>) -> Tree<NormText> {
     match parts.len() {
-        0 => Tree::Text(String::new()),
+        0 => Tree::Text(NormText::default()),
         1 => parts.remove(0),
         _ => Tree::Join(parts),
     }
@@ -272,26 +272,26 @@ fn layer(
     layer: Layer,
     original: &str,
     depth: usize,
-    inner: impl FnOnce(usize) -> Tree<String>,
-) -> Tree<String> {
+    inner: impl FnOnce(usize) -> Tree<NormText>,
+) -> Tree<NormText> {
     if depth >= MAX_DEPTH {
         return opaque(OpaqueReason::Depth, original);
     }
     Tree::Decoded {
         layer,
-        original: original.to_string(),
+        original: NormText::new(original),
         decoded: Box::new(inner(depth + 1)),
     }
 }
 
-fn json(value: &Value, depth: usize, ctx: &mut Ctx) -> Tree<String> {
+fn json(value: &Value, depth: usize, ctx: &mut Ctx) -> Tree<NormText> {
     if !ctx.spend(1, 0) {
         return opaque(OpaqueReason::Limit, &value.to_string());
     }
     match value {
         Value::Object(map) => Tree::Object(
             map.iter()
-                .map(|(k, v)| (normalize(k).into_owned(), json(v, depth, ctx)))
+                .map(|(k, v)| (NormText::new(k), json(v, depth, ctx)))
                 .collect(),
         ),
         Value::Array(items) => Tree::Array(items.iter().map(|v| json(v, depth, ctx)).collect()),
@@ -367,12 +367,12 @@ fn jwt_at(text: &str) -> Option<(usize, Value)> {
 
 /// The parts of a JWT; a part that does not decode is opaque, and the
 /// object stays a JWT.
-fn jwt_parts(original: &str, header: &Value, depth: usize, ctx: &mut Ctx) -> Tree<String> {
+fn jwt_parts(original: &str, header: &Value, depth: usize, ctx: &mut Ctx) -> Tree<NormText> {
     let mut segments = original.splitn(3, '.').skip(1);
     let payload = segments.next().unwrap_or_default();
     let signature = segments.next().unwrap_or_default();
     let payload = if payload.is_empty() {
-        Tree::Text(String::new())
+        Tree::Text(NormText::default())
     } else {
         match URL_SAFE.decode(payload) {
             Err(_) => opaque(OpaqueReason::Unparsed(Layer::Base64), payload),
@@ -386,7 +386,7 @@ fn jwt_parts(original: &str, header: &Value, depth: usize, ctx: &mut Ctx) -> Tre
         }
     };
     let signature = if signature.is_empty() {
-        Tree::Text(String::new())
+        Tree::Text(NormText::default())
     } else if URL_SAFE.decode(signature).is_ok() {
         opaque(OpaqueReason::Binary, signature)
     } else {

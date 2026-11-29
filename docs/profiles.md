@@ -292,6 +292,21 @@ payloads (unescaped JSON, base64, URL encoding) are reached only through
 paths, never by these patterns. Decoding added to the pipeline therefore
 never shifts what a pattern matches.
 
+The Unicode step changes three things a raw log can show differently:
+
+- hidden characters are gone: control characters (newline and tab stay),
+  bidi controls and zero-width characters, so `41<zero-width space>8`
+  matches `\d+` as `418`;
+- the text is in NFKC: full-width `ABC` is `ABC`, the ligature `fi` is
+  `fi`, a superscript `2` is `2`, a Roman numeral `XII` (one character) is
+  the three letters `XII`;
+- every decimal digit of any script is its ASCII digit, so `\d`, `[0-9]`
+  and the `int` type all behave alike, and the key `1042` matches `1042`
+  written in Arabic-Indic digits.
+
+A match that surprises against the raw log usually comes from one of
+these.
+
 ## Tools for profile authors
 
 This is where outside users come in, so it gets its own tooling:

@@ -243,7 +243,7 @@ fn key(row: &RowState, group: &str, types: &BTreeMap<String, GroupType>) -> Opti
 
 fn raw(row: &RowState, group: &str) -> Option<Raw> {
     row.values.get(group).map(|text| Raw {
-        text: text.clone(),
+        text: text.as_str().into(),
         origin: Origin::Group(group.to_string()),
     })
 }

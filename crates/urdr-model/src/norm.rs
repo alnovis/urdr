@@ -1,8 +1,102 @@
-//! The Unicode step of the pipeline (obfuscation.md, "Pipeline", step 1).
+//! `NormText`: text after the Unicode step of the pipeline (obfuscation.md,
+//! "Pipeline", step 1). It can only be built by normalizing, so a function
+//! that takes it cannot be handed text that skipped the step.
+//!
+//! A part of normalized text keeps no hidden character and only ASCII
+//! digits. Joining parts (a label template and a group value) can compose
+//! characters, so detectors run on each value by its origin, never on a
+//! finished label.
 
 use std::borrow::Cow;
+use std::fmt;
+use std::ops::{Deref, Range};
 
+use serde::{Deserialize, Deserializer};
 use unicode_normalization::UnicodeNormalization;
+
+/// Text without control characters (newline and tab kept), bidi controls
+/// and zero-width characters, in NFKC, with every decimal digit of any
+/// script written as its ASCII digit.
+#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NormText(String);
+
+/// Written like a string, so reports read the same as before the type.
+impl fmt::Debug for NormText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl NormText {
+    pub fn new(text: &str) -> Self {
+        Self(normalize(text).into_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// A part of this text, by byte range at char boundaries.
+    pub fn slice(&self, range: Range<usize>) -> Self {
+        Self(self.0[range].to_string())
+    }
+}
+
+impl Deref for NormText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for NormText {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for NormText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<&str> for NormText {
+    fn from(text: &str) -> Self {
+        Self::new(text)
+    }
+}
+
+impl From<String> for NormText {
+    fn from(text: String) -> Self {
+        Self::new(&text)
+    }
+}
+
+impl PartialEq<str> for NormText {
+    fn eq(&self, other: &str) -> bool {
+        self.0 == other
+    }
+}
+
+impl PartialEq<String> for NormText {
+    fn eq(&self, other: &String) -> bool {
+        &self.0 == other
+    }
+}
+
+impl PartialEq<&str> for NormText {
+    fn eq(&self, other: &&str) -> bool {
+        self.0 == *other
+    }
+}
+
+impl<'de> Deserialize<'de> for NormText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::new(&String::deserialize(deserializer)?))
+    }
+}
 
 /// The first code point of every run of ten decimal digits (Unicode `Nd`);
 /// a digit's value is its distance from the start of its run. Checked
@@ -17,10 +111,8 @@ const DIGIT_ZEROS: &[u32] = &[
     0x1D7D8, 0x1D7E2, 0x1D7EC, 0x1D7F6, 0x1E140, 0x1E2F0, 0x1E4F0, 0x1E5F1, 0x1E950, 0x1FBF0,
 ];
 
-/// Control characters (newline and tab kept), bidi controls and zero-width
-/// characters removed; then NFKC; then every decimal digit of any script
-/// written as its ASCII digit. Plain ASCII text comes back borrowed.
-pub fn normalize(text: &str) -> Cow<'_, str> {
+/// Plain ASCII text comes back borrowed.
+fn normalize(text: &str) -> Cow<'_, str> {
     if text
         .bytes()
         .all(|b| (0x20..0x7f).contains(&b) || b == b'\n' || b == b'\t')
@@ -102,27 +194,47 @@ mod tests {
             ("\u{FF14}\u{FF11}", "41"),
             ("\u{1D7DC}", "4"),
         ] {
-            assert_eq!(normalize(text), expected, "{text}");
+            assert_eq!(NormText::new(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn digit_like_characters_follow_nfkc_only() {
+        // Superscript and circled digits are NFKC compatibility forms of
+        // digits; a Roman numeral (Nl) decomposes to Latin letters.
+        for (text, expected) in [
+            ("\u{00B2}", "2"),
+            ("\u{2460}", "1"),
+            ("\u{216B}", "XII"),
+            ("\u{0663}", "3"),
+        ] {
+            assert_eq!(NormText::new(text), expected, "{text}");
         }
     }
 
     #[test]
     fn hidden_characters_go_and_nfkc_applies() {
         assert_eq!(
-            normalize("ali\u{200B}ce@exa\u{202E}mple.com\u{7}"),
+            NormText::new("ali\u{200B}ce@exa\u{202E}mple.com\u{7}"),
             "alice@example.com"
         );
         assert_eq!(
-            normalize("\u{FF1C}email:000000000000\u{FF1E}"),
+            NormText::new("\u{FF1C}email:000000000000\u{FF1E}"),
             "<email:000000000000>"
         );
-        assert_eq!(normalize("line\n\tindented"), "line\n\tindented");
-        assert_eq!(normalize("\u{FB01}le"), "file");
+        assert_eq!(NormText::new("line\n\tindented"), "line\n\tindented");
+        assert_eq!(NormText::new("\u{FB01}le"), "file");
     }
 
     #[test]
     fn ascii_text_is_borrowed() {
         assert!(matches!(normalize("Order parsed {\n}"), Cow::Borrowed(_)));
         assert!(matches!(normalize("caf\u{E9}"), Cow::Owned(_)));
+    }
+
+    #[test]
+    fn deserializing_normalizes() {
+        let text: NormText = serde_json::from_str("\"a\\u200bb\"").unwrap();
+        assert_eq!(text, "ab");
     }
 }

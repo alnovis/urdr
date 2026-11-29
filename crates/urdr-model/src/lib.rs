@@ -5,6 +5,7 @@
 
 pub mod id;
 pub mod message;
+pub mod norm;
 pub mod raw;
 pub mod report;
 pub mod tree;

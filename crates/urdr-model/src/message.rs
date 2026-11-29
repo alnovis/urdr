@@ -4,6 +4,8 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::norm::NormText;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -20,10 +22,10 @@ pub enum Level {
 #[serde(deny_unknown_fields)]
 pub struct Message {
     pub time: Timestamp,
-    pub service: String,
+    pub service: NormText,
     #[serde(default)]
     pub level: Level,
-    pub text: String,
+    pub text: NormText,
     #[serde(default)]
     pub fields: BTreeMap<String, Value>,
 }

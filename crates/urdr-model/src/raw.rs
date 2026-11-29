@@ -1,10 +1,12 @@
 //! Strings of the analysis lane.
 
+use crate::norm::NormText;
+
 /// A raw string with its origin. The sanitizer needs the origin to apply a
 /// group's type or category (profiles.md, "Group values in output").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Raw {
-    pub text: String,
+    pub text: NormText,
     pub origin: Origin,
 }
 

@@ -17,7 +17,8 @@ unsanitized value does not compile.
 
 For every message and every string that reaches output:
 
-1. **Unicode.** NFKC; every decimal digit of any script (Unicode `Nd`)
+1. **Unicode** (`NormText` in `urdr-model`, whose only constructor does it).
+   NFKC; every decimal digit of any script (Unicode `Nd`)
    replaced by its ASCII digit; control characters (except newline and tab),
    bidi and zero-width characters removed. This comes first: a hidden
    character splits a value so that no detector matches it, and removing the

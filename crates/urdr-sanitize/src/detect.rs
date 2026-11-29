@@ -12,6 +12,7 @@ use phonenumber::country;
 use regex::Regex;
 use urdr_config::config::{Canonical, Checksum, Config};
 use urdr_config::pattern;
+use urdr_model::norm::NormText;
 use urdr_model::tree::{Layer, Tree};
 
 use crate::canonical;
@@ -211,7 +212,7 @@ impl Detectors {
 
     /// Escapes forged tokens, finds values and replaces them; `key` is the
     /// requested key, written as `<key>` where a value equals it.
-    pub fn scan(&self, text: &str, key: Option<&str>, tokens: &Tokenizer) -> Scan {
+    pub fn scan(&self, text: &NormText, key: Option<&NormText>, tokens: &Tokenizer) -> Scan {
         let text = escape_forged(text);
         let kinds = self.kinds();
         let mut hits = Vec::new();
@@ -652,7 +653,7 @@ fn secrets(text: &str) -> Vec<(usize, usize)> {
 
 /// The one token of a node that is replaced whole: a JWT or Basic
 /// credentials. Its parts are never looked at.
-pub fn node_token(node: &Tree<String>, tokens: &Tokenizer) -> Option<Token> {
+pub fn node_token(node: &Tree<NormText>, tokens: &Tokenizer) -> Option<Token> {
     match node {
         Tree::Decoded {
             layer: Layer::Jwt,
