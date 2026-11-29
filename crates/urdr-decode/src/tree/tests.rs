@@ -532,6 +532,43 @@ mod jwt {
     }
 }
 
+mod basic {
+    use super::*;
+
+    #[test]
+    fn basic_credentials_are_one_layer_before_decoding() {
+        // "user:pass", which no detector would catch once decoded.
+        assert_eq!(
+            check("Authorization: Basic dXNlcjpwYXNz").tree,
+            Tree::Join(vec![
+                t("Authorization: Basic "),
+                decoded(Layer::Basic, "dXNlcjpwYXNz", t("user:pass")),
+            ])
+        );
+        assert_eq!(
+            text("auth=basic  dXNlcjpwYXNz").tree.layers(),
+            [Layer::Basic]
+        );
+    }
+
+    #[test]
+    fn the_word_basic_alone_does_not_make_credentials() {
+        // No colon inside, binary bytes, not base64, or a longer word.
+        let no_colon = PADDED.encode("username");
+        for input in [
+            format!("basic {no_colon}"),
+            "basic configuration".to_string(),
+            "basic auth".to_string(),
+            "nonbasic dXNlcjpwYXNz".to_string(),
+        ] {
+            assert!(
+                !text(&input).tree.layers().contains(&Layer::Basic),
+                "{input}"
+            );
+        }
+    }
+}
+
 mod limits {
     use super::*;
 

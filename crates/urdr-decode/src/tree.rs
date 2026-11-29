@@ -150,7 +150,12 @@ fn plain_part(text: &str, depth: usize, ctx: &mut Ctx, parts: &mut Vec<Tree<Stri
         let rest = &text[i..];
         let at_start = text[..i].chars().next_back().is_none_or(|c| !word(c));
         if at_start {
-            let found = candidate(rest, depth, ctx);
+            let found = if after_basic(&text[..i]) {
+                basic(rest, depth, ctx)
+            } else {
+                None
+            }
+            .or_else(|| candidate(rest, depth, ctx));
             if let Some((tree, len)) = found {
                 push_text(parts, &text[plain..i]);
                 parts.push(tree);
@@ -212,6 +217,35 @@ fn candidate(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<String>, u
             None
         }
     }
+}
+
+/// Whether `before` ends with the word `basic` and spaces.
+fn after_basic(before: &str) -> bool {
+    let word = before.trim_end();
+    if word.len() == before.len() || word.len() < 5 || !word.is_char_boundary(word.len() - 5) {
+        return false;
+    }
+    let (head, tail) = word.split_at(word.len() - 5);
+    tail.eq_ignore_ascii_case("basic") && head.chars().next_back().is_none_or(|c| !word_char(c))
+}
+
+fn word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Basic credentials: a base64 run that decodes to printable text with a
+/// `:`, as one layer kept whole.
+fn basic(rest: &str, depth: usize, ctx: &mut Ctx) -> Option<(Tree<String>, usize)> {
+    let run = base64_run(rest);
+    let credentials = printable(&base64_decoded(&rest[..run])?)?;
+    if !credentials.contains(':') {
+        return None;
+    }
+    let tree = layer(Layer::Basic, &rest[..run], depth, |_| {
+        ctx.spend(1, credentials.len());
+        Tree::Text(credentials)
+    });
+    Some((tree, run))
 }
 
 /// Appends text, merged with a text part just before it.

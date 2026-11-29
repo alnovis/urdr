@@ -106,7 +106,10 @@ epoch_key = HMAC-SHA256(master, epoch_id)
   `urd reveal` refuses a token of another version and names both versions.
   The version is not part of the key derivation: that would change every
   token on every bump, including tokens of categories whose canonical form
-  stayed the same, and tokens in tickets would all break at once.
+  stayed the same, and tokens in tickets would all break at once. Phone
+  numbers are parsed with the `phonenumber` crate and its built-in metadata,
+  pinned to one version: raising it can change which numbers are found and
+  their E.164 form, so every raise decides whether `N` goes up.
 - **Forged tokens.** A string in the source text that looks like a token is
   rewritten so it cannot be mistaken for one: `<email:000000000000>` becomes
   `<!email:000000000000>`; no real token starts with `<!`. A literal `<key>`
@@ -140,7 +143,7 @@ works only while the backend keeps the messages.
 
 | Category | Where it is caught |
 |---|---|
-| email, phone, card number (Luhn), IBAN (mod-97), JWT, bearer token, connection string | Anywhere, including free text and decoded bodies |
+| email, phone, card number (Luhn), IBAN (mod-97), JWT, bearer and basic credentials, connection string, secret after a key name, IP address | Anywhere, including free text and decoded bodies |
 | opaque high-entropy strings | Anywhere |
 | config categories (regex, optional checksum) | Anywhere |
 | names, postal addresses | Not in free text (no NER); in structure by a category on a field, or by dropping fields and keys that are not allowed |
@@ -159,6 +162,53 @@ so patterns use ASCII digits (`[0-9]`, or `\d` with Unicode off), and
 canonical forms and checksums see the same digits the patterns matched.
 `char::to_digit(10)` knows ASCII only, which is one more reason to convert in
 step 1 and not in each category.
+
+### Built-in detectors
+
+In priority order; credentials come first because they hold the shapes of
+other categories (`postgres://u:p@host` holds something like an email):
+
+| # | Category | Matches | Token covers | Canonical form |
+|---|---|---|---|---|
+| 1 | `jwt` | three base64url segments, the first starting with `eyJ` | the whole JWT | none |
+| 2 | `bearer` | `bearer` or `basic`, spaces, a value of 16 characters or more | the value; the word stays | none |
+| 3 | `connection` | a URL with a password in its userinfo, the user possibly empty (`redis://:pass@host`) | `user:pass@host`; scheme and path stay | none |
+| 4 | `secret` | a value after a secret key name and `=` or `:` (see below) | the value; the key stays | none |
+| 5 | `email` | Unicode letters and digits around `@` and a dotted domain | the address | lower case |
+| 6 | `iban` | an IBAN, grouped by spaces or not, passing mod 97 | the IBAN | upper case, letters and digits |
+| 7 | `card` | 13 to 19 digits, plain or grouped by spaces or dashes, passing Luhn | the number | digits |
+| 8 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
+| 9 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
+| 10 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
+| 11 | `opaque` | 20 characters or more of `[A-Za-z0-9+/_-]` with up to two `=` at the end, or a UUID; not all digits; hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the string | none |
+
+- **Phone.** A number with `+` that `phonenumber` finds valid, needing no
+  region; or a number in a phone shape: groups `(3) 3-2-2`, `(3) 3-4`,
+  `3 3 4`, `3-3-4`, `3.3.4`, `3 3 2 2` or `3-3-2-2` with one separator kind,
+  optionally after one digit and a separator; or, with `phone_region`, a
+  number starting with the region's national prefix that `phonenumber` finds
+  valid for the region. Detection never depends on `phone_region`; the
+  region only improves the canonical form. `1042-7-418-0001` has no phone
+  shape and is not a phone.
+- **Secret key names:** `password`, `passwd`, `pwd`, `secret`, `api_key`,
+  `apikey`, `access_token`, `token`; a key matches when, lower-cased and
+  with `-` read as `_`, it equals a name or ends with `_` and a name
+  (`db_password`, `client_secret`, `refresh_token`). In free text the value
+  after such a key is a `secret`; in a tree, see "No exemptions per field".
+- **IP.** Internal addresses become tokens too, and so do version numbers
+  of four parts up to 255; both cost readability only, and the links stay.
+- **Overlaps.** A match inside one of higher priority is dropped. A match
+  that overlaps one only partly is merged with it into one token of the
+  higher category over the joined string, so no tail of either is left in
+  clear; the header counts such merges.
+- **The requested key.** A match whose canonical value equals the canonical
+  value of the key under the same category is written as `<key>` (see "The
+  requested key").
+- **Forged tokens** are escaped before detection by syntax, not by the
+  known categories: `<name:hex12>` and `<name:hex16>` for any category name
+  (`[a-z][a-z0-9_]{0,31}`, in any case), `<key>` and `<invalid>`.
+- **Turned off** categories (`disable`) are not searched; `opaque` cannot be
+  turned off.
 
 ## Checksum primitives
 
@@ -281,6 +331,11 @@ algorithms.
   stays a JWT: an empty signature (`alg: none`), a damaged payload or
   signature does not lose the classification. The sanitizer replaces the
   whole JWT with one token and never shows its parts.
+- **Basic credentials:** the word `basic` (in any case) and spaces before a
+  base64 run, as in an `Authorization` header. Decoding would turn
+  `dXNlcjpwYXNz` into `user:pass`, which no category catches; so the run is
+  one layer, kept with its original, and the sanitizer replaces it with one
+  `bearer` token, the same token the text detector gives it.
 
 No other composite format is recognized until one is needed; JWE is not.
 
@@ -331,6 +386,12 @@ A field cannot be marked as not sensitive to switch detectors off: a card
 number that lands in such a field would pass in clear, and the mark would be
 the hole. Detectors run on allowed fields too. A false positive costs
 readability only: an ID shown as a token still links across messages.
+
+For the same reason a value under a secret key name (see "Built-in
+detectors") becomes a `secret` token even on an allowed path: in decoded
+JSON the detector sees `hunter2` alone, without the `password` key that
+the text pattern needs, and an allow rule such as `body.*` would let it
+through.
 
 ## Schema-described payloads
 
@@ -506,7 +567,7 @@ class = "contact"
 - **Names.** A category name is a lower-case letter, then up to 31
   lower-case letters, digits or `_`: it is printed in tokens. The names of
   built-in categories (`email`, `phone`, `card`, `iban`, `jwt`, `bearer`,
-  `connection`, `opaque`) and the marks the output writes (`key`, `invalid`,
+  `connection`, `secret`, `ip`, `opaque`) and the marks the output writes (`key`, `invalid`,
   `start`) are reserved. The list of built-in names is part of the stability
   promise: a new built-in category arrives only in a minor version, with a
   note in the changelog, and a config whose category takes its name then
@@ -522,8 +583,8 @@ a category nobody declared is an error.
 the server asks a person for the key (mcp.md, "Sensitive keys"). `contact`
 is plain contact data, asked in a dialog; `credential` is a secret or a
 payment detail, asked only on a server page. Built-in classes are fixed:
-email and phone are `contact`; card number, IBAN, JWT, bearer token and
-connection string are `credential`. A config category is `credential` unless
+email, phone and IP address are `contact`; card number, IBAN, JWT, bearer
+token, connection string and secret are `credential`. A config category is `credential` unless
 it says otherwise, so a doubt closes the cheaper path.
 
 ## Check: the canary fixture

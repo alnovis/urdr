@@ -39,6 +39,8 @@ pub enum Layer {
     Json,
     /// A JWT: an object of `header`, `payload` and `signature`.
     Jwt,
+    /// Basic credentials after the word `basic`: `user:pass` in base64.
+    Basic,
     Proto,
     Tlv,
 }

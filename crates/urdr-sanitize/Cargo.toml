@@ -10,10 +10,16 @@ repository.workspace = true
 
 [dependencies]
 getrandom.workspace = true
+base64.workspace = true
 hmac.workspace = true
+phonenumber.workspace = true
+regex.workspace = true
 sha2.workspace = true
 urdr-config.workspace = true
 urdr-model.workspace = true
+
+[dev-dependencies]
+urdr-decode.workspace = true
 
 [lints]
 workspace = true

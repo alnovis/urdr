@@ -19,6 +19,8 @@ pub const BUILT_IN: &[&str] = &[
     "jwt",
     "bearer",
     "connection",
+    "secret",
+    "ip",
     "opaque",
 ];
 

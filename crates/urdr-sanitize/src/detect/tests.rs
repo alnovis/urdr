@@ -1,0 +1,380 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use urdr_decode::unicode::normalize;
+
+use super::*;
+use crate::token::Widths;
+
+fn tokens() -> Tokenizer {
+    Tokenizer::new(b"master", [7; 8])
+}
+
+fn detectors(config: &str) -> Detectors {
+    Detectors::new(&Config::from_toml(config).unwrap()).unwrap()
+}
+
+/// The scan written out, tokens at 12 hex digits.
+fn out(detectors: &Detectors, text: &str, key: Option<&str>) -> String {
+    let scan = detectors.scan(text, key, &tokens());
+    let mut widths = Widths::default();
+    for piece in &scan.pieces {
+        if let Piece::Token(token) = piece {
+            widths.add(token);
+        }
+    }
+    scan.pieces
+        .iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text.to_string(),
+            Piece::Token(token) => widths.text(token).to_string(),
+            Piece::Key => "<key>".into(),
+        })
+        .collect()
+}
+
+fn plain(text: &str) -> String {
+    out(&detectors(""), text, None)
+}
+
+/// The token a value gets, written out.
+fn token(category: &str, canonical: &str) -> String {
+    let token = tokens().token(category, canonical);
+    let mut widths = Widths::default();
+    widths.add(&token);
+    widths.text(&token).to_string()
+}
+
+fn jwt() -> String {
+    format!(
+        "{}.{}.{}",
+        URL_SAFE_NO_PAD.encode(br#"{"alg":"HS256"}"#),
+        URL_SAFE_NO_PAD.encode(br#"{"sub":"u-1"}"#),
+        URL_SAFE_NO_PAD.encode(b"\x01\x02signature")
+    )
+}
+
+mod categories {
+    use super::*;
+
+    #[test]
+    fn jwt_whole() {
+        let jwt = jwt();
+        assert_eq!(
+            plain(&format!("t={jwt};")),
+            format!("t={};", token("jwt", &jwt))
+        );
+        let five = format!("{jwt}.YWJj.YWJj");
+        assert!(!plain(&five).contains("<jwt:"));
+    }
+
+    #[test]
+    fn bearer_and_basic_values() {
+        let value = "abcDEF123456ghiJKL789";
+        assert_eq!(
+            plain(&format!("Authorization: Bearer {value}")),
+            format!("Authorization: Bearer {}", token("bearer", value))
+        );
+        assert_eq!(
+            plain("Authorization: Basic dXNlcjpwYXNz"),
+            format!("Authorization: Basic {}", token("bearer", "dXNlcjpwYXNz"))
+        );
+        assert_eq!(plain("a basic configuration"), "a basic configuration");
+        // A JWT after Bearer is a JWT.
+        let jwt = jwt();
+        assert_eq!(
+            plain(&format!("Bearer {jwt}")),
+            format!("Bearer {}", token("jwt", &jwt))
+        );
+    }
+
+    #[test]
+    fn connection_credentials_and_host() {
+        assert_eq!(
+            plain("dsn postgres://app:s3cret@db.internal:5432/orders?ssl=1"),
+            format!(
+                "dsn postgres://{}/orders?ssl=1",
+                token("connection", "app:s3cret@db.internal:5432")
+            )
+        );
+        assert_eq!(
+            plain("redis://:pass@cache/0"),
+            format!("redis://{}/0", token("connection", ":pass@cache"))
+        );
+    }
+
+    #[test]
+    fn secret_after_a_key_name() {
+        assert_eq!(
+            plain("login ok password=hunter2 next"),
+            format!("login ok password={} next", token("secret", "hunter2"))
+        );
+        assert_eq!(
+            plain(r#"{"db_password": "pw1", "x_api_key": "k1"}"#),
+            format!(
+                r#"{{"db_password": "{}", "x_api_key": "{}"}}"#,
+                token("secret", "pw1"),
+                token("secret", "k1")
+            )
+        );
+        assert_eq!(plain("tokens 3 left"), "tokens 3 left");
+    }
+
+    #[test]
+    fn email_with_letters_of_any_script() {
+        // A Cyrillic letter in the domain: a homoglyph of Latin "a".
+        let address = "alice@ex\u{430}mple.com";
+        assert_eq!(
+            plain(&format!("to {address}.")),
+            format!("to {}.", token("email", address))
+        );
+        assert_eq!(
+            plain("Alice@Example.COM"),
+            token("email", "alice@example.com")
+        );
+    }
+
+    #[test]
+    fn iban_with_mod97() {
+        assert_eq!(
+            plain("pay GB82 WEST 1234 5698 7654 32 now"),
+            format!("pay {} now", token("iban", "GB82WEST12345698765432"))
+        );
+        // A failed checksum is no IBAN; the string is still opaque.
+        assert_eq!(
+            plain("GB82WEST12345698765433"),
+            token("opaque", "GB82WEST12345698765433")
+        );
+    }
+
+    #[test]
+    fn card_with_luhn() {
+        assert_eq!(
+            plain("card 4111 1111 1111 1111 ok"),
+            format!("card {} ok", token("card", "4111111111111111"))
+        );
+        assert_eq!(plain("id 4111111111111112"), "id 4111111111111112");
+    }
+
+    #[test]
+    fn phone_shapes_and_never_bare_digits() {
+        assert_eq!(
+            plain("call +49 30 12345678"),
+            format!("call {}", token("phone", "+493012345678"))
+        );
+        for shaped in [
+            "(913) 555-12-34",
+            "8 (913) 555-12-34",
+            "913 555 1234",
+            "913-555-12-34",
+            "913.555.1234",
+        ] {
+            assert!(
+                plain(&format!("tel {shaped}")).starts_with("tel <phone:"),
+                "{shaped}"
+            );
+        }
+        for not_phone in ["1042-7-418-0001", "order 9135551234", "v 913-555-1234-5"] {
+            assert_eq!(plain(not_phone), not_phone);
+        }
+    }
+
+    #[test]
+    fn phone_region_adds_national_numbers_and_e164() {
+        let de = detectors("phone_region = \"DE\"");
+        assert_eq!(
+            out(&de, "ring 03012345678", None),
+            format!("ring {}", token("phone", "+493012345678"))
+        );
+        assert_eq!(plain("ring 03012345678"), "ring 03012345678");
+        // A shaped number without the region keeps its digits.
+        assert_eq!(plain("030 123 4567"), token("phone", "0301234567"));
+    }
+
+    #[test]
+    fn ip_addresses() {
+        assert_eq!(
+            plain("from 10.0.0.12 via 2001:DB8::1"),
+            format!(
+                "from {} via {}",
+                token("ip", "10.0.0.12"),
+                token("ip", "2001:db8::1")
+            )
+        );
+        for not_ip in ["999.1.1.1", "v1.2.3.4.5", "fmt::Display", "at 12:30:45"] {
+            assert_eq!(plain(not_ip), not_ip);
+        }
+    }
+
+    #[test]
+    fn config_category_with_value_group_and_checksum() {
+        let tax = detectors(
+            r#"
+[[category]]
+name = "tax_id"
+regex = 'TAX\s*(?P<value>[0-9]{10})'
+checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, remap = { 10 = 0 }, at = 9 }] }
+"#,
+        );
+        let expected = token("tax_id", "1234567894");
+        assert_eq!(out(&tax, "TAX 1234567894", None), format!("TAX {expected}"));
+        assert_eq!(out(&tax, "TAX1234567894", None), format!("TAX{expected}"));
+        assert_eq!(out(&tax, "TAX 1234567895", None), "TAX 1234567895");
+    }
+
+    #[test]
+    fn opaque_strings() {
+        let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b";
+        assert_eq!(plain(hash), token("opaque", hash));
+        let uuid = "123e4567-e89b-12d3-a456-426614174000";
+        assert_eq!(plain(uuid), token("opaque", uuid));
+        assert_eq!(
+            plain("user_id=Xk9mQ2vL8pR4tY7wZ1nB3"),
+            format!("user_id={}", token("opaque", "Xk9mQ2vL8pR4tY7wZ1nB3"))
+        );
+        for readable in [
+            "NullPointerException in OrderServiceImpl",
+            "12345678901234567890123",
+        ] {
+            assert_eq!(plain(readable), readable);
+        }
+    }
+
+    #[test]
+    fn digits_of_other_scripts_after_the_unicode_step() {
+        // Arabic-Indic and full-width digits.
+        let card: String = "4111111111111111"
+            .chars()
+            .map(|c| char::from_u32(0x0660 + c.to_digit(10).unwrap()).unwrap())
+            .collect();
+        assert_eq!(plain(&normalize(&card)), token("card", "4111111111111111"));
+        let phone = normalize("+\u{FF14}\u{FF19} 30 12345678").into_owned();
+        assert_eq!(plain(&phone), token("phone", "+493012345678"));
+    }
+}
+
+mod rules {
+    use super::*;
+
+    #[test]
+    fn a_match_inside_a_higher_one_is_dropped() {
+        // The email shape inside the connection string goes with it.
+        assert_eq!(
+            plain("smtp://bob:pw@mail.example.com"),
+            format!("smtp://{}", token("connection", "bob:pw@mail.example.com"))
+        );
+    }
+
+    #[test]
+    fn a_partial_overlap_merges_into_the_higher_category() {
+        // The opaque run starts inside the email's top-level domain.
+        let text = "a@example.com9f8e7d6c5b4a39281706aa";
+        let scan = detectors("").scan(text, None, &tokens());
+        assert_eq!(scan.merged, 1);
+        assert_eq!(plain(text), token("email", text));
+    }
+
+    #[test]
+    fn the_requested_key_is_written_as_key() {
+        assert_eq!(
+            out(
+                &detectors(""),
+                "from alice@example.com to bob@example.com",
+                Some("Alice@Example.com")
+            ),
+            format!("from <key> to {}", token("email", "bob@example.com"))
+        );
+    }
+
+    #[test]
+    fn forged_tokens_are_escaped_by_syntax() {
+        assert_eq!(
+            plain("<email:000000000000> <foo_1:0123456789abcdef> <KEY> <invalid> <b:12>"),
+            "<!email:000000000000> <!foo_1:0123456789abcdef> <!KEY> <!invalid> <b:12>"
+        );
+    }
+
+    #[test]
+    fn turned_off_categories_are_not_searched() {
+        let off = detectors("disable = [\"email\", \"ip\"]");
+        assert!(!off.named().contains(&"email"));
+        assert_eq!(
+            out(&off, "alice@example.com 10.0.0.1", None),
+            "alice@example.com 10.0.0.1"
+        );
+        assert_eq!(off.named().last(), Some(&"opaque"));
+    }
+
+    #[test]
+    fn an_unknown_region_is_refused() {
+        let config = Config::from_toml("phone_region = \"QQ\"").unwrap();
+        assert_eq!(
+            Detectors::new(&config).err().as_deref(),
+            Some("phone_region: 'QQ' is not a region")
+        );
+    }
+
+    #[test]
+    fn secret_key_names() {
+        for secret in [
+            "password",
+            "DB_PASSWORD",
+            "client-secret",
+            "refresh_token",
+            "x_api_key",
+            "apikey",
+        ] {
+            assert!(is_secret_key(secret), "{secret}");
+        }
+        for other in ["tokens", "passwordless", "token_count", "user"] {
+            assert!(!is_secret_key(other), "{other}");
+        }
+    }
+}
+
+mod nodes {
+    use super::*;
+    use urdr_decode::tree;
+
+    /// The first JWT or Basic node of a decoded text.
+    fn atomic(node: &Tree<String>) -> Option<&Tree<String>> {
+        match node {
+            Tree::Decoded {
+                layer: Layer::Jwt | Layer::Basic,
+                ..
+            } => Some(node),
+            Tree::Decoded { decoded, .. } => atomic(decoded),
+            Tree::Join(parts) | Tree::Array(parts) => parts.iter().find_map(atomic),
+            Tree::Object(entries) => entries.iter().find_map(|(_, v)| atomic(v)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_jwt_node_gives_the_text_detectors_token() {
+        let jwt = jwt();
+        let decoded = tree::text(&format!("Bearer {jwt}")).tree;
+        let node = atomic(&decoded).unwrap();
+        let from_node = node_token(node, &tokens()).unwrap();
+        let mut widths = Widths::default();
+        widths.add(&from_node);
+        assert_eq!(widths.text(&from_node).to_string(), token("jwt", &jwt));
+        assert_eq!(plain(&jwt), token("jwt", &jwt));
+    }
+
+    #[test]
+    fn a_basic_node_gives_the_text_detectors_token() {
+        let decoded = tree::text("Authorization: Basic dXNlcjpwYXNz").tree;
+        let node = atomic(&decoded).unwrap();
+        let from_node = node_token(node, &tokens()).unwrap();
+        let mut widths = Widths::default();
+        widths.add(&from_node);
+        assert_eq!(
+            format!("Authorization: Basic {}", widths.text(&from_node)),
+            plain("Authorization: Basic dXNlcjpwYXNz")
+        );
+    }
+
+    #[test]
+    fn other_nodes_are_not_replaced_whole() {
+        assert_eq!(node_token(&Tree::Text("x".into()), &tokens()), None);
+    }
+}
