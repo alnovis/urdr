@@ -377,6 +377,7 @@ dependencies = [
  "urdr-config",
  "urdr-decode",
  "urdr-model",
+ "urdr-source",
 ]
 
 [[package]]

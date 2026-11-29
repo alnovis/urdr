@@ -12,6 +12,7 @@ repository.workspace = true
 urdr-config.workspace = true
 urdr-decode.workspace = true
 urdr-model.workspace = true
+urdr-source.workspace = true
 
 [lints]
 workspace = true
