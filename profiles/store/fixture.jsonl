@@ -1,0 +1,21 @@
+{"time":"2026-11-25T10:00:00Z","service":"order-api","level":"warn","text":"Store state not found for store 1042"}
+{"time":"2026-11-25T10:03:58Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\ntillId: 7\nreceiptNumber: \"417\"\npaymentType: 1\ntotal: 1200\npaymentId: \"pay-71\"\n}"}
+{"time":"2026-11-25T10:03:58.080Z","service":"dedup-worker","level":"info","text":"accepted 1042_7_417"}
+{"time":"2026-11-25T10:03:59.100Z","service":"ledger-etl","level":"info","text":"stored receipt 1042_7_417"}
+{"time":"2026-11-25T10:04:00Z","service":"dedup-worker","level":"info","text":"accepted 11042_7_417, another store"}
+{"time":"2026-11-25T10:04:12Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\ntillId: 7\nreceiptNumber: \"418\"\npaymentType: 1\ntotal: 1500\npaymentId: \"pay-77\"\n}"}
+{"time":"2026-11-25T10:04:13.200Z","service":"dedup-worker","level":"info","text":"order is deduplicated: 1042_7_418"}
+{"time":"2026-11-25T10:04:14Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\ntillId: 7\nreceiptNumber: \"418\"\npaymentType: 1\ntotal: 1600\npaymentId: \"pay-77\"\n}"}
+{"time":"2026-11-25T10:04:14.900Z","service":"ledger-etl","level":"info","text":"stored receipt 1042_7_418"}
+{"time":"2026-11-25T10:04:15.500Z","service":"ledger-etl","level":"info","text":"Ignoring message from 7 receipt 418 is already processed"}
+{"time":"2026-11-25T10:05:00Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\ntillId: 7\nreceiptNumber: \"421\"\npaymentType: 2\ntotal: 900\n}"}
+{"time":"2026-11-25T10:05:00.100Z","service":"order-api","level":"warn","text":"Store state not found for store 1042"}
+{"time":"2026-11-25T10:05:00.200Z","service":"order-api","level":"warn","text":"Validation warning, order 1042_7_421\nwarning: [{12:3:sum mismatch}, {14:1:no tax line}]"}
+{"time":"2026-11-25T10:05:07Z","service":"ledger-etl","level":"info","text":"stored receipt 1042_7_421"}
+{"time":"2026-11-25T10:05:30Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\ntillId: 7\nreceiptNumber: \"422\"\npaymentType: 1\ntotal: 450\n}"}
+{"time":"2026-11-25T10:05:59Z","service":"ledger-etl","level":"info","text":"stored receipt 1042_8_5"}
+{"time":"2026-11-25T10:06:00Z","service":"order-api","level":"info","text":"Order parsed. Order: REFUND {\nreceiptNumber: \"5\"\npaymentType: 3\ntotal: 300\n}"}
+{"time":"2026-11-25T10:06:00.500Z","service":"dedup-worker","level":"info","text":"order is deduplicated: 1042_8_5"}
+{"time":"2026-11-25T10:07:00Z","service":"ledger-etl","level":"info","text":"Ignoring message from 9 receipt 999 is already processed"}
+{"time":"2026-11-25T10:07:05Z","service":"ledger-etl","level":"error","text":"database timeout while storing a batch"}
+{"time":"2026-11-25T10:07:10Z","service":"dedup-worker","level":"warn","text":"queue lag 3s"}

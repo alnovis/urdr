@@ -1,0 +1,116 @@
+key = '^\d{1,20}$'
+example = "1042"
+search = [{ contains = "{key}" }, { prefix = "{key}_" }]
+stages = ["order-api", "dedup-worker", "ledger-etl"]
+correlate = ["email", "phone"]
+links = [{ group = "payment_id", profile = "payments" }]
+layout = ["rows", "trace", "row_links", "checks", "services"]
+
+[entity]
+pattern = '{key}_(?P<till>\d+)_(?P<seq>\d+)'
+boundary = '[0-9_]'
+
+[row]
+identity = ["till", "seq"]
+required = ["seq"]
+create = "origin"
+backfill = ["till"]
+filters = ["till"]
+filter_search = { till = { prefix = "{key}_{till}_" } }
+
+[types]
+seq = "int"
+till = "int"
+payment = "int"
+total = "int"
+tag = "int"
+code = "int"
+detail = "text"
+
+[[rule]]
+service = "order-api"
+match = '^Order parsed\. Order: (?P<kind>\w+) \{'
+role = "origin"
+fields.seq = '(?m)^receiptNumber: "?(\d+)'
+fields.till = '(?m)^tillId: "?(\d+)'
+fields.payment = '(?m)^paymentType: "?(\d+)'
+fields.total = '(?m)^total: "?(\d+)'
+fields.payment_id = '(?m)^paymentId: "?([A-Za-z0-9-]+)'
+
+[[rule]]
+service = "order-api"
+match = '^Store state not found'
+bind = "follows"
+outcome = "note"
+label = "store state not found"
+
+[[rule]]
+service = "order-api"
+match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
+each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
+bind = "follows"
+outcome = "note"
+category = "warning"
+label = "warning {tag}:{code} {detail}"
+
+[[rule]]
+service = "dedup-worker"
+match = 'order is deduplicated'
+bind = "entity"
+outcome = "rejected"
+label = "order is deduplicated"
+
+[[rule]]
+service = "ledger-etl"
+match = '^Ignoring message from \d+ receipt (?P<seq>\d+) is already processed'
+bind = "group"
+outcome = "rejected"
+label = "receipt is already processed"
+
+[[check]]
+kind = "duplicate"
+value = "seq"
+group_by = "till"
+compare = ["kind", "payment", "total"]
+title = "Repeated receipt numbers"
+
+[[check]]
+kind = "gaps"
+value = "seq"
+group_by = "till"
+title = "Gaps in receipt numbering"
+
+[[check]]
+kind = "category"
+category = "warning"
+title = "order-api warnings"
+
+[[check]]
+kind = "missing"
+from = "order-api"
+to = "ledger-etl"
+
+[[check]]
+kind = "latency"
+from = "order-api"
+to = "ledger-etl"
+max = "5s"
+
+[[column]]
+title = "Till"
+value = "{till}"
+default = "till unknown"
+
+[[column]]
+title = "Payment"
+value = "{payment}"
+format.enum = { 1 = "card", 2 = "cash", 3 = "voucher" }
+
+[[column]]
+title = "Total"
+value = "{total}"
+format.money = 2
+
+[[column]]
+title = "Order ID"
+value = "{key}_{till}_{seq}"

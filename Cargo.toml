@@ -23,6 +23,7 @@ urdr-source = { path = "crates/urdr-source", version = "0.1.0" }
 
 getrandom = "0.4.3"
 hmac = "0.12.1"
+insta = "1.49.0"
 jiff = { version = "1.0.3", features = ["serde"] }
 regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
