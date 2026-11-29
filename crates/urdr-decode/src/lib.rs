@@ -5,4 +5,5 @@
 //! Depends on `urdr-model` and `urdr-config`. Must not depend on
 //! `urdr-sanitize` or `urdr-source`.
 
+pub mod tree;
 pub mod unicode;

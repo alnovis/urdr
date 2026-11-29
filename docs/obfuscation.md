@@ -27,9 +27,12 @@ For every message and every string that reaches output:
 2. **Decode** URL encoding, JSON string escapes, JSON inside text and base64
    candidates (see "Decoding candidates"), up to depth 3, with step 1 repeated
    after every layer: `%E2%80%8B` becomes a zero-width character only after
-   decoding. Payloads that need a schema are decoded only by a rule's binding,
-   see "Schema-described payloads". A payload that does not decode, and
-   anything still decodable past depth 3, becomes an `<opaque>` node.
+   decoding. Composite formats are recognized before their parts are decoded,
+   at every level (see "Composite formats"). Payloads that need a schema are
+   decoded only by a rule's binding, see "Schema-described payloads". A
+   payload that does not decode, anything still decodable past depth 3, and
+   anything left when the limits run out (see "Limits") becomes an
+   `<opaque>` node.
 3. **Forged tokens** in text nodes are escaped (see "Tokens"). No real token
    exists yet at this point, so everything that looks like one is forged.
 4. **Allowlist** over the tree: structured fields and JSON keys pass only if
@@ -48,6 +51,19 @@ touch them. Strings from the analysis lane -- group values in labels, service
 names, values in checks -- go through steps 1, 3 and 5, and a group value
 also obeys its declared type or category (profiles.md, "Group values in
 output").
+
+### Invariants
+
+1. Decoding reveals structure; it does not classify sensitivity. Detectors
+   classify, the sanitizer applies the disclosure policy.
+2. Structural recognition precedes generic decoding, and runs again on every
+   decoded representation.
+3. Decoding keeps what detectors need: the original stays in the raw tree
+   until classification and sanitizing are done.
+4. Successful decoding never weakens the classification of the original: a
+   recognized credential is replaced whole, whatever its decoded parts hold.
+5. Running out of a resource limit never discloses raw data.
+6. Original representations never reach output.
 
 ## Tokens
 
@@ -197,6 +213,50 @@ form does not turn ordinary words into garbage. Turning every binary result into
 alone gave about 28 000 occurrences the entropy rule does not catch, mostly
 short identifiers in three fields; whether such a field may pass is the
 allow-list's question, not a global rule's.
+
+The forms accepted, decoded by the `base64` and `percent-encoding` crates
+under the rules above:
+
+- **base64:** the standard or the URL-safe alphabet, never both in one run;
+  padded or not, and when padded, to a multiple of 4; trailing bits must be
+  zero. A run may start right after `=` or `.`, so values of `key=value` and
+  parts of dotted strings are tried.
+- **URL encoding:** a stretch without whitespace, quotes or brackets holding
+  at least one `%XX`. Every `%` in it must start a valid `%XX`, and the bytes
+  must be UTF-8; otherwise the whole stretch is `<opaque>`, never partly
+  decoded. `+` stays `+`: this is percent-encoding, not
+  `application/x-www-form-urlencoded`, and reading `+` as a space would
+  break base64 inside it.
+- **JSON string escapes:** a piece of text outside JSON that holds `\"` or
+  `\uXXXX` is unescaped as a whole; other backslashes stay, so Windows paths
+  are untouched. Escapes inside a JSON string belong to that string and are
+  not a layer.
+
+## Composite formats
+
+A format made of several encoded parts is recognized before its parts are
+decoded, so detectors see it whole rather than as pieces, and recognition
+runs again on every decoded representation (a JWT inside URL encoding,
+base64 or a JSON string is found). Recognition only keeps the structure; it
+does not decide sensitivity, does not check signatures and does not limit
+algorithms.
+
+- **JWT** (JWS compact form): three base64url segments joined by `.`, the
+  first decoding to a JSON object with an `alg` key. It is one layer; its
+  parts are the header and payload as JSON trees and the signature as
+  `<opaque>`. A part that does not decode is `<opaque>` too, and the object
+  stays a JWT: an empty signature (`alg: none`), a damaged payload or
+  signature does not lose the classification. The sanitizer replaces the
+  whole JWT with one token and never shows its parts.
+
+No other composite format is recognized until one is needed; JWE is not.
+
+## Limits
+
+Decoding one message text, or the fields of one message, stops at depth 3,
+10 000 nodes, or 1 MiB of work, counting decoded bytes and the bytes read by
+attempts to parse JSON. Past a limit, everything still to be decoded becomes
+`<opaque>`: running out never passes a raw payload on.
 
 ## Allow-list paths
 

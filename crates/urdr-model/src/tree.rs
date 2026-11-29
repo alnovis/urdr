@@ -37,6 +37,8 @@ pub enum Layer {
     Escape,
     Base64,
     Json,
+    /// A JWT: an object of `header`, `payload` and `signature`.
+    Jwt,
     Proto,
     Tlv,
 }
@@ -47,6 +49,10 @@ pub enum OpaqueReason {
     Depth,
     /// A payload of this layer that did not decode.
     Unparsed(Layer),
+    /// Decoded, and binary by nature, such as the signature of a JWT.
+    Binary,
+    /// Left when the decoding limits ran out.
+    Limit,
 }
 
 impl<T> Tree<T> {
