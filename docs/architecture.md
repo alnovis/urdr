@@ -155,7 +155,7 @@ its own. Everything else is a module.
 | `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
 | `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |
 | `urdr-engine` | Rules, rows and their messages, binding, expansion values, trace, checks, follow-up links | model, config, decode | sanitize, source, render, network crates |
-| `urdr-render` | Section order, budget, truncation lines, data blocks, message cards | model, sanitize | engine, source, network crates |
+| `urdr-render` | Section order, column templates and check titles from the profile, budget, truncation lines, data blocks, message cards; builds no `SafeText` from text of its own | model, sanitize, config (reads the profile) | engine, source, network crates |
 | `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; key store | all of the above | `rmcp`, `clap` |
 | `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
 | `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off | app, mcp, config | -- |

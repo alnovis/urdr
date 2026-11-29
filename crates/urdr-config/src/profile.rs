@@ -198,28 +198,41 @@ pub enum Check {
         group_by: Option<String>,
         #[serde(default)]
         compare: Vec<ConfigText>,
-        title: Option<String>,
+        title: Option<ConfigText>,
     },
     Gaps {
         value: String,
         group_by: Option<String>,
-        title: Option<String>,
+        title: Option<ConfigText>,
     },
     Category {
-        category: String,
-        title: Option<String>,
+        category: ConfigText,
+        title: Option<ConfigText>,
     },
     Missing {
-        from: String,
-        to: String,
-        title: Option<String>,
+        from: ConfigText,
+        to: ConfigText,
+        title: Option<ConfigText>,
     },
     Latency {
-        from: String,
-        to: String,
+        from: ConfigText,
+        to: ConfigText,
         max: Delay,
-        title: Option<String>,
+        title: Option<ConfigText>,
     },
+}
+
+impl Check {
+    /// The check's own title, when the profile gives one.
+    pub fn title(&self) -> Option<&ConfigText> {
+        match self {
+            Check::Duplicate { title, .. }
+            | Check::Gaps { title, .. }
+            | Check::Category { title, .. }
+            | Check::Missing { title, .. }
+            | Check::Latency { title, .. } => title.as_ref(),
+        }
+    }
 }
 
 /// A duration written as `500ms`, `5s` or `2m`.
@@ -251,16 +264,16 @@ impl TryFrom<String> for Delay {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Column {
-    pub title: String,
-    pub value: String,
-    pub default: Option<String>,
+    pub title: ConfigText,
+    pub value: ConfigText,
+    pub default: Option<ConfigText>,
     pub format: Option<Format>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
-    Enum(BTreeMap<String, String>),
+    Enum(BTreeMap<String, ConfigText>),
     Money(u8),
 }
 
@@ -451,11 +464,29 @@ impl Profile {
                 Check::Category { category, .. } => {
                     printed.push((format!("{at} category"), category.as_str()));
                 }
-                _ => {}
+                Check::Missing { from, to, .. } | Check::Latency { from, to, .. } => {
+                    printed.push((format!("{at} from"), from.as_str()));
+                    printed.push((format!("{at} to"), to.as_str()));
+                }
+                Check::Gaps { .. } => {}
+            }
+            if let Some(title) = check.title() {
+                printed.push((format!("{at} title"), title.as_str()));
             }
         }
         for link in &self.links {
             printed.push(("links".to_string(), link.profile.as_str()));
+        }
+        for column in &self.columns {
+            let at = format!("column '{}'", column.title);
+            printed.push((format!("{at} title"), column.title.as_str()));
+            printed.push((format!("{at} value"), column.value.as_str()));
+            if let Some(default) = &column.default {
+                printed.push((format!("{at} default"), default.as_str()));
+            }
+            if let Some(Format::Enum(labels)) = &column.format {
+                printed.extend(labels.values().map(|l| (format!("{at} enum"), l.as_str())));
+            }
         }
         printed
     }

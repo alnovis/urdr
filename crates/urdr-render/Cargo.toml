@@ -9,8 +9,16 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+jiff.workspace = true
+urdr-config.workspace = true
 urdr-model.workspace = true
 urdr-sanitize.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+serde_json.workspace = true
+urdr-decode.workspace = true
+urdr-engine.workspace = true
 
 [lints]
 workspace = true

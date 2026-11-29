@@ -1,0 +1,611 @@
+//! The `timeline` response (mcp.md, "Output"): header, then checks, trace,
+//! rows, row links and services in that fixed order, which is also the
+//! order they give way to the budget.
+
+use jiff::{SignedDuration, Timestamp};
+use urdr_config::profile::{Check, Format, Profile, Section as Layout};
+use urdr_config::template;
+use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
+use urdr_sanitize::report::{SafeReport, SafeValue};
+use urdr_sanitize::safe::SafeText;
+use urdr_sanitize::safe_format;
+use urdr_sanitize::token::Widths;
+
+use crate::text::{delay, duration, joined, padded, time, value, width};
+
+/// What a `timeline` page shows.
+pub struct Timeline<'a> {
+    /// The header lines, built by the app (handle, epoch, key, window).
+    pub header: SafeText,
+    pub report: &'a SafeReport,
+    pub profile: &'a Profile,
+    /// The handle number, for continuation hints (`h3`).
+    pub handle: usize,
+    pub window: (Timestamp, Timestamp),
+    /// The first row shown in the trace and rows.
+    pub offset: usize,
+    /// The most characters of the response.
+    pub budget: usize,
+}
+
+type SafeRow = Row<SafeValue, SafeText>;
+type SafeEvent = Event<SafeValue, SafeText>;
+
+/// A section before the budget: its lines, and for row sections the rows
+/// they show, so a cut can say where to continue.
+struct Section {
+    title: &'static str,
+    lines: Vec<SafeText>,
+    /// Header lines that stay when rows are cut (the table head).
+    head: usize,
+    /// For each line after the head, the row it belongs to.
+    rows: Option<Vec<usize>>,
+}
+
+pub fn timeline(page: &Timeline) -> SafeText {
+    let widths = widths(page.report);
+    let shown =
+        |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
+    let mut sections = Vec::new();
+    if shown(Layout::Checks) {
+        sections.push(checks(page, &widths));
+    }
+    if shown(Layout::Trace) {
+        sections.push(trace(page, &widths));
+    }
+    if shown(Layout::Rows) {
+        sections.push(rows(page, &widths));
+    }
+    if shown(Layout::RowLinks) {
+        sections.push(row_links(page, &widths));
+    }
+    if shown(Layout::Services) {
+        sections.push(services(page, &widths));
+    }
+    budgeted(page, sections)
+}
+
+/// Every token of the report, so each is written at the width of this
+/// response.
+fn widths(report: &SafeReport) -> Widths {
+    let mut widths = Widths::default();
+    let mut add = |v: &SafeValue| match v {
+        SafeValue::Token(token) => widths.add(token),
+        SafeValue::Text { pieces, .. } => {
+            for piece in pieces {
+                if let urdr_sanitize::detect::Piece::Token(token) = piece {
+                    widths.add(token);
+                }
+            }
+        }
+        _ => {}
+    };
+    let report = &report.report;
+    report.columns.iter().for_each(&mut add);
+    let events = report
+        .rows
+        .iter()
+        .flat_map(|r| &r.events)
+        .chain(&report.unattached);
+    for row in &report.rows {
+        row.values.values().for_each(&mut add);
+    }
+    for event in events {
+        for part in &event.label {
+            if let Part::Value(v) = part {
+                add(v);
+            }
+        }
+    }
+    for finding in &report.findings {
+        match finding {
+            Finding::Duplicate { group, value, .. } => {
+                group.iter().for_each(&mut add);
+                add(value);
+            }
+            Finding::Gaps { group, .. } => group.iter().for_each(&mut add),
+            _ => {}
+        }
+    }
+    report.links.iter().for_each(|l| add(&l.value));
+    report.services.iter().for_each(|s| add(&s.service));
+    widths
+}
+
+fn row_id(row: usize) -> SafeText {
+    safe_format!("r", SafeText::from(row + 1))
+}
+
+fn row_list(rows: &[usize]) -> SafeText {
+    joined(rows.iter().map(|&r| row_id(r)), ", ")
+}
+
+fn label(event: &SafeEvent, widths: &Widths) -> SafeText {
+    let mut out = SafeText::default();
+    for part in &event.label {
+        match part {
+            Part::Text(text) => out.push(text),
+            Part::Value(v) => out.push(&value(v, widths)),
+        }
+    }
+    out
+}
+
+fn event_ref(report: &SafeReport, at: &EventRef, widths: &Widths) -> SafeText {
+    let (row, event) = match *at {
+        EventRef::Row { row, event } => (Some(row), &report.report.rows[row].events[event]),
+        EventRef::Unattached(i) => (None, &report.report.unattached[i]),
+    };
+    let row = row.map_or(SafeText::literal("unattached"), row_id);
+    safe_format!(
+        row,
+        " ",
+        SafeText::from(event.message),
+        " ",
+        label(event, widths),
+        ambiguous(event)
+    )
+}
+
+fn ambiguous(event: &SafeEvent) -> SafeText {
+    if event.ambiguous {
+        SafeText::literal(" (ambiguous)")
+    } else {
+        SafeText::default()
+    }
+}
+
+/// The check's own title, else one by its kind.
+fn title(profile: &Profile, check: usize, fallback: &'static str) -> SafeText {
+    match profile.checks.get(check) {
+        Some(check) => match (check.title(), check) {
+            (Some(title), _) => SafeText::from(title.clone()),
+            (None, Check::Category { category, .. }) => SafeText::from(category.clone()),
+            (None, _) => SafeText::literal(fallback),
+        },
+        None => SafeText::literal(fallback),
+    }
+}
+
+fn stages(profile: &Profile, check: usize) -> (SafeText, SafeText) {
+    match profile.checks.get(check) {
+        Some(Check::Missing { from, to, .. } | Check::Latency { from, to, .. }) => {
+            (SafeText::from(from.clone()), SafeText::from(to.clone()))
+        }
+        _ => (SafeText::default(), SafeText::default()),
+    }
+}
+
+fn checks(page: &Timeline, widths: &Widths) -> Section {
+    let report = page.report;
+    let profile = page.profile;
+    let lines = report
+        .report
+        .findings
+        .iter()
+        .map(|finding| match finding {
+            Finding::Duplicate {
+                check,
+                group,
+                value: repeated,
+                rows,
+                differ,
+            } => {
+                let group = group.as_ref().map_or(SafeText::default(), |g| {
+                    safe_format!(" (", value(g, widths), ")")
+                });
+                let differ = if differ.is_empty() {
+                    SafeText::default()
+                } else {
+                    safe_format!("; differ: ", joined(differ.iter().cloned(), ", "))
+                };
+                safe_format!(
+                    title(profile, *check, "Duplicates"),
+                    ": ",
+                    value(repeated, widths),
+                    group,
+                    " in ",
+                    row_list(rows),
+                    differ
+                )
+            }
+            Finding::Gaps {
+                check,
+                group,
+                missing,
+            } => {
+                let ranges = joined(
+                    missing.iter().map(|&(a, b)| {
+                        let (a, b) = (as_i64(a), as_i64(b));
+                        if a == b {
+                            SafeText::from(a)
+                        } else {
+                            safe_format!(SafeText::from(a), "..", SafeText::from(b))
+                        }
+                    }),
+                    ", ",
+                );
+                let group = group.as_ref().map_or(SafeText::default(), |g| {
+                    safe_format!(" (", value(g, widths), ")")
+                });
+                safe_format!(title(profile, *check, "Gaps"), ": missing ", ranges, group)
+            }
+            Finding::Category { check, events } => safe_format!(
+                title(profile, *check, "Category"),
+                ": ",
+                joined(events.iter().map(|e| event_ref(report, e, widths)), "; ")
+            ),
+            Finding::Missing { check, rows } => {
+                let (from, to) = stages(profile, *check);
+                safe_format!(
+                    title(profile, *check, "Missing"),
+                    ": ",
+                    row_list(rows),
+                    " reached ",
+                    from,
+                    ", not ",
+                    to
+                )
+            }
+            Finding::Latency {
+                check,
+                row,
+                delay: d,
+            } => {
+                let (from, to) = stages(profile, *check);
+                let max = match profile.checks.get(*check) {
+                    Some(Check::Latency { max, .. }) => SignedDuration::try_from(max.0)
+                        .map_or(SafeText::default(), |m| {
+                            safe_format!(" (max ", duration(m), ")")
+                        }),
+                    _ => SafeText::default(),
+                };
+                safe_format!(
+                    title(profile, *check, "Latency"),
+                    ": ",
+                    row_id(*row),
+                    " ",
+                    from,
+                    " -> ",
+                    to,
+                    " ",
+                    delay(*d),
+                    max
+                )
+            }
+            Finding::Rejected { events } => safe_format!(
+                "Rejected: ",
+                joined(events.iter().map(|e| event_ref(report, e, widths)), "; ")
+            ),
+            Finding::Levels { errors, warnings } => safe_format!(
+                "Errors and warnings: errors ",
+                SafeText::from(errors.len()),
+                ", warnings ",
+                SafeText::from(warnings.len()),
+                ", next: messages(h",
+                SafeText::from(page.handle),
+                ", level=error)"
+            ),
+        })
+        .collect();
+    Section {
+        title: "Checks",
+        lines,
+        head: 0,
+        rows: None,
+    }
+}
+
+fn as_i64(n: i128) -> i64 {
+    i64::try_from(n).unwrap_or(if n < 0 { i64::MIN } else { i64::MAX })
+}
+
+fn cell(cell: &Cell) -> SafeText {
+    match cell {
+        Cell::Absent => SafeText::literal("-"),
+        Cell::Start => SafeText::literal("start"),
+        Cell::Seen {
+            delay: d,
+            rejected: true,
+        } => safe_format!("rejected ", delay(*d)),
+        Cell::Seen {
+            delay: d,
+            rejected: false,
+        } => delay(*d),
+    }
+}
+
+/// A table with its columns padded to their widest cell.
+fn table(rows: Vec<Vec<SafeText>>) -> Vec<SafeText> {
+    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..columns)
+        .map(|c| {
+            rows.iter()
+                .filter_map(|r| r.get(c))
+                .map(width)
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    rows.into_iter()
+        .map(|row| {
+            let last = row.len().saturating_sub(1);
+            let cells = row.into_iter().enumerate().map(|(i, text)| {
+                if i == last {
+                    text
+                } else {
+                    padded(&text, widths[i])
+                }
+            });
+            joined(cells, "  ")
+        })
+        .collect()
+}
+
+fn visible<'r>(page: &Timeline<'r>) -> impl Iterator<Item = (usize, &'r SafeRow)> {
+    page.report.report.rows.iter().enumerate().skip(page.offset)
+}
+
+fn trace(page: &Timeline, widths: &Widths) -> Section {
+    let dated = crate::text::dated(page.window);
+    let mut head = vec![SafeText::literal("row"), SafeText::literal("received")];
+    head.extend(page.report.report.columns.iter().map(|c| value(c, widths)));
+    let mut table_rows = vec![head];
+    let mut owners = Vec::new();
+    for (i, row) in visible(page) {
+        let mut line = vec![row_id(i), time(row.start, dated)];
+        line.extend(row.cells.iter().map(cell));
+        table_rows.push(line);
+        owners.push(i);
+    }
+    Section {
+        title: "Trace",
+        lines: table(table_rows),
+        head: 1,
+        rows: Some(owners),
+    }
+}
+
+/// One column of one row by its template: text of the profile and values
+/// by their types, with the column's format; its default when the template
+/// found no value at all.
+fn column(column: &urdr_config::profile::Column, row: &SafeRow, widths: &Widths) -> SafeText {
+    let mut out = SafeText::default();
+    let mut found = false;
+    let mut names = false;
+    for part in template::parts(&column.value) {
+        match part {
+            template::Part::Text(text) => out.push(&SafeText::from(text)),
+            template::Part::Name(name) if name == "key" => {
+                names = true;
+                found = true;
+                out.push(&SafeText::literal("<key>"));
+            }
+            template::Part::Name(name) => {
+                names = true;
+                let Some(raw) = row.values.get(&name) else {
+                    continue;
+                };
+                if matches!(raw, SafeValue::Omitted) {
+                    continue;
+                }
+                found = true;
+                let formatted = match &column.format {
+                    Some(Format::Money(places)) => raw.clone().money(*places),
+                    Some(Format::Enum(labels)) => raw.clone().map_enum(labels),
+                    None => raw.clone(),
+                };
+                out.push(&value(&formatted, widths));
+            }
+        }
+    }
+    match (&column.default, names && !found) {
+        (Some(default), true) => SafeText::from(default.clone()),
+        (None, true) => SafeText::default(),
+        _ => out,
+    }
+}
+
+fn outcome(outcome: Outcome) -> SafeText {
+    SafeText::literal(match outcome {
+        Outcome::Passed => "passed",
+        Outcome::Rejected => "rejected",
+        Outcome::Note => "note",
+    })
+}
+
+fn rows(page: &Timeline, widths: &Widths) -> Section {
+    let profile = page.profile;
+    let mut head = vec![SafeText::literal("row")];
+    head.extend(
+        profile
+            .columns
+            .iter()
+            .map(|c| SafeText::from(c.title.clone())),
+    );
+    let mut table_rows = vec![head];
+    let mut owners = Vec::new();
+    let mut events = Vec::new();
+    for (i, row) in visible(page) {
+        let mut line = vec![row_id(i)];
+        line.extend(profile.columns.iter().map(|c| column(c, row, widths)));
+        table_rows.push(line);
+        owners.push(i);
+        events.push(
+            row.events
+                .iter()
+                .map(|e| {
+                    safe_format!(
+                        "  ",
+                        SafeText::from(e.message),
+                        " ",
+                        outcome(e.outcome),
+                        " ",
+                        label(e, widths),
+                        ambiguous(e)
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
+    let mut lines = Vec::new();
+    let mut line_rows = Vec::new();
+    let mut laid = table(table_rows).into_iter();
+    lines.extend(laid.next());
+    for ((row_line, row), row_events) in laid.zip(owners).zip(events) {
+        lines.push(row_line);
+        line_rows.push(row);
+        for event in row_events {
+            lines.push(event);
+            line_rows.push(row);
+        }
+    }
+    Section {
+        title: "Rows",
+        lines,
+        head: 1,
+        rows: Some(line_rows),
+    }
+}
+
+fn row_links(page: &Timeline, widths: &Widths) -> Section {
+    let lines = page
+        .report
+        .report
+        .links
+        .iter()
+        .map(|link| match &link.value {
+            SafeValue::Omitted => safe_format!(
+                "follow: timeline(profile=",
+                link.profile.clone(),
+                ") for ",
+                row_list(&link.rows),
+                " -- key hidden: its group has no type"
+            ),
+            key => safe_format!(
+                "follow: timeline(profile=",
+                link.profile.clone(),
+                ", key=",
+                value(key, widths),
+                ") for ",
+                row_list(&link.rows)
+            ),
+        })
+        .collect();
+    Section {
+        title: "Row links",
+        lines,
+        head: 0,
+        rows: None,
+    }
+}
+
+fn services(page: &Timeline, widths: &Widths) -> Section {
+    let services = &page.report.report.services;
+    let lines = if services.is_empty() {
+        Vec::new()
+    } else {
+        vec![joined(
+            services
+                .iter()
+                .map(|s| safe_format!(value(&s.service, widths), " ", SafeText::from(s.messages))),
+            " | ",
+        )]
+    };
+    Section {
+        title: "Services",
+        lines,
+        head: 0,
+        rows: None,
+    }
+}
+
+fn heading(title: &'static str) -> SafeText {
+    safe_format!("## ", SafeText::literal(title))
+}
+
+/// The page within the budget: whole sections while they fit, then the
+/// lines of the next one that fit with a line saying how to go on, then
+/// only the titles of the rest with their size. Nothing goes silently.
+fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
+    let mut out = page.header.clone();
+    let mut used = width(&out);
+    let mut full = true;
+    for section in sections {
+        if section.lines.is_empty() {
+            continue;
+        }
+        let title = heading(section.title);
+        let size: usize =
+            width(&title) + section.lines.iter().map(|l| width(l) + 1).sum::<usize>() + 2;
+        if full && used + size <= page.budget {
+            out.push(&SafeText::literal("\n\n"));
+            out.push(&title);
+            for line in &section.lines {
+                out.push(&SafeText::literal("\n"));
+                out.push(line);
+            }
+            used += size;
+            continue;
+        }
+        if !full {
+            out.push(&safe_format!(
+                "\n\n",
+                title,
+                " -- omitted, ",
+                SafeText::from(section.lines.len()),
+                " lines"
+            ));
+            continue;
+        }
+        full = false;
+        out.push(&SafeText::literal("\n\n"));
+        out.push(&title);
+        used += width(&title) + 2;
+        let mut kept = 0;
+        for line in &section.lines {
+            if used + width(line) + 1 > page.budget && kept >= section.head {
+                break;
+            }
+            out.push(&SafeText::literal("\n"));
+            out.push(line);
+            used += width(line) + 1;
+            kept += 1;
+        }
+        let total = section.lines.len();
+        let next = match &section.rows {
+            Some(owners) => {
+                // A row whose lines were cut part way is not shown: going
+                // on starts with it.
+                let total_rows = page.report.report.rows.len() - page.offset;
+                let shown_rows = owners
+                    .get(kept.saturating_sub(section.head))
+                    .map_or(total_rows, |&first_cut| first_cut - page.offset);
+                safe_format!(
+                    "\n",
+                    SafeText::literal(section.title),
+                    ": shown ",
+                    SafeText::from(shown_rows),
+                    " of ",
+                    SafeText::from(total_rows),
+                    " rows, next: timeline(handle=h",
+                    SafeText::from(page.handle),
+                    ", offset=",
+                    SafeText::from(page.offset + shown_rows),
+                    ")"
+                )
+            }
+            _ => safe_format!(
+                "\n",
+                SafeText::literal(section.title),
+                ": shown ",
+                SafeText::from(kept.saturating_sub(section.head)),
+                " of ",
+                SafeText::from(total - section.head),
+                " lines"
+            ),
+        };
+        out.push(&next);
+    }
+    out
+}

@@ -45,7 +45,8 @@ For every message and every string that reaches output:
    text, so an original left in the output would carry everything detectors
    cannot catch (names, addresses, keys not allowed). The sanitized tree has
    no node that could hold one. Token nodes become text here; data blocks
-   escape their closing delimiter (mcp.md, "Sanitizing").
+   are fenced by more backticks than any run inside them (mcp.md,
+   "Sanitizing").
 
 Tokens, `<key>` and `<opaque>` are tree nodes until step 6, so step 3 cannot
 touch them. Strings from the analysis lane -- group values in labels, service

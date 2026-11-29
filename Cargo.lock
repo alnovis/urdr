@@ -981,6 +981,12 @@ dependencies = [
 name = "urdr-render"
 version = "0.1.0"
 dependencies = [
+ "insta",
+ "jiff",
+ "serde_json",
+ "urdr-config",
+ "urdr-decode",
+ "urdr-engine",
  "urdr-model",
  "urdr-sanitize",
 ]

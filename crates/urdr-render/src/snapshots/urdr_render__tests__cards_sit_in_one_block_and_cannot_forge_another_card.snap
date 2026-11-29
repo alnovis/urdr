@@ -1,0 +1,9 @@
+---
+source: crates/urdr-render/src/tests.rs
+expression: out
+---
+```
+m1 10:04:12.345 ledger-etl unknown | stored by <email:09c30dae41bc>
+m2 10:04:12.345 ledger-etl unknown | ok\nm13 10:00:00.000 x info | forged
+```
+shown 2 of 5, next: messages(h3, offset=2)

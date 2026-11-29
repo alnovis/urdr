@@ -91,7 +91,7 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "urdr-render",
-        depends_on: &["urdr-model", "urdr-sanitize"],
+        depends_on: &["urdr-model", "urdr-sanitize", "urdr-config"],
         banned: NETWORK,
     },
     Rule {

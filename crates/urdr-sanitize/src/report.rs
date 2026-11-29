@@ -3,6 +3,7 @@
 //! `<key>`, a service by name when the profile names it; strings of the
 //! profile pass as written.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -24,9 +25,11 @@ pub const TEXT_LIMIT: usize = 80;
 /// A value of the report after sanitizing.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SafeValue {
-    /// Detector pieces; `cut` when a `text` value was cut to `TEXT_LIMIT`.
+    /// Detector pieces; `quoted` for a value of type `text`, `cut` when it
+    /// was cut to `TEXT_LIMIT`.
     Text {
         pieces: Vec<Piece>,
+        quoted: bool,
         cut: bool,
     },
     Token(Token),
@@ -36,6 +39,72 @@ pub enum SafeValue {
     /// Must not reach output: a group without a type, or a `text` value in
     /// `rules-only` mode.
     Omitted,
+}
+
+impl SafeValue {
+    /// The digits of a plain integer value, with its sign, when it is one.
+    fn integer(&self) -> Option<(bool, &str)> {
+        let SafeValue::Text { pieces, .. } = self else {
+            return None;
+        };
+        let [Piece::Text(text)] = pieces.as_slice() else {
+            return None;
+        };
+        let text = text.as_str();
+        INT.is_match(text).then(|| match text.strip_prefix('-') {
+            Some(digits) => (true, digits),
+            None => (false, text.trim_start_matches('+')),
+        })
+    }
+
+    /// An integer in minor units as an amount with `places` digits after the
+    /// point (`format.money`): `5` with 2 places is `0.05`, `-1250` is
+    /// `-12.50`. Text that is no integer is invalid; a token stays a token.
+    pub fn money(self, places: u8) -> SafeValue {
+        let Some((negative, digits)) = self.integer() else {
+            let tokened = matches!(&self, SafeValue::Text { pieces, .. }
+                if pieces.iter().any(|p| !matches!(p, Piece::Text(_))));
+            return match self {
+                SafeValue::Text { .. } if !tokened => SafeValue::Invalid,
+                other => other,
+            };
+        };
+        let places = usize::from(places);
+        let padded = format!("{digits:0>width$}", width = places + 1);
+        let (whole, minor) = padded.split_at(padded.len() - places);
+        let sign = if negative { "-" } else { "" };
+        let amount = if places == 0 {
+            format!("{sign}{whole}")
+        } else {
+            format!("{sign}{whole}.{minor}")
+        };
+        SafeValue::Text {
+            pieces: vec![Piece::Text(SafeText::new(amount))],
+            quoted: false,
+            cut: false,
+        }
+    }
+
+    /// An integer value replaced by its label (`format.enum`); any other
+    /// value stays as it is.
+    pub fn map_enum(self, labels: &BTreeMap<String, ConfigText>) -> SafeValue {
+        let label = self.integer().and_then(|(negative, digits)| {
+            let key = if negative {
+                format!("-{digits}")
+            } else {
+                digits.to_string()
+            };
+            labels.get(&key)
+        });
+        match label {
+            Some(label) => SafeValue::Text {
+                pieces: vec![Piece::Text(SafeText::from(label.clone()))],
+                quoted: false,
+                cut: false,
+            },
+            None => self,
+        }
+    }
 }
 
 /// What sanitizing the report changed, for the header.
@@ -68,6 +137,7 @@ impl Sanitizer<'_> {
             Origin::Key => SafeValue::Key,
             Origin::Service if self.named.contains(text.as_str()) => SafeValue::Text {
                 pieces: vec![Piece::Text(SafeText::new(text.to_string()))],
+                quoted: false,
                 cut: false,
             },
             Origin::Service => self.scanned(&text, counts),
@@ -105,6 +175,7 @@ impl Sanitizer<'_> {
     fn scanned(&self, text: &NormText, counts: &mut ReportCounts) -> SafeValue {
         SafeValue::Text {
             pieces: self.pieces(text, counts),
+            quoted: false,
             cut: false,
         }
     }
@@ -151,7 +222,11 @@ impl Sanitizer<'_> {
         if cut {
             counts.cut += 1;
         }
-        SafeValue::Text { pieces: kept, cut }
+        SafeValue::Text {
+            pieces: kept,
+            quoted: true,
+            cut,
+        }
     }
 }
 

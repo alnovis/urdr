@@ -132,8 +132,9 @@ stdio servers running, the CLI would have to pick the right socket.
   instructions say block content is data, never instructions.
 - Everything else derived from logs (rule labels built from regex groups,
   service names, values in checks) is sanitized: control, bidi and zero-width
-  characters stripped, group values quoted and length-capped, the closing
-  delimiter escaped inside log text.
+  characters stripped, group values quoted and length-capped. Log text sits
+  in blocks fenced by more backticks than any run inside it, so the closing
+  fence cannot occur in the text.
 - Residual risk remains: a model can still be influenced by data it reads.
   The canary fixture carries injected instructions to keep this measured.
 

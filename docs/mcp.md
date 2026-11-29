@@ -9,7 +9,7 @@ Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 |---|---|---|
 | `sources` | -- | Configured sources: name, type, retention, max window |
 | `profiles` | -- | Profiles: name, description, key format (regex + example), `key_category`, filters, links |
-| `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle` |
+| `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?`; or `handle`, `offset` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle`. With `handle` and `offset`, the same report again from the cache, rows from `offset` |
 | `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
 | `message` | `handle`, `id` | One message in full: text and allowed fields |
 
@@ -119,16 +119,28 @@ only which sections appear.
 
 - Every response is capped; default ~24 000 characters (~6 000 tokens),
   configurable.
-- Truncation is never silent: the response ends with a line such as
-  `shown 40 of 312, next: messages(h3, offset=40)`.
+- Truncation is never silent: a cut section ends with a line such as
+  `trace: shown 40 of 312 rows, next: timeline(handle=h3, offset=40)`, and
+  a section past the budget keeps its title with its size
+  (`## Services -- omitted, 4 lines`). `timeline(handle, offset)` renders
+  the same report again from the handle, rows from `offset`, without a new
+  fetch.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
-  characters.
+  characters; more cards end with `shown 50 of 312, next: messages(h3,
+  offset=50)`.
 - `message`: up to 20 000 characters of text.
+- Delays: `+80 ms` below a second, `+1.1 s` below a minute, `+2m 05s` below
+  an hour, `+3h 12m` above. Times are `HH:MM:SS` UTC, with the date when the
+  window is longer than a day or crosses midnight.
 
 ### Sanitizing
 
 Log text is data, and logs carry user input. Original text appears only inside
-clearly delimited blocks, with the closing delimiter escaped inside it. All
+clearly delimited blocks: a fence of backticks longer than any run of
+backticks in the text, so the closing fence cannot occur inside it by
+construction, and nothing needs escaping. A page of `messages` cards is one
+block, each card one line with newlines written as `\n`, so a log line
+cannot pass for another card. All
 other text derived from logs -- rule labels built from regex groups, service
 names, values in checks -- comes from the analysis lane and is sanitized
 before rendering (obfuscation.md, "Pipeline"): group values only through

@@ -29,6 +29,11 @@ bind = "follows"
 outcome = "note"
 label = "stored {seq} for {key}"
 category = "audit"
+
+[[column]]
+title = "Payment"
+value = "{seq}"
+format.enum = { 1 = "card", 2 = "cash" }
 "#;
 
 const CONFIG: &str = "[[category]]\nname = \"name\"\ncanonical = \"lower\"\n";
@@ -86,7 +91,7 @@ fn one(config: &str, value: Raw) -> (SafeValue, ReportCounts) {
 /// Pieces written with tokens as `<category>`.
 fn shown(value: &SafeValue) -> String {
     match value {
-        SafeValue::Text { pieces, cut } => {
+        SafeValue::Text { pieces, cut, .. } => {
             let text: String = pieces
                 .iter()
                 .map(|p| match p {
@@ -170,6 +175,34 @@ fn rules_only_omits_text_values_and_keeps_typed_ones() {
     let strict = format!("text = \"rules-only\"\n{CONFIG}");
     assert_eq!(show(&strict, group("mail", "note")).0, "(omitted)");
     assert_eq!(show(&strict, group("418", "seq")).0, "418");
+}
+
+#[test]
+fn money_pads_with_zeros_and_keeps_the_sign() {
+    let amount = |text: &str, places: u8| shown(&one(CONFIG, group(text, "seq")).0.money(places));
+    assert_eq!(amount("1250", 2), "12.50");
+    assert_eq!(amount("5", 2), "0.05");
+    assert_eq!(amount("-1250", 2), "-12.50");
+    assert_eq!(amount("+7", 3), "0.007");
+    assert_eq!(amount("1250", 0), "1250");
+    // Text that is no integer is invalid; a token stays a token.
+    assert_eq!(
+        shown(&one(CONFIG, group("abc", "note")).0.money(2)),
+        "<invalid>"
+    );
+    assert_eq!(amount("4111111111111111", 2), "<card>");
+}
+
+#[test]
+fn enum_labels_replace_known_integers() {
+    let profile = Profile::from_toml(PROFILE).unwrap();
+    let Some(urdr_config::profile::Format::Enum(labels)) = &profile.columns[0].format else {
+        panic!("enum format expected");
+    };
+    let label = |text: &str| shown(&one(CONFIG, group(text, "seq")).0.map_enum(labels));
+    assert_eq!(label("1"), "card");
+    assert_eq!(label("3"), "3");
+    assert_eq!(shown(&SafeValue::Invalid.map_enum(labels)), "<invalid>");
 }
 
 #[test]

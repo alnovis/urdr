@@ -447,7 +447,7 @@ fn finding_json(
     };
     let services = |check: usize| match &profile.checks[check] {
         Check::Missing { from, to, .. } | Check::Latency { from, to, .. } => {
-            (from.clone(), to.clone())
+            (from.to_string(), to.to_string())
         }
         _ => (String::new(), String::new()),
     };
@@ -474,7 +474,7 @@ fn finding_json(
             let Check::Category { category, .. } = &profile.checks[*check] else {
                 unreachable!("a category finding comes from a category check");
             };
-            json!({"kind": "category", "category": category, "rows": event_rows(events)})
+            json!({"kind": "category", "category": category.as_str(), "rows": event_rows(events)})
         }
         Finding::Missing { check, rows } => {
             let (from, to) = services(*check);
