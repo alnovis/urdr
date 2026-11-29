@@ -4,6 +4,8 @@
 //! every layer. Below `MAX_DEPTH` layers, or past the limits, a payload
 //! becomes `Opaque`.
 
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
@@ -52,10 +54,25 @@ pub fn text(text: &str) -> Parsed {
     }
 }
 
-/// A structured value, such as the fields of a message.
+/// A structured value.
 pub fn value(value: &Value) -> Parsed {
     let mut ctx = Ctx::default();
     let tree = json(value, 0, &mut ctx);
+    Parsed {
+        tree,
+        binary: ctx.binary,
+    }
+}
+
+/// The fields of a message as one object, under one set of limits.
+pub fn fields(fields: &BTreeMap<String, Value>) -> Parsed {
+    let mut ctx = Ctx::default();
+    let tree = Tree::Object(
+        fields
+            .iter()
+            .map(|(k, v)| (normalize(k).into_owned(), json(v, 0, &mut ctx)))
+            .collect(),
+    );
     Parsed {
         tree,
         binary: ctx.binary,

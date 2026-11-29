@@ -1,8 +1,10 @@
 //! Repository checks run in CI (`cargo xtask check-deps`, `cargo xtask
-//! check-names`) and the local parity run against the prototype (`cargo xtask
-//! parity`, docs/parity.md).
+//! check-names`), the local parity run against the prototype (`cargo xtask
+//! parity`, docs/parity.md) and the local decoder run over log samples
+//! (`cargo xtask sample`).
 
 mod parity;
+mod sample;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -27,6 +29,8 @@ enum Task {
     CheckNames,
     /// The engine against the prototype on one fixture (docs/parity.md).
     Parity(parity::Args),
+    /// The decoder over a directory of JSONL samples; counts only.
+    Sample(sample::Args),
 }
 
 const NETWORK: &[&str] = &[
@@ -115,7 +119,13 @@ const RULES: &[Rule] = &[
     },
     Rule {
         name: "xtask",
-        depends_on: &["urdr-model", "urdr-config", "urdr-source", "urdr-engine"],
+        depends_on: &[
+            "urdr-model",
+            "urdr-config",
+            "urdr-decode",
+            "urdr-source",
+            "urdr-engine",
+        ],
         banned: &[],
     },
 ];
@@ -136,6 +146,7 @@ fn main() -> ExitCode {
             )
         }
         Task::Parity(args) => ("parity", parity::run(&args)),
+        Task::Sample(args) => ("sample", sample::run(&args)),
     };
     result.unwrap_or_else(|error| {
         eprintln!("{name}: {error}");

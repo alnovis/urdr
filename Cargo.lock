@@ -801,6 +801,7 @@ dependencies = [
  "serde_json",
  "toml",
  "urdr-config",
+ "urdr-decode",
  "urdr-engine",
  "urdr-model",
  "urdr-source",

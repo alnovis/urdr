@@ -208,12 +208,14 @@ urdr/
   LICENSE-APACHE
 ```
 
-The parity runner in `xtask` takes paths to the prototype's fixtures, its
-`--dump-json` output and the ported profile; nothing from the work repository
-is committed here. `xtask` itself depends on `urdr-config`, `urdr-source` and
-`urdr-engine` and calls the engine directly: it is never published, so raw
-output exists neither in the `urd` binary nor behind a cargo feature someone
-could turn on. The parity JSON schema (rows with identity and column values,
+The parity runner in `xtask` takes a local settings file naming the
+prototype's fixtures, its `--dump-json` output and the ported profile
+(parity.md, "Settings"); nothing from the work repository is committed here.
+`xtask sample` runs the decoder over a directory of JSONL samples and prints
+counts only. `xtask` itself depends on `urdr-config`, `urdr-decode`,
+`urdr-source` and `urdr-engine` and calls them directly: it is never
+published, so raw output exists neither in the `urd` binary nor behind a
+cargo feature someone could turn on. The parity JSON schema (rows with identity and column values,
 trace cells as delay, `rejected` or `-`, checks with kind, subject and
 values) is defined in `xtask`; the prototype writes exactly that schema.
 

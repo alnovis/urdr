@@ -685,6 +685,41 @@ fn rules_see_text_after_the_unicode_step() {
 }
 
 #[test]
+fn rules_see_the_source_text_not_decoded_payloads() {
+    // The rule matches the escaped quotes as they are written in the log;
+    // the same payload written unescaped must not match it.
+    let profile = Profile::from_toml(&format!(
+        "{PROFILE}{}",
+        r#"
+[[rule]]
+service = "audit-svc"
+match = '^Audit receipt (?P<seq>\d+) payload=\{\\"seq\\":'
+bind = "group"
+outcome = "passed"
+label = "audited"
+"#
+    ))
+    .unwrap();
+    let report = run(
+        &profile,
+        vec![
+            order("01", Some("8"), "419"),
+            message(
+                "02",
+                "audit-svc",
+                r#"Audit receipt 419 payload={\"seq\":\"419\"}"#,
+            ),
+            message(
+                "03",
+                "audit-svc",
+                r#"Audit receipt 419 payload={"seq":"419"}"#,
+            ),
+        ],
+    );
+    assert_eq!(events(&report), [vec!["m2 passed audited".to_string()]]);
+}
+
+#[test]
 fn a_key_outside_the_profile_format_is_refused_without_echo() {
     let profile = origin_profile();
     let error = Engine::new(&profile, "10a42").err().unwrap();

@@ -1,13 +1,13 @@
 //! What the engine reads from a message. Rules and the entity see only the
 //! text after the Unicode step, cut to `MATCH_LIMIT`; values are reached by
-//! path. Phase 3 puts the decoded tree behind `value` without touching the
-//! rules (profiles.md, "Regexes").
+//! path through the decoded fields (profiles.md, "Regexes").
 
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
-use serde_json::Value;
 use urdr_decode::unicode::normalize;
 use urdr_model::message::Message;
+use urdr_model::tree::Tree;
 
 use crate::MATCH_LIMIT;
 
@@ -15,6 +15,7 @@ pub(crate) struct Input<'m> {
     message: &'m Message,
     normalized: Cow<'m, str>,
     matched: usize,
+    fields: OnceCell<Tree<String>>,
 }
 
 impl<'m> Input<'m> {
@@ -25,6 +26,7 @@ impl<'m> Input<'m> {
             message,
             normalized,
             matched,
+            fields: OnceCell::new(),
         }
     }
 
@@ -42,27 +44,40 @@ impl<'m> Input<'m> {
     }
 
     /// A field of the message by its name, or by a dotted path into nested
-    /// objects when no field has the whole name; strings after the Unicode
-    /// step, numbers and booleans as written, anything else none.
+    /// and decoded objects when no field has the whole name. A string comes
+    /// as written after the Unicode step, not decoded, like the text rules
+    /// see; numbers and booleans as written; objects, arrays and null none.
     #[allow(dead_code, reason = "first used by fields.<group> = { field }")]
     pub(crate) fn value(&self, path: &str) -> Option<String> {
-        let found = match self.message.fields.get(path) {
-            Some(value) => value,
-            None => {
-                let mut parts = path.split('.');
-                let mut value = self.message.fields.get(parts.next()?)?;
-                for part in parts {
-                    value = value.get(part)?;
-                }
-                value
-            }
+        let root = self
+            .fields
+            .get_or_init(|| urdr_decode::tree::fields(&self.message.fields).tree);
+        let found = match child(root, path) {
+            Some(node) => node,
+            None => path.split('.').try_fold(root, child)?,
         };
-        match found {
-            Value::String(s) => Some(normalize(s).into_owned()),
-            Value::Number(n) => Some(n.to_string()),
-            Value::Bool(b) => Some(b.to_string()),
-            Value::Null | Value::Array(_) | Value::Object(_) => None,
-        }
+        source(found)
+    }
+}
+
+/// The value under `key`, through any decoded layers around the object.
+fn child<'t>(node: &'t Tree<String>, key: &str) -> Option<&'t Tree<String>> {
+    match node {
+        Tree::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+        Tree::Decoded { decoded, .. } => child(decoded, key),
+        _ => None,
+    }
+}
+
+/// A node as it was written, after the Unicode step.
+fn source(node: &Tree<String>) -> Option<String> {
+    match node {
+        Tree::Text(text) => Some(text.clone()),
+        Tree::Number(n) => Some(n.to_string()),
+        Tree::Bool(b) => Some(b.to_string()),
+        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => Some(original.clone()),
+        Tree::Join(parts) => parts.iter().map(source).collect(),
+        Tree::Object(_) | Tree::Array(_) | Tree::Null => None,
     }
 }
 
@@ -80,6 +95,8 @@ fn cut_at(text: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::Value;
+
     use super::*;
 
     fn message(fields: Value) -> Message {
@@ -109,6 +126,29 @@ mod tests {
         assert_eq!(input.value("order"), None);
         assert_eq!(input.value("order.items"), None);
         assert_eq!(input.value("order.missing"), None);
+    }
+
+    #[test]
+    fn paths_reach_into_decoded_payloads() {
+        // A JSON string holding an object with a base64 value, which holds
+        // JSON again.
+        let inner = "eyJ1c2VyIjoidS03In0="; // {"user":"u-7"}
+        let m = message(serde_json::json!({
+            "payload": format!("{{\"order\":{{\"id\":\"o-3\",\"auth\":\"{inner}\"}}}}"),
+            "note": "sent %41 here",
+        }));
+        let input = Input::new(&m);
+        assert_eq!(input.value("payload.order.id").as_deref(), Some("o-3"));
+        assert_eq!(
+            input.value("payload.order.auth.user").as_deref(),
+            Some("u-7")
+        );
+        assert_eq!(input.value("payload.order.auth").as_deref(), Some(inner));
+        assert_eq!(
+            input.value("payload").as_deref(),
+            Some(format!("{{\"order\":{{\"id\":\"o-3\",\"auth\":\"{inner}\"}}}}").as_str())
+        );
+        assert_eq!(input.value("note").as_deref(), Some("sent %41 here"));
     }
 
     #[test]

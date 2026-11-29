@@ -349,6 +349,21 @@ mod candidates {
     }
 
     #[test]
+    fn fields_are_one_object() {
+        let fields = BTreeMap::from([
+            ("a".to_string(), json!("x")),
+            ("b\u{FF11}".to_string(), json!(1)),
+        ]);
+        assert_eq!(
+            super::super::fields(&fields).tree,
+            Tree::Object(vec![
+                ("a".into(), t("x")),
+                ("b1".into(), Tree::Number(1.into())),
+            ])
+        );
+    }
+
+    #[test]
     fn json_strings_of_a_value_are_decoded() {
         let fields = json!({"payload": "{\"a\":1}", "n": 7, "user": "u\u{FF11}"});
         assert_eq!(
