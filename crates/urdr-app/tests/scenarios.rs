@@ -7,7 +7,31 @@ use jiff::Timestamp;
 use urdr_app::golden::profile_test;
 use urdr_app::{App, AppError, MAX_BYTES, MessagesRequest, TimelineRequest, parse_time};
 use urdr_config::catalog::Catalog;
+use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::token::Tokenizer;
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+/// The fetching use cases run to the end, as the CLI runs them.
+trait Blocking {
+    fn timeline_now(&mut self, request: &TimelineRequest) -> Result<SafeText, AppError>;
+    fn open_now(&mut self, request: &TimelineRequest) -> Result<String, AppError>;
+}
+
+impl Blocking for App {
+    fn timeline_now(&mut self, request: &TimelineRequest) -> Result<SafeText, AppError> {
+        block_on(self.timeline(request))
+    }
+
+    fn open_now(&mut self, request: &TimelineRequest) -> Result<String, AppError> {
+        block_on(self.open(request))
+    }
+}
 
 fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -72,7 +96,7 @@ fn text(result: Result<urdr_sanitize::safe::SafeText, AppError>) -> String {
 #[test]
 fn a_timeline_has_its_header_and_sections() {
     let mut app = app_with(5);
-    let page = text(app.timeline(&request("store", "1042")));
+    let page = text(app.timeline_now(&request("store", "1042")));
     let mut lines = page.lines();
     let first = lines.next().unwrap();
     assert!(first.starts_with("handle: h-"), "{page}");
@@ -95,7 +119,7 @@ fn a_timeline_has_its_header_and_sections() {
 #[test]
 fn the_same_report_again_from_an_offset() {
     let mut app = app_with(5);
-    let page = text(app.timeline(&request("store", "1042")));
+    let page = text(app.timeline_now(&request("store", "1042")));
     let again = text(app.timeline_page(&handle(&page), 2));
     assert!(
         again.contains("\nr3 ") && !again.contains("\nr1 "),
@@ -107,7 +131,7 @@ fn the_same_report_again_from_an_offset() {
 #[test]
 fn messages_filter_on_sanitized_text() {
     let mut app = app_with(5);
-    let page = text(app.timeline(&request("store", "1042")));
+    let page = text(app.timeline_now(&request("store", "1042")));
     let h = handle(&page);
     let all = text(app.messages(&MessagesRequest {
         handle: &h,
@@ -167,7 +191,7 @@ fn messages_filter_on_sanitized_text() {
 #[test]
 fn one_message_in_full_and_bad_ids() {
     let mut app = app_with(5);
-    let page = text(app.timeline(&request("store", "1042")));
+    let page = text(app.timeline_now(&request("store", "1042")));
     let h = handle(&page);
     let one = text(app.message(&h, "m1"));
     assert!(one.starts_with("m1 2026-11-25 "), "{one}");
@@ -197,8 +221,8 @@ fn one_message_in_full_and_bad_ids() {
 #[test]
 fn an_evicted_handle_says_how_to_rebuild_it() {
     let mut app = app_with(1);
-    let first = handle(&text(app.timeline(&request("store", "1042"))));
-    text(app.timeline(&request("store", "1042")));
+    let first = handle(&text(app.timeline_now(&request("store", "1042"))));
+    text(app.timeline_now(&request("store", "1042")));
     assert_eq!(
         text(app.timeline_page(&first, 0)),
         format!(
@@ -211,23 +235,23 @@ fn an_evicted_handle_says_how_to_rebuild_it() {
 fn errors_name_only_configured_things() {
     let mut app = app_with(5);
     assert_eq!(
-        text(app.timeline(&request("orders", "1042"))),
+        text(app.timeline_now(&request("orders", "1042"))),
         "error: unknown profile; profiles: store"
     );
     let mut bad_source = request("store", "1042");
     bad_source.source = "remote";
     assert_eq!(
-        text(app.timeline(&bad_source)),
+        text(app.timeline_now(&bad_source)),
         "error: unknown source; sources: app"
     );
     assert_eq!(
-        text(app.timeline(&request("store", "10a2"))),
+        text(app.timeline_now(&request("store", "10a2"))),
         "error: key does not match the format of profile store: ^\\d{1,20}$ (example: 1042)"
     );
     let mut empty = request("store", "1042");
     empty.to = empty.from;
     assert_eq!(
-        text(app.timeline(&empty)),
+        text(app.timeline_now(&empty)),
         "error: the window is empty: from must be before to"
     );
 }
@@ -242,7 +266,7 @@ fn a_sensitive_key_profile_is_refused_until_it_can_ask() {
     )
     .unwrap();
     assert!(
-        text(app.timeline(&request("customers", "+49301234567")))
+        text(app.timeline_now(&request("customers", "+49301234567")))
             .starts_with("error: profile customers has a sensitive key (key_category)")
     );
 }
@@ -252,7 +276,7 @@ fn a_failing_source_names_the_step_not_the_backend() {
     let missing = root().join("target/no-such-fixture.jsonl");
     let mut app = App::new(catalog(&missing, &[]), Tokenizer::new(b"master", [7; 8])).unwrap();
     assert_eq!(
-        text(app.timeline(&request("store", "1042"))),
+        text(app.timeline_now(&request("store", "1042"))),
         "error: source app failed at reading the file; check its configuration"
     );
 }
@@ -263,7 +287,7 @@ fn no_messages_is_a_result_with_a_hint() {
     let mut quiet = request("store", "1042");
     quiet.from = Some(at("2026-11-24T10:00:00Z"));
     quiet.to = Some(at("2026-11-24T11:00:00Z"));
-    let page = text(app.timeline(&quiet));
+    let page = text(app.timeline_now(&quiet));
     assert!(page.contains(" | 0 messages"), "{page}");
     assert!(page.ends_with("check the source's retention."), "{page}");
 }
@@ -301,7 +325,7 @@ value = "{seq}"
         Tokenizer::new(b"master", [7; 8]),
     )
     .unwrap();
-    let page = text(app.timeline(&request("stored", "1042")));
+    let page = text(app.timeline_now(&request("stored", "1042")));
     let rows = page.split("## Rows\n").nth(1).unwrap_or_default();
     assert!(
         rows.starts_with("row  Receipt\nr1   417\nr2   418\n"),
@@ -321,7 +345,7 @@ fn with_payments(head: &str) -> String {
         Tokenizer::new(b"master", [7; 8]),
     )
     .unwrap();
-    text(app.timeline(&request("store", "1042")))
+    text(app.timeline_now(&request("store", "1042")))
 }
 
 #[test]
@@ -357,7 +381,7 @@ fn search_terms_choose_what_is_fetched() {
     // 22 messages in the window; 19 mention the key, the rest are another
     // store and unrelated noise.
     let mut app = app_with(5);
-    let page = text(app.timeline(&request("store", "1042")));
+    let page = text(app.timeline_now(&request("store", "1042")));
     assert!(page.contains(" | 19 messages"), "{page}");
     let lag = text(app.messages(&MessagesRequest {
         handle: &handle(&page),
@@ -374,7 +398,7 @@ fn the_default_window_is_the_last_day() {
     recent.from = None;
     recent.to = None;
     recent.now = at("2026-11-25T20:00:00Z");
-    let page = text(app.timeline(&recent));
+    let page = text(app.timeline_now(&recent));
     assert!(
         page.contains("2026-11-24 20:00:00..2026-11-25 20:00:00 UTC"),
         "{page}"
@@ -403,7 +427,7 @@ fn the_cli_goes_on_with_the_window_explicit_and_the_count_checked() {
     let mut open = request("store", "1042");
     open.to = None;
     open.now = at("2026-11-25T10:30:00Z");
-    let h = app.open(&open).unwrap();
+    let h = app.open_now(&open).unwrap();
     assert_eq!(
         app.continuation(&h).unwrap().to_string(),
         "rerun: urd messages --profile store --key 1042 --source app \
@@ -419,8 +443,8 @@ fn the_cli_goes_on_with_the_window_explicit_and_the_count_checked() {
 #[test]
 fn golden_output_is_the_same_on_every_run() {
     let dir = root().join("profiles/store");
-    let first = profile_test(&dir, "").unwrap().to_string();
-    assert_eq!(profile_test(&dir, "").unwrap().to_string(), first);
+    let first = block_on(profile_test(&dir, "")).unwrap().to_string();
+    assert_eq!(block_on(profile_test(&dir, "")).unwrap().to_string(), first);
     assert!(
         first.starts_with("handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1\n"),
         "{first}"

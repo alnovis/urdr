@@ -190,6 +190,16 @@ fn refused(error: &AppError) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// Runs a use case to the end on a single-threaded runtime: one CLI command
+/// is one request.
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime for one command")
+        .block_on(future)
+}
+
 /// Runs `timeline` in this process and returns its handle.
 fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
     let from = request
@@ -204,16 +214,15 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
         .map(|t| parse_time("to", t))
         .transpose()
         .map_err(|e| refused(&e))?;
-    let handle = app
-        .open(&TimelineRequest {
-            profile: &request.profile,
-            key: &request.key,
-            source: &request.source,
-            from,
-            to,
-            now: Timestamp::now(),
-        })
-        .map_err(|e| refused(&e))?;
+    let handle = block_on(app.open(&TimelineRequest {
+        profile: &request.profile,
+        key: &request.key,
+        source: &request.source,
+        from,
+        to,
+        now: Timestamp::now(),
+    }))
+    .map_err(|e| refused(&e))?;
     if let Some(expected) = request.expect_messages {
         app.expect_messages(&handle, expected)
             .map_err(|e| refused(&e))?;
@@ -445,7 +454,7 @@ fn profile_test(dir: Option<&Path>, test: &Path, update: bool) -> ExitCode {
         Ok(found) => found.map(|(_, text)| text).unwrap_or_default(),
         Err(code) => return code,
     };
-    let actual = match golden::profile_test(test, &config) {
+    let actual = match block_on(golden::profile_test(test, &config)) {
         Ok(page) => format!("{page}\n"),
         Err(GoldenError::Read(problem)) => {
             eprintln!("{problem}");

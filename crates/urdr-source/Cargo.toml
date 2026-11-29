@@ -13,6 +13,7 @@ jiff.workspace = true
 regex.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 urdr-config.workspace = true
 urdr-model.workspace = true
 

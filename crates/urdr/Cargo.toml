@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 jiff.workspace = true
+tokio.workspace = true
 tracing-subscriber.workspace = true
 urdr-app.workspace = true
 urdr-config.workspace = true

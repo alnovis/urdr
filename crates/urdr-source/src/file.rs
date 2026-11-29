@@ -36,11 +36,13 @@ pub enum FileError {
 }
 
 /// A log file read whole on every fetch.
+#[derive(Clone)]
 pub struct FileSource {
     path: PathBuf,
     format: Format,
 }
 
+#[derive(Clone)]
 enum Format {
     Jsonl,
     Lines { pattern: Regex, tz: TimeZone },
@@ -89,8 +91,12 @@ impl FileSource {
 }
 
 impl Source for FileSource {
-    fn fetch(&self, request: &Request) -> Result<Vec<Message>, FetchError> {
-        select(self.read()?, request)
+    /// Reading and parsing are blocking work, done off the runtime's threads.
+    async fn fetch(&self, request: &Request) -> Result<Vec<Message>, FetchError> {
+        let (source, request) = (self.clone(), request.clone());
+        tokio::task::spawn_blocking(move || select(source.read()?, &request))
+            .await
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
     }
 }
 
@@ -321,6 +327,13 @@ mod tests {
         .unwrap()
     }
 
+    fn block_on<T>(future: impl Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(future)
+    }
+
     fn request(terms: Vec<Term>, max_messages: usize) -> Request {
         Request {
             terms,
@@ -367,7 +380,7 @@ mod tests {
             tz: "Asia/Tokyo".into(),
         })
         .unwrap();
-        let found = source.fetch(&request(vec![Term::Contains("1042".into())], 10));
+        let found = block_on(source.fetch(&request(vec![Term::Contains("1042".into())], 10)));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(texts(found.unwrap()), ["Order 1042 placed"]);
     }

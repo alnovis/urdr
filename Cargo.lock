@@ -1008,6 +1008,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tokio"
+version = "1.54.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+dependencies = [
+ "pin-project-lite",
+]
+
+[[package]]
 name = "toml"
 version = "1.2.3+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1130,6 +1139,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
  "tracing-subscriber",
  "urdr-app",
@@ -1146,6 +1156,7 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
  "jiff",
+ "tokio",
  "tracing",
  "urdr-config",
  "urdr-decode",
@@ -1253,6 +1264,7 @@ dependencies = [
  "regex",
  "serde_json",
  "thiserror",
+ "tokio",
  "urdr-config",
  "urdr-model",
 ]

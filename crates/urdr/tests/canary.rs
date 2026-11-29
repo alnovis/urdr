@@ -466,15 +466,18 @@ fn a_handle_of_another_session_is_unknown_and_pages_leak_nothing() {
     let mut one = App::for_process(Catalog::load(&dir).unwrap()).unwrap();
     let mut two = App::for_process(Catalog::load(&dir).unwrap()).unwrap();
     let to = parse_time("to", TO).unwrap();
-    let handle = one
-        .open(&TimelineRequest {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let handle = runtime
+        .block_on(one.open(&TimelineRequest {
             profile: "canary",
             key: "7300",
             source: "app",
             from: Some(parse_time("from", FROM).unwrap()),
             to: Some(to),
             now: to,
-        })
+        }))
         .unwrap();
     let error = two
         .messages(&MessagesRequest {

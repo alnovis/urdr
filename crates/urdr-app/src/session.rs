@@ -3,6 +3,7 @@
 //! configured sources.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
@@ -56,11 +57,27 @@ pub struct MessagesRequest<'a> {
 }
 
 pub struct App {
+    shared: Arc<Shared>,
+    cache: Cache,
+    ids: Ids,
+}
+
+/// What does not change in a session, shared with the blocking analysis.
+struct Shared {
     catalog: Catalog,
     detectors: Detectors,
     tokens: Tokenizer,
-    cache: Cache,
-    ids: Ids,
+}
+
+/// What `open` checked before the fetch, handed to the blocking analysis.
+struct Analysis {
+    id: u64,
+    name: ConfigText,
+    source_name: ConfigText,
+    key: NormText,
+    shown_key: SafeText,
+    window: (Timestamp, Timestamp),
+    started: std::time::Instant,
 }
 
 /// Where handle numbers come from: random in work, counted from 1 in
@@ -110,16 +127,18 @@ impl App {
     ) -> Result<Self, String> {
         let detectors = Detectors::new(&catalog.config)?;
         Ok(Self {
-            catalog,
-            detectors,
-            tokens,
+            shared: Arc::new(Shared {
+                catalog,
+                detectors,
+                tokens,
+            }),
             cache: Cache::new(max_handles, max_bytes),
             ids: Ids::Random,
         })
     }
 
-    pub fn timeline(&mut self, request: &TimelineRequest) -> Result<SafeText, AppError> {
-        let handle = self.open(request)?;
+    pub async fn timeline(&mut self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
+        let handle = self.open(request).await?;
         self.timeline_page(&handle, 0)
     }
 
@@ -149,24 +168,26 @@ impl App {
     }
 
     /// Fetches, analyzes and sanitizes, keeps the result under a new handle
-    /// and returns its name.
-    pub fn open(&mut self, request: &TimelineRequest) -> Result<String, AppError> {
+    /// and returns its name. The fetch is I/O; parsing, the engine and
+    /// sanitizing run on a blocking thread (architecture.md, "Concurrency").
+    pub async fn open(&mut self, request: &TimelineRequest<'_>) -> Result<String, AppError> {
         let started = std::time::Instant::now();
         let id = self.next_id();
-        let (name, profile) = self
-            .catalog
+        let shared = Arc::clone(&self.shared);
+        let catalog = &shared.catalog;
+        let (name, profile) = catalog
             .profiles
             .get_key_value(request.profile)
             .ok_or_else(|| AppError::UnknownProfile {
-                known: self.catalog.profiles.keys().cloned().collect(),
+                known: catalog.profiles.keys().cloned().collect(),
             })?;
-        let (source_name, source) = self
-            .catalog
-            .sources
-            .get_key_value(request.source)
-            .ok_or_else(|| AppError::UnknownSource {
-                known: self.catalog.sources.keys().cloned().collect(),
-            })?;
+        let (source_name, source) =
+            catalog
+                .sources
+                .get_key_value(request.source)
+                .ok_or_else(|| AppError::UnknownSource {
+                    known: catalog.sources.keys().cloned().collect(),
+                })?;
         if profile.key_category.is_some() {
             return Err(AppError::KeyFromUser {
                 profile: name.clone(),
@@ -186,7 +207,44 @@ impl App {
                     .then(|| profile.example.clone()),
             })?;
         let window = window(request.from, request.to, request.now)?;
-        let fetched = fetch(source_name, source, profile, &key, window)?;
+        let fetched = fetch(source_name, source, profile, &key, window).await?;
+        let analysis = Analysis {
+            id,
+            name: name.clone(),
+            source_name: source_name.clone(),
+            key,
+            shown_key,
+            window,
+            started,
+        };
+        let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
+            .await
+            .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
+        self.cache.insert(handle);
+        Ok(format!("h-{id:016x}"))
+    }
+
+    /// The blocking part of `open`: identify, decode, the engine, the
+    /// sanitizer, row links and the header, as a handle to keep.
+    fn analyze(
+        shared: &Shared,
+        analysis: Analysis,
+        fetched: Vec<Message>,
+    ) -> Result<Handle, AppError> {
+        let Analysis {
+            id,
+            name,
+            source_name,
+            key,
+            shown_key,
+            window,
+            started,
+        } = analysis;
+        let profile = shared
+            .catalog
+            .profiles
+            .get(name.as_str())
+            .expect("the profile was looked up before the fetch");
         let sorted = identify(fetched);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         // Parsed once, for both lanes (architecture.md, "Pipeline").
@@ -200,16 +258,16 @@ impl App {
         })?;
         let report = engine.run_sorted(&messages, texts.clone(), fields.clone());
         let sanitizer = Sanitizer::new(
-            &self.catalog.config,
+            &shared.catalog.config,
             profile,
-            &self.detectors,
-            &self.tokens,
+            &shared.detectors,
+            &shared.tokens,
             Some(&key),
         )
         .map_err(|_| AppError::ProfileConfig {
             profile: name.clone(),
         })?
-        .with_links(link_targets(&self.catalog, profile));
+        .with_links(link_targets(&shared.catalog, profile));
         let mut counts = Counts::default();
         let safe: Vec<SafeMessage> = messages
             .iter()
@@ -267,7 +325,7 @@ impl App {
             "handle: ",
             handle_name.clone(),
             " | epoch ",
-            self.tokens.epoch(),
+            shared.tokens.epoch(),
             " | tokens ",
             SafeText::from(u64::from(TOKEN_SCHEME)),
             "\nkey ",
@@ -313,11 +371,11 @@ impl App {
             elapsed_ms = started.elapsed().as_millis(),
             "timeline"
         );
-        self.cache.insert(Handle {
+        Ok(Handle {
             id,
             name: handle_name,
             header,
-            profile: name.clone(),
+            profile: name,
             report,
             messages: safe,
             rows,
@@ -326,15 +384,14 @@ impl App {
             rerun,
             arguments,
             bytes,
-        });
-        Ok(format!("h-{id:016x}"))
+        })
     }
 
     /// The report of a handle again, rows from `offset`, without a fetch.
     pub fn timeline_page(&mut self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = self.cache.get(id)?;
-        let profile = profile(&self.catalog, &handle.profile)?;
+        let profile = profile(&self.shared.catalog, &handle.profile)?;
         if handle.messages.is_empty() {
             return Ok(handle.header.clone());
         }
@@ -556,7 +613,7 @@ fn level(text: &str) -> Result<Level, AppError> {
 
 /// The messages of the window that may concern the key, by the profile's
 /// search terms.
-fn fetch(
+async fn fetch(
     name: &ConfigText,
     source: &SourceConfig,
     profile: &Profile,
@@ -575,7 +632,10 @@ fn fetch(
         to: window.1,
         max_messages: MAX_MESSAGES,
     };
-    source.fetch(&request).map_err(|e| source_error(name, e))
+    source
+        .fetch(&request)
+        .await
+        .map_err(|e| source_error(name, e))
 }
 
 /// A fetch error as the step that failed, never the source's own text.

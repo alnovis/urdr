@@ -50,7 +50,7 @@ impl Layout {
 
 /// The first `timeline` page of the profile in `dir` over its fixture;
 /// `config` is the text of config.toml, empty for the defaults.
-pub fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenError> {
+pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenError> {
     let layout = Layout::of(dir);
     let profile_text = std::fs::read_to_string(&layout.profile)
         .map_err(|e| GoldenError::Read(format!("{}: {e}", layout.profile.display())))?;
@@ -68,7 +68,8 @@ pub fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenError> {
         pattern: None,
         tz: "UTC".into(),
     };
-    let window = window(&source_name, &source)?
+    let window = window(&source_name, &source)
+        .await?
         .ok_or_else(|| GoldenError::Read(format!("{}: no messages", layout.fixture.display())))?;
     catalog
         .sources
@@ -90,12 +91,13 @@ pub fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenError> {
         to: Some(window.1),
         now: window.1,
     })
+    .await
     .map_err(GoldenError::App)
 }
 
 /// From the first message to a second after the last, or None without
 /// messages.
-fn window(
+async fn window(
     name: &urdr_config::text::ConfigText,
     config: &FileConfig,
 ) -> Result<Option<(Timestamp, Timestamp)>, GoldenError> {
@@ -108,6 +110,7 @@ fn window(
             to: Timestamp::MAX,
             max_messages: MAX_MESSAGES,
         })
+        .await
         .map_err(failed)?;
     let first = all.iter().map(|m| m.time).min();
     let last = all.iter().map(|m| m.time).max();

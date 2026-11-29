@@ -51,8 +51,11 @@ pub enum FetchError {
 
 /// A source answers only "the messages in this window that probably contain
 /// these terms" and may return extra ones; exact matching runs in the core
-/// (docs/sources.md). Synchronous while the file source is the only one; the
-/// HTTP sources of phase 4 decide whether it becomes async.
+/// (docs/sources.md). Asynchronous: fetching is I/O on `tokio`
+/// (architecture.md, "Concurrency").
 pub trait Source {
-    fn fetch(&self, request: &Request) -> Result<Vec<Message>, FetchError>;
+    fn fetch(
+        &self,
+        request: &Request,
+    ) -> impl Future<Output = Result<Vec<Message>, FetchError>> + Send;
 }
