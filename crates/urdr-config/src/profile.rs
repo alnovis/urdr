@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::config::TextMode;
-use crate::path::Path;
+use crate::path::{Part, Path};
 use crate::pattern;
 use crate::template::placeholders;
 
@@ -50,6 +50,16 @@ pub struct Profile {
     pub categories: BTreeMap<Path, String>,
     /// The text mode; config.toml can make it stricter.
     pub text: Option<TextMode>,
+    /// Names of JSON inside the text of a service's messages, for paths.
+    #[serde(default, rename = "json_root")]
+    pub json_roots: Vec<JsonRoot>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonRoot {
+    pub service: String,
+    pub root: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -276,6 +286,30 @@ impl Profile {
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         let mut defined: BTreeSet<String> = BTreeSet::from([KEY.to_string()]);
+
+        let mut rooted = BTreeSet::new();
+        for (i, json_root) in self.json_roots.iter().enumerate() {
+            let at = format!("json_root {}", i + 1);
+            if json_root.service.is_empty() {
+                problems.push(format!("{at}: service is empty"));
+            }
+            if !rooted.insert(json_root.service.as_str()) {
+                problems.push(format!(
+                    "{at}: service '{}' has a root already",
+                    json_root.service
+                ));
+            }
+            let plain = matches!(
+                Path::parse(&json_root.root).as_ref().map(Path::parts),
+                Ok([Part::Key { arrays: 0, .. }])
+            );
+            if !plain || json_root.root.contains('.') {
+                problems.push(format!(
+                    "{at}: root '{}' must be one plain name, without '.', '*' or '[]'",
+                    json_root.root
+                ));
+            }
+        }
 
         match pattern::compile(&self.key) {
             Ok(key) if !key.is_match(&self.example) => problems.push(format!(
@@ -565,5 +599,35 @@ mod tests {
         assert!(Delay::try_from("5".to_string()).is_err());
         assert!(Delay::try_from("s".to_string()).is_err());
         assert!(Delay::try_from("1h".to_string()).is_err());
+    }
+
+    #[test]
+    fn json_roots_are_one_plain_name_per_service() {
+        let text = format!(
+            "{}\n{}",
+            store_profile(),
+            r#"
+[[json_root]]
+service = "order-api"
+root = "body"
+
+[[json_root]]
+service = "order-api"
+root = "a.b"
+
+[[json_root]]
+service = ""
+root = "items[]"
+"#
+        );
+        assert_eq!(
+            problems(&text),
+            [
+                "json_root 2: service 'order-api' has a root already",
+                "json_root 2: root 'a.b' must be one plain name, without '.', '*' or '[]'",
+                "json_root 3: service is empty",
+                "json_root 3: root 'items[]' must be one plain name, without '.', '*' or '[]'",
+            ]
+        );
     }
 }

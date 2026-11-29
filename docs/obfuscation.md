@@ -149,8 +149,8 @@ works only while the backend keeps the messages.
 | names, postal addresses | Not in free text (no NER); in structure by a category on a field, or by dropping fields and keys that are not allowed |
 | anything nobody configured | Not caught |
 
-`text = "rules-only"` is the strict mode: no original message text in the
-output at all, only rule labels, services, levels and times.
+`text = "rules-only"` is the strict mode: no original message text and no
+fields in the output at all, only rule labels, services, levels and times.
 
 ## Detectors
 
@@ -360,6 +360,31 @@ allow = ["body.limits.*.used", "body.limits.*.max"]
 category if one matches, otherwise `<opaque:hex12>`; it is never printed as a
 name. Values beneath it pass only through paths listed under `*`.
 
+A path allows a scalar only. A path that leads to an object or an array
+(without `[]`) shows it empty with the count of what it hides, and the
+header counts it: allowing `body` would let through every name and address
+under it, including fields a service adds tomorrow, with their keys printed
+as names. There is no `**` in v1, on purpose; listing leaves is helped by
+tools instead (`xtask sample --sanitize` prints the fields it meets, and
+`urd profile explain` will print the paths of a fixture as a draft). A key
+taken by a literal part of a path is printed as the name written in the
+profile; no other key reaches output as a name. What no path allows is
+dropped and counted per object, so output can say how much is hidden.
+
+JSON inside a message's text has no name of its own. It gets one from the
+`root` of the rule that matched the message, else from the profile's
+`[[json_root]]` for the message's service:
+
+```toml
+[[json_root]]
+service = "checkout"
+root = "body"
+```
+
+Paths into it start with that name (`body.order.id`). Without a root no
+path reaches it, and each object shows empty with its count; the text around
+it is sanitized as usual.
+
 A field name may hold dots itself (`demo.order.id` is one flat field of an
 OpenTelemetry record), and paths have no escaping. So at every level a path
 takes the longest existing key: `demo.order.id` is looked up as one key
@@ -514,6 +539,12 @@ dictionary can also carry the category:
 
 Allow-list paths have the same form: `shop.v1.Order.items[].sku`. A category
 on a field covers names and postal addresses wherever they have structure.
+A path with a category lets its field through as a token of that category,
+even when no allow path names it. An object or array under such a path is
+one token over its canonical JSON (keys sorted, decoded layers opened): two
+rows with one address show the same token, and neither keys nor structure
+come out. Where parts must link on their own (the same city), the profile
+gives the leaves categories.
 
 ## Configuration
 

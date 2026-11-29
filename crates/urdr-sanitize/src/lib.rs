@@ -9,4 +9,5 @@ pub mod canonical;
 pub mod checksum;
 pub mod detect;
 pub mod safe;
+pub mod sanitize;
 pub mod token;

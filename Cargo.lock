@@ -992,8 +992,10 @@ dependencies = [
  "base64",
  "getrandom",
  "hmac",
+ "jiff",
  "phonenumber",
  "regex",
+ "serde_json",
  "sha2",
  "urdr-config",
  "urdr-decode",
@@ -1058,6 +1060,7 @@ dependencies = [
  "urdr-decode",
  "urdr-engine",
  "urdr-model",
+ "urdr-sanitize",
  "urdr-source",
 ]
 

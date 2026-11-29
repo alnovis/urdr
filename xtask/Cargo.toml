@@ -15,6 +15,7 @@ urdr-config.workspace = true
 urdr-decode.workspace = true
 urdr-engine.workspace = true
 urdr-model.workspace = true
+urdr-sanitize.workspace = true
 urdr-source.workspace = true
 
 [lints]

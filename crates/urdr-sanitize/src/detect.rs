@@ -55,7 +55,8 @@ pub struct Detectors {
 
 struct Custom {
     name: String,
-    regex: Regex,
+    /// None for a category that applies only where a path names it.
+    regex: Option<Regex>,
     checksum: Option<Checksum>,
     canonical: Canonical,
 }
@@ -162,20 +163,21 @@ impl Detectors {
         let custom = config
             .custom
             .iter()
-            .filter_map(|c| {
-                let regex = c.regex.as_deref()?;
-                Some(
-                    pattern::compile(regex)
-                        .map(|regex| Custom {
-                            name: c.name.clone(),
-                            regex,
-                            checksum: c.checksum.clone(),
-                            canonical: c.canonical,
-                        })
-                        .map_err(|e| format!("category '{}': {e}", c.name)),
-                )
+            .map(|c| {
+                let regex = c
+                    .regex
+                    .as_deref()
+                    .map(pattern::compile)
+                    .transpose()
+                    .map_err(|e| format!("category '{}': {e}", c.name))?;
+                Ok(Custom {
+                    name: c.name.clone(),
+                    regex,
+                    checksum: c.checksum.clone(),
+                    canonical: c.canonical,
+                })
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<_, String>>()?;
         let region = match &config.phone_region {
             None => None,
             Some(code) => {
@@ -246,7 +248,11 @@ impl Detectors {
             .iter()
             .copied()
             .filter(|&k| !self.disabled.contains(self.name(k)))
-            .chain((0..self.custom.len()).map(Kind::Custom))
+            .chain(
+                (0..self.custom.len())
+                    .filter(|&i| self.custom[i].regex.is_some())
+                    .map(Kind::Custom),
+            )
             .chain([Kind::Opaque])
             .collect()
     }
@@ -279,7 +285,8 @@ impl Detectors {
             Kind::Custom(i) => {
                 let value = self.custom[i]
                     .regex
-                    .captures(raw)
+                    .as_ref()
+                    .and_then(|regex| regex.captures(raw))
                     .and_then(|c| c.name("value"))
                     .map_or(raw, |m| m.as_str());
                 match self.custom[i].canonical {
@@ -293,6 +300,23 @@ impl Detectors {
                 raw.to_string()
             }
         }
+    }
+
+    /// The canonical form of `raw` under a category named by a path: a
+    /// built-in name or one of the config's; another name keeps `raw`.
+    pub fn canonical_for(&self, category: &str, raw: &str) -> String {
+        let kind = BUILT_IN
+            .iter()
+            .copied()
+            .chain([Kind::Opaque])
+            .find(|&k| self.name(k) == category)
+            .or_else(|| {
+                self.custom
+                    .iter()
+                    .position(|c| c.name == category)
+                    .map(Kind::Custom)
+            });
+        kind.map_or_else(|| raw.to_string(), |kind| self.canonical(kind, raw))
     }
 
     /// E.164 when the number parses, else its digits.
@@ -366,8 +390,10 @@ impl Detectors {
             }
             Kind::Custom(i) => {
                 let custom = &self.custom[i];
-                custom
-                    .regex
+                let Some(regex) = &custom.regex else {
+                    return Vec::new();
+                };
+                regex
                     .captures_iter(text)
                     .filter_map(|c| {
                         let whole = c.get(0)?;

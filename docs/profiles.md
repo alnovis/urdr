@@ -24,7 +24,8 @@ frozen (see "Validation").
 | Payload type | `type` on a rule, fixed or `{group}`; `schema`, `encoding`; group `payload` | Which schema message the payload is; never guessed (obfuscation.md, "Schema-described payloads") |
 | Field categories | `[categories]`, path -> category | Categories for structured fields in any format, names and addresses included; added to those of `config.toml`, never changing one (obfuscation.md, "Configuration") |
 | Allowed fields | `allow`, a list of paths | Structured fields and JSON keys that may reach output; `*` for any key, `[]` for array items, the longest existing key at every level (obfuscation.md, "Allow-list paths") |
-| Text mode | `text = "full"` or `"rules-only"` | `"rules-only"` sends no message text at all; `config.toml` can make it stricter, never looser |
+| Text mode | `text = "full"` or `"rules-only"` | `"rules-only"` sends no message text and no fields at all; `config.toml` can make it stricter, never looser |
+| JSON roots | `[[json_root]]` with `service`, `root` | Names JSON inside the text of a service's messages for paths; a rule's `root` wins (obfuscation.md, "Allow-list paths") |
 | Repeated sub-matches | `each = { group, match }`, `label` template with groups, `category` | One message yields one event per item of a list |
 | Row identity | `identity`, `required`; a value absent on either side matches any, but the two sides must share at least one value | Events attach to rows by values of named groups; `int` groups compare as numbers (`0418` is `418`) |
 | Backfill | `backfill` | Missing identity values of a row taken from attached entity matches |

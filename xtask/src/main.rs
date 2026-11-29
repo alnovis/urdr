@@ -123,6 +123,7 @@ const RULES: &[Rule] = &[
             "urdr-model",
             "urdr-config",
             "urdr-decode",
+            "urdr-sanitize",
             "urdr-source",
             "urdr-engine",
         ],

@@ -1,6 +1,9 @@
 //! A local run of the decoder over a directory of normalized JSONL samples
-//! (docs/plan.md, phase 3). It prints counts only: no text, value or field
-//! name of a sample reaches the output.
+//! (docs/plan.md, phase 3). It prints counts only: no text or value of a
+//! sample reaches the output; with `--sanitize`, top-level field names do,
+//! except names that look like values or occur rarely.
+
+mod sanitize;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,6 +20,10 @@ pub struct Args {
     /// A directory of `*.jsonl` files in the normalized form.
     #[arg(long)]
     dir: PathBuf,
+    /// Also sanitize every message with all top-level fields allowed, and
+    /// count tokens by category per field name.
+    #[arg(long)]
+    sanitize: bool,
 }
 
 #[derive(Default)]
@@ -117,6 +124,9 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         }
     }
     println!("{}", total.line("all"));
+    if args.sanitize {
+        sanitize::run(&paths)?;
+    }
     Ok(if total.redecoded == 0 {
         ExitCode::SUCCESS
     } else {

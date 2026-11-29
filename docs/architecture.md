@@ -88,9 +88,15 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   numbers, booleans, null and `Unparsed { kind, len }` for a payload that did
   not decode. Each node keeps the layers it came through (`url`, `b64`, `json`,
   `proto`), shown in the header counts.
-- `SafeNode`: the sanitized tree adds `Token { category, hex }`, `Opaque(hex)`
-  and `RequestedKey`. Tokens are nodes until rendering; they never exist as
-  text inside the pipeline, so forged-token escaping cannot touch them.
+- `SafeNode` (in `urdr-sanitize`): objects with their hidden count, arrays,
+  text as detector pieces (sanitized text, tokens, the requested key), text
+  joined with sanitized payloads, numbers, booleans, null, a token, the
+  requested key. No variant can hold an original or an unscanned string;
+  opaque values are tokens of category `opaque`. Tokens are nodes until
+  rendering; they never exist as text inside the pipeline, so forged-token
+  escaping cannot touch them. A service the profile names (`stages`, a
+  rule's `service` or `stage`) keeps its name; any other goes through the
+  detectors.
 - `Raw`: a raw string with its origin -- a regex group of a rule, a path into
   a tree, a service name. The sanitizer needs the origin to apply the group's
   type or category.
@@ -211,9 +217,10 @@ urdr/
 The parity runner in `xtask` takes a local settings file naming the
 prototype's fixtures, its `--dump-json` output and the ported profile
 (parity.md, "Settings"); nothing from the work repository is committed here.
-`xtask sample` runs the decoder over a directory of JSONL samples and prints
-counts only. `xtask` itself depends on `urdr-config`, `urdr-decode`,
-`urdr-source` and `urdr-engine` and calls them directly: it is never
+`xtask sample` runs the decoder (and with `--sanitize` the sanitizer) over a
+directory of JSONL samples and prints counts only. `xtask` itself depends on
+`urdr-config`, `urdr-decode`, `urdr-sanitize`, `urdr-source` and
+`urdr-engine` and calls them directly: it is never
 published, so raw output exists neither in the `urd` binary nor behind a
 cargo feature someone could turn on. The parity JSON schema (rows with identity and column values,
 trace cells as delay, `rejected` or `-`, checks with kind, subject and
