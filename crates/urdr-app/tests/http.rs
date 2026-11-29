@@ -3,6 +3,8 @@
 //! what the fetch did.
 
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -179,7 +181,7 @@ fn backend_and_map_failures_name_the_step_only() {
     run(async {
         let body = "secret 1042";
         let response = format!(
-            "HTTP/1.1 503 Service Unavailable\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            "HTTP/1.1 502 Bad Gateway\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
             body.len()
         );
         let port = serve(response.into_bytes()).await;
@@ -188,7 +190,7 @@ fn backend_and_map_failures_name_the_step_only() {
         let error = app.timeline(&request("1042")).await.unwrap_err().text();
         assert_eq!(
             error.as_str(),
-            "source remote failed at the answer: status 503; check its configuration"
+            "source remote failed at the answer: status 502; check its configuration"
         );
 
         let port = serve(answer()).await;
@@ -202,6 +204,40 @@ fn backend_and_map_failures_name_the_step_only() {
             error.as_str(),
             "source remote failed at map: output 1: no text; check its configuration"
         );
+    });
+}
+
+#[test]
+fn a_session_keeps_its_client_and_its_connection() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let kept = String::from_utf8(answer())
+            .unwrap()
+            .replace("connection: close\r\n", "");
+        let connections = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&connections);
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                counted.fetch_add(1, Ordering::SeqCst);
+                let kept = kept.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 64 * 1024];
+                    // One GET per read: the requests carry no body.
+                    while matches!(stream.read(&mut buf).await, Ok(n) if n > 0) {
+                        if stream.write_all(kept.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let mut app =
+            App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
+        app.timeline(&request("1042")).await.unwrap();
+        app.timeline(&request("1042")).await.unwrap();
+        assert_eq!(connections.load(Ordering::SeqCst), 1);
     });
 }
 

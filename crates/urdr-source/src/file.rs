@@ -382,6 +382,7 @@ mod tests {
             from: at("2026-11-28T10:00:00Z"),
             to: at("2026-11-28T10:30:00Z"),
             max_messages,
+            budget: crate::Budget::unlimited(),
         }
     }
 

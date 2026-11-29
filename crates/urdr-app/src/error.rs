@@ -56,6 +56,10 @@ pub enum AppError {
     MoreThanMax {
         max: usize,
     },
+    /// A fetch stopped by a limit, with what to do; a fixed template.
+    Refused {
+        reason: SafeText,
+    },
     /// The source failed; `step` says where, never what the backend said.
     Source {
         source: ConfigText,
@@ -183,6 +187,7 @@ impl AppError {
                 SafeText::from(*max),
                 " messages; narrow the window"
             ),
+            AppError::Refused { reason } => reason.clone(),
             AppError::Source { source, step } => safe_format!(
                 "source ",
                 SafeText::from(source.clone()),

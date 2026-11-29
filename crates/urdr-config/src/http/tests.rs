@@ -148,6 +148,95 @@ fn the_limit_comes_from_page_size() {
     );
 }
 
+/// LOGS with a page size, `{limit}` and the given paging and request lines.
+fn paged(paging: &str, params: &str) -> String {
+    with(
+        r#"headers = { "X-Requested-By" = "urdr" }"#,
+        &format!("params = {{ {params} }}"),
+    )
+    .replacen("map = ", &format!("page_size = 100\n{paging}\nmap = "), 1)
+}
+
+#[test]
+fn paging_kinds_need_their_placeholders() {
+    let offset = r#"paging = { kind = "offset" }"#;
+    assert!(problems(&paged(offset, r#"limit = "{limit}", offset = "{offset}""#)).is_empty());
+    assert_eq!(
+        problems(&paged(offset, r#"limit = "{limit}""#)),
+        ["source logs-qa: {offset} goes with paging kind \"offset\", and that paging needs it"]
+    );
+    assert_eq!(
+        problems(&paged("", r#"limit = "{limit}", offset = "{offset}""#)),
+        ["source logs-qa: {offset} goes with paging kind \"offset\", and that paging needs it"]
+    );
+    assert_eq!(
+        problems(&paged(offset, r#"offset = "{offset}""#)),
+        ["source logs-qa: paging needs page_size and {limit} in the request"]
+    );
+    let time = r#"paging = { kind = "time" }"#;
+    assert!(problems(&paged(time, r#"limit = "{limit}", start = "{from}""#)).is_empty());
+    let no_from = paged(time, r#"limit = "{limit}""#).replace(r#"from = "{from}", "#, "");
+    assert_eq!(
+        problems(&no_from),
+        ["source logs-qa: paging kind \"time\" moves {from}, so the request needs it"]
+    );
+}
+
+#[test]
+fn a_cursor_is_a_whole_value() {
+    let cursor = r#"paging = { kind = "cursor", cursor = ".hits[-1].sort" }"#;
+    let whole = paged(cursor, r#"limit = "{limit}", after = "{cursor}""#);
+    assert!(problems(&whole).is_empty(), "{:?}", problems(&whole));
+    let member = paged(cursor, r#"limit = "{limit}""#).replacen(
+        "timerange = ",
+        "search_after = \"{cursor}\"\ntimerange = ",
+        1,
+    );
+    assert!(problems(&member).is_empty(), "{:?}", problems(&member));
+    let whole_problem = "source logs-qa: {cursor} must be the whole value of a parameter or of an object member, so the first page can leave it out";
+    assert_eq!(
+        problems(&paged(
+            cursor,
+            r#"limit = "{limit}", after = "page {cursor}""#
+        )),
+        [whole_problem]
+    );
+    let item = paged(cursor, r#"limit = "{limit}""#).replacen(
+        "timerange = ",
+        "search_after = [\"{cursor}\"]\ntimerange = ",
+        1,
+    );
+    assert_eq!(problems(&item), [whole_problem]);
+}
+
+#[test]
+fn the_request_budget_follows_the_page_size() {
+    let sources = sources_from_toml(&paged(
+        r#"paging = { kind = "offset" }"#,
+        r#"limit = "{limit}", offset = "{offset}""#,
+    ))
+    .unwrap();
+    let Source::Http(http) = &sources["logs-qa"] else {
+        panic!("an http source");
+    };
+    // 10 000 messages in pages of 100: 100 pages, twice, and ten.
+    assert_eq!(http.max_requests(), 210);
+    assert_eq!(http.max_fetch_time.0.as_secs(), 120);
+    let single = sources_from_toml(LOGS).unwrap();
+    let Source::Http(single) = &single["logs-qa"] else {
+        panic!("an http source");
+    };
+    assert_eq!(single.max_requests(), 12);
+    let short = with(
+        r#"timeout = "20s""#,
+        "timeout = \"20s\"\nmax_fetch_time = \"10s\"",
+    );
+    assert_eq!(
+        problems(&short),
+        ["source logs-qa: max_fetch_time must be at least timeout"]
+    );
+}
+
 #[test]
 fn time_unit_is_one_of_four() {
     let unit = with(

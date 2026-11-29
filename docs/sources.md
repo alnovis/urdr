@@ -143,7 +143,8 @@ becomes a number when `time_format` is `epoch_s`, `epoch_ms` or `epoch_ns`
 RFC 3339 in UTC. The path and headers take no placeholders at all, so
 nothing from a key or a log reaches them. Placeholders are `{query}`,
 `{key}`, `{from}`, `{to}` and `{limit}` (the source's `page_size`, required
-with it; paging adds its own); `{{` and `}}` are literal braces. A request that uses neither `{query}` nor `{key}` is refused:
+with it), and with paging `{offset}` or `{cursor}`; `{{` and `}}` are
+literal braces. A leaf that is exactly `{offset}` becomes a number too. A request that uses neither `{query}` nor `{key}` is refused:
 it would fetch every message.
 
 Auth secrets come from environment variables named after the source:
@@ -202,17 +203,69 @@ What a fetch did that changes how to read the result goes into the header,
 one `notice:` line each, from fixed templates:
 
 - a field search sent as `contains` because the query language has none;
-- `page is full (page_size N)`: as many messages as `page_size` (the value
-  of `{limit}`), so the backend may have cut the page;
+- `page is full (page_size N) and the source has no paging`: as many
+  messages as `page_size` (the value of `{limit}`) from a source without
+  `paging`, so the backend may have cut the page;
 - messages outside the window, dropped with their count and the farthest
   distance: within a second they are `at the window edges` (backends differ
   on whether the end is included); from 30 minutes on the line adds `check
   tz of source X`, since a whole number of hours is almost always a zone.
 
-Time paging has a trap: if more than `limit` messages share one timestamp,
-the window start does not move. The engine detects a page that does not
-advance and switches to offset paging within that timestamp, or refuses with
-an explanation; it never loops.
+#### Paging
+
+`paging` asks for the next page in one of three ways; each needs
+`page_size` and `{limit}` in the request, and its placeholder is allowed
+only with it:
+
+- `{ kind = "offset" }`: `{offset}` is the number of messages fetched so
+  far (Graylog, ClickHouse).
+- `{ kind = "cursor", cursor = '<jq>' }`: the jq expression takes the
+  continuation from a response (`.hits.hits[-1].sort` for OpenSearch
+  `search_after`), compiled at start like `map`. `{cursor}` must be the
+  whole value of a parameter or of an object member in the body, checked at
+  load: on the first page there is no cursor and that member or parameter
+  is left out whole. In the body it takes the cursor's JSON value; in a
+  parameter a string goes as is, anything else as JSON text.
+- `{ kind = "time" }`: the next page starts at the latest time of the page
+  before, so the request must use `{from}` (Loki). The messages at that
+  time which the page before already brought are dropped by their internal
+  id (the content hash with the number of the occurrence), so truly
+  identical messages are counted right: two seen and three returned keep
+  the third. It needs the backend to answer in ascending time
+  (`direction=forward` for Loki); a page cannot show the order, since Loki
+  orders by stream, so the presets set it.
+
+Paging ends at a page with fewer than `page_size` messages, an empty page,
+or no cursor (nothing, or `null`). It never loops: a full page that lies
+entirely at the current time refuses with `more than page_size N messages
+share one timestamp; raise page_size (up to the server limit) or narrow the
+window` (Loki caps a response with `max_entries_limit_per_query`), and with
+offset or cursor paging a page that repeats the page before refuses too.
+
+Cursor paging is stable only when the sort breaks ties: the time and then
+`_doc`, or better a point in time with `_shard_doc` in OpenSearch. Without
+that, pages may repeat documents, which the check above catches, or skip
+them, which nothing catches; the OpenSearch preset must sort so.
+
+Limits hold for the whole fetch. `max_messages` counts the messages of all
+pages. `max_requests` is the number of requests a timeline may send to the
+source: the main fetch, its retries and the batches of expansion; by
+default twice the pages `max_messages` takes plus ten
+(`ceil(max_messages / page_size) * 2 + 10`, 12 without `page_size`).
+`max_fetch_time` (default `120s`, at least `timeout`) bounds the whole
+fetch, pauses included, so an MCP client's own timeout does not cut the
+call without a word; past it the fetch refuses with `fetch from source X
+exceeded 120s; narrow the window`. Requests go one at a time.
+
+A 429 or 503 answer is asked again, three attempts in all, within the
+budget and the fetch time: after `Retry-After` when it gives seconds (at
+most 30), otherwise after 1 and then 2 seconds. A `Retry-After` written as
+an HTTP date is not read and gets the default pauses. Other statuses are
+not repeated.
+
+A source has one client per session, made at its first fetch: its secrets
+are read from the environment then, so a changed variable needs a restart,
+and its connections stay open for the next pages and timelines.
 
 Example (Loki):
 
@@ -228,8 +281,10 @@ max_window = "7d"
 auth = { kind = "bearer" }          # URDR_SOURCE_LOKI_DEV_TOKEN
 request = { method = "GET", path = "/loki/api/v1/query_range",
             params = { query = '{{job=~".+"}} {query}', start = "{from}",
-                       end = "{to}", direction = "forward" } }
-paging = { time = { limit = 1000 } }
+                       end = "{to}", direction = "forward",
+                       limit = "{limit}" } }
+page_size = 1000
+paging = { kind = "time" }
 map = '''
   .data.result[] | .stream as $s | .values[]
   | { time: .[0], service: $s.app, level: $s.level, text: .[1] }

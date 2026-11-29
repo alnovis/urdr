@@ -112,6 +112,7 @@ async fn window(
             from: Timestamp::MIN,
             to: Timestamp::MAX,
             max_messages: MAX_MESSAGES,
+            budget: urdr_source::Budget::unlimited(),
         })
         .await
         .map_err(failed)?

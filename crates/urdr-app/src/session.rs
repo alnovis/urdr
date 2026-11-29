@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
-use urdr_config::http::QueryLanguage;
+use urdr_config::http::{HttpSource, QueryLanguage};
 use urdr_config::pattern;
 use urdr_config::profile::{Profile, Search};
 use urdr_config::source::Source as SourceConfig;
@@ -24,9 +24,9 @@ use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
 use urdr_source::file::{FileError, FileSource, matches};
-use urdr_source::http::{HttpError, HttpFetch};
-use urdr_source::map::{Map, MapError};
-use urdr_source::{FetchError, Fetched, Notice, Request, Source};
+use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
+use urdr_source::map::MapError;
+use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source};
 
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
@@ -64,6 +64,8 @@ pub struct App {
     shared: Arc<Shared>,
     cache: Cache,
     ids: Ids,
+    /// The HTTP client of each source, made at its first fetch.
+    clients: BTreeMap<ConfigText, Arc<HttpFetch>>,
 }
 
 /// What does not change in a session, shared with the blocking analysis.
@@ -72,7 +74,7 @@ struct Shared {
     detectors: Detectors,
     tokens: Tokenizer,
     /// The compiled `map` of every HTTP source.
-    maps: BTreeMap<ConfigText, Arc<Map>>,
+    maps: BTreeMap<ConfigText, Arc<Compiled>>,
 }
 
 /// What `open` checked before the fetch, handed to the blocking analysis.
@@ -136,11 +138,11 @@ impl App {
         let mut problems = Vec::new();
         for (name, source) in &catalog.sources {
             if let SourceConfig::Http(config) = source {
-                match Map::compile(&config.map) {
-                    Ok(map) => {
-                        maps.insert(name.clone(), Arc::new(map));
+                match Compiled::new(config) {
+                    Ok(jq) => {
+                        maps.insert(name.clone(), Arc::new(jq));
                     }
-                    Err(e) => problems.push(format!("source {name}: map: {e}")),
+                    Err(e) => problems.push(format!("source {name}: {e}")),
                 }
             }
         }
@@ -156,7 +158,32 @@ impl App {
             }),
             cache: Cache::new(max_handles, max_bytes),
             ids: Ids::Random,
+            clients: BTreeMap::new(),
         })
+    }
+
+    /// The source's HTTP client in this session, made at its first fetch:
+    /// its secrets are read from the environment then, and its connections
+    /// stay open for the next pages and timelines. A failure is not kept.
+    fn client(
+        &mut self,
+        name: &ConfigText,
+        config: &HttpSource,
+    ) -> Result<Arc<HttpFetch>, AppError> {
+        if let Some(client) = self.clients.get(name) {
+            return Ok(Arc::clone(client));
+        }
+        let jq = Arc::clone(
+            self.shared
+                .maps
+                .get(name)
+                .expect("App::new compiles every HTTP source's jq"),
+        );
+        let client = HttpFetch::new(name, config, jq, |var| std::env::var(var).ok())
+            .map_err(|e| source_error(name, e.into()))?;
+        let client = Arc::new(client);
+        self.clients.insert(name.clone(), Arc::clone(&client));
+        Ok(client)
     }
 
     pub async fn timeline(&mut self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
@@ -238,8 +265,11 @@ impl App {
             max_window,
             source_name,
         )?;
-        let map = shared.maps.get(source_name);
-        let fetched = fetch(source_name, source, map, profile, &key, window).await?;
+        let client = match source {
+            SourceConfig::Http(config) => Some(self.client(source_name, config)?),
+            SourceConfig::File(_) => None,
+        };
+        let fetched = fetch(source_name, source, client, profile, &key, window).await?;
         let analysis = Analysis {
             id,
             name: name.clone(),
@@ -658,31 +688,32 @@ fn level(text: &str) -> Result<Level, AppError> {
 }
 
 /// The messages of the window that may concern the key, by the profile's
-/// search terms. `map` is the source's compiled `map`, for an HTTP source.
+/// search terms. `client` is the session's client of an HTTP source.
 async fn fetch(
     name: &ConfigText,
     source: &SourceConfig,
-    map: Option<&Arc<Map>>,
+    client: Option<Arc<HttpFetch>>,
     profile: &Profile,
     key: &NormText,
     window: (Timestamp, Timestamp),
 ) -> Result<Fetched, AppError> {
+    let budget = match source {
+        SourceConfig::Http(config) => Budget::new(config.max_requests()),
+        SourceConfig::File(_) => Budget::unlimited(),
+    };
     let request = Request {
         terms: urdr_source::terms(&profile.search, key),
         key: key.to_string(),
         from: window.0,
         to: window.1,
         max_messages: source.max_messages(),
+        budget,
     };
-    let fetched = match source {
-        SourceConfig::File(config) => {
+    let fetched = match (source, client) {
+        (SourceConfig::Http(_), Some(client)) => client.fetch(&request).await,
+        (SourceConfig::Http(_), None) => unreachable!("open makes the client of an HTTP source"),
+        (SourceConfig::File(config), _) => {
             let source = FileSource::new(config).map_err(|e| source_error(name, e.into()))?;
-            source.fetch(&request).await
-        }
-        SourceConfig::Http(config) => {
-            let map = Arc::clone(map.expect("App::new compiles every HTTP source's map"));
-            let source = HttpFetch::new(name, config, map, |var| std::env::var(var).ok())
-                .map_err(|e| source_error(name, e.into()))?;
             source.fetch(&request).await
         }
     };
@@ -704,6 +735,10 @@ pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
         }
     };
     let literal = |step: &'static str| failed(SafeText::literal(step));
+    let refused = |reason: SafeText| {
+        tracing::warn!(source = %name, reason = reason.as_str(), "fetch refused");
+        AppError::Refused { reason }
+    };
     let number = |n: usize| SafeText::from(n);
     match error {
         FetchError::TooMany { count, max } => {
@@ -749,7 +784,36 @@ pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
                 "; lower the page size"
             )),
             HttpError::Transport => literal("the request"),
+            HttpError::Budget { max } => refused(safe_format!(
+                "request budget max_requests ",
+                number(max),
+                " spent; narrow the window or raise page_size"
+            )),
         },
+        FetchError::Paging(PagingError::Stall { page_size }) => refused(safe_format!(
+            "more than page_size ",
+            number(page_size),
+            " messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+        )),
+        FetchError::Paging(PagingError::NoProgress) => failed(SafeText::literal(
+            "paging: a page brought no new messages, the paging does not advance",
+        )),
+        FetchError::Paging(PagingError::Deadline { after }) => {
+            let after = if after.subsec_millis() == 0 {
+                safe_format!(SafeText::from(after.as_secs()), "s")
+            } else {
+                let ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
+                safe_format!(SafeText::from(ms), "ms")
+            };
+            refused(safe_format!(
+                "fetch from source ",
+                SafeText::from(name.clone()),
+                " exceeded ",
+                after,
+                "; narrow the window"
+            ))
+        }
+        FetchError::Map(MapError::Cursor) => literal("paging: the cursor expression failed"),
         FetchError::Map(MapError::NotJson { at }) => {
             failed(safe_format!("the answer: not JSON at byte ", number(at)))
         }
@@ -799,7 +863,7 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
         Notice::PageFull { page_size } => safe_format!(
             "notice: page is full (page_size ",
             SafeText::from(*page_size),
-            "); pagination arrives in the next step"
+            ") and the source has no paging; messages may be missing"
         ),
         Notice::OutsideWindow { count, by } => {
             let count = SafeText::from(*count);

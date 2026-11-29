@@ -142,6 +142,9 @@ fn fill(terms: &[Term]) -> Fill<'_> {
         key: "1042",
         from: "2026-11-25T10:00:00Z".parse().unwrap(),
         to: "2026-11-25T10:30:00Z".parse().unwrap(),
+        offset: 0,
+        cursor: None,
+        budget: Budget::unlimited(),
     }
 }
 
@@ -321,8 +324,7 @@ fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
         ]}]}}"#;
         let (port, seen) = serve(ok(body)).await;
         let config = streams(port);
-        let map = Arc::new(Map::compile(&config.map).unwrap());
-        let fetch = HttpFetch::new("streams", &config, map, |_| None).unwrap();
+        let fetch = fetcher(&config);
         let request = Request {
             terms: vec![
                 Term::Contains("1042".into()),
@@ -331,10 +333,7 @@ fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
                     value: "1042".into(),
                 },
             ],
-            key: "1042".into(),
-            from: "2026-11-25T10:00:00Z".parse().unwrap(),
-            to: "2026-11-25T10:30:00Z".parse().unwrap(),
-            max_messages: 100,
+            ..window_request(100)
         };
         let fetched = fetch.fetch(&request).await.unwrap();
         let texts: Vec<_> = fetched.messages.iter().map(|m| m.text.as_str()).collect();
@@ -367,17 +366,353 @@ fn map_errors_come_back_as_fetch_errors() {
         ))
         .await;
         let config = streams(port);
-        let map = Arc::new(Map::compile(&config.map).unwrap());
-        let fetch = HttpFetch::new("streams", &config, map, |_| None).unwrap();
-        let request = Request {
-            terms: vec![Term::Contains("1042".into())],
-            key: "1042".into(),
-            from: "2026-11-25T10:00:00Z".parse().unwrap(),
-            to: "2026-11-25T10:30:00Z".parse().unwrap(),
-            max_messages: 100,
-        };
-        let error = fetch.fetch(&request).await.unwrap_err();
+        let error = fetcher(&config)
+            .fetch(&window_request(100))
+            .await
+            .unwrap_err();
         assert_eq!(error.to_string(), "map output 1: no service");
+    });
+}
+
+/// The fetch of a source, without secrets.
+fn fetcher(config: &HttpSource) -> HttpFetch {
+    let jq = Arc::new(Compiled::new(config).unwrap());
+    HttpFetch::new("paged", config, jq, |_| None).unwrap()
+}
+
+/// Key 1042 over 10:00..10:30 with at most `max_messages`.
+fn window_request(max_messages: usize) -> Request {
+    Request {
+        terms: vec![Term::Contains("1042".into())],
+        key: "1042".into(),
+        from: "2026-11-25T10:00:00Z".parse().unwrap(),
+        to: "2026-11-25T10:30:00Z".parse().unwrap(),
+        max_messages,
+        budget: Budget::unlimited(),
+    }
+}
+
+/// A plain HTTP server for a sequence of requests, one connection each;
+/// the task yields what it saw.
+async fn serve_all(responses: Vec<Vec<u8>>) -> (u16, tokio::task::JoinHandle<Vec<Seen>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut seen = Vec::new();
+        for response in responses {
+            let Ok(Ok((mut stream, _))) =
+                tokio::time::timeout(Duration::from_secs(5), listener.accept()).await
+            else {
+                break;
+            };
+            if let Some(request) = read_request(&mut stream).await {
+                seen.push(request);
+            }
+            answer(&mut stream, &response).await;
+        }
+        seen
+    });
+    (port, task)
+}
+
+/// `{"hits": [...]}` of messages at `HH:MM:SS` on 2026-11-25.
+fn hits(messages: &[(&str, &str)]) -> Vec<u8> {
+    let hits: Vec<String> = messages
+        .iter()
+        .map(|(time, text)| format!(r#"{{"time": "2026-11-25T{time}Z", "text": "1042 {text}"}}"#))
+        .collect();
+    ok(format!("{{\"hits\": [{}]}}", hits.join(", ")).as_bytes())
+}
+
+fn status(code: u16, headers: &str) -> Vec<u8> {
+    format!("HTTP/1.1 {code} Busy\r\n{headers}content-length: 0\r\nconnection: close\r\n\r\n")
+        .into_bytes()
+}
+
+/// A source over `{"hits": [...]}` with extra lines and parameters.
+fn paged(port: u16, lines: &str, params: &str) -> HttpSource {
+    paged_request(port, lines, params, "")
+}
+
+/// The same with lines at the end of the request table.
+fn paged_request(port: u16, lines: &str, params: &str, request: &str) -> HttpSource {
+    let text = format!(
+        r#"
+[source.paged]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "lucene"
+map = '.hits[] | {{time, service: "s", text}}'
+{lines}
+
+[source.paged.request]
+path = "/search"
+params = {{ q = "{{query}}", limit = "{{limit}}"{params} }}
+{request}
+"#
+    );
+    match sources_from_toml(&text)
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap()
+        .1
+    {
+        Source::Http(http) => *http,
+        Source::File(_) => panic!("an http source"),
+    }
+}
+
+fn texts(fetched: &Fetched) -> Vec<&str> {
+    fetched.messages.iter().map(|m| m.text.as_str()).collect()
+}
+
+fn param<'a>(seen: &'a Seen, name: &str) -> Option<&'a str> {
+    let query = seen.line.split(' ').nth(1)?.split_once('?')?.1;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+}
+
+#[test]
+fn offset_paging_goes_on_until_a_short_page() {
+    run(async {
+        let (port, seen) = serve_all(vec![
+            hits(&[("10:01:00", "a"), ("10:02:00", "b")]),
+            hits(&[("10:03:00", "c"), ("10:04:00", "d")]),
+            hits(&[("10:05:00", "e")]),
+        ])
+        .await;
+        let config = paged(
+            port,
+            "page_size = 2\npaging = { kind = \"offset\" }",
+            r#", offset = "{offset}""#,
+        );
+        let fetched = fetcher(&config).fetch(&window_request(100)).await.unwrap();
+        assert_eq!(
+            texts(&fetched),
+            ["1042 a", "1042 b", "1042 c", "1042 d", "1042 e"]
+        );
+        assert!(fetched.notices.is_empty());
+        let offsets: Vec<_> = seen
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| param(s, "offset").unwrap().to_string())
+            .collect();
+        assert_eq!(offsets, ["0", "2", "4"]);
+    });
+}
+
+#[test]
+fn cursor_paging_leaves_the_cursor_out_of_the_first_page() {
+    run(async {
+        let page = |hits: &str, next: &str| {
+            ok(format!(r#"{{"hits": [{hits}], "next": {next}}}"#).as_bytes())
+        };
+        let hit = |time: &str| format!(r#"{{"time": "2026-11-25T{time}Z", "text": "1042"}}"#);
+        let (port, seen) = serve_all(vec![
+            page(
+                &format!("{}, {}", hit("10:01:00"), hit("10:02:00")),
+                r#"[17, "x"]"#,
+            ),
+            page(&format!("{}, {}", hit("10:03:00"), hit("10:04:00")), "null"),
+        ])
+        .await;
+        let config = paged_request(
+            port,
+            "page_size = 2\npaging = { kind = \"cursor\", cursor = \".next\" }",
+            "",
+            "method = \"POST\"\n\n[source.paged.request.body]\nsearch_after = \"{cursor}\"\nsize = \"{limit}\"",
+        );
+        let fetched = fetcher(&config).fetch(&window_request(100)).await.unwrap();
+        assert_eq!(fetched.messages.len(), 4);
+        let seen = seen.await.unwrap();
+        assert_eq!(seen.len(), 2, "a null cursor ends the paging");
+        let first: Value = serde_json::from_slice(&seen[0].body).unwrap();
+        assert_eq!(first, serde_json::json!({"size": 2}));
+        let second: Value = serde_json::from_slice(&seen[1].body).unwrap();
+        assert_eq!(
+            second,
+            serde_json::json!({"search_after": [17, "x"], "size": 2})
+        );
+    });
+}
+
+#[test]
+fn time_paging_drops_the_boundary_it_saw_and_keeps_new_twins() {
+    run(async {
+        let (port, seen) = serve_all(vec![
+            hits(&[
+                ("10:01:00", "a"),
+                ("10:01:00", "a2"),
+                ("10:02:00", "b"),
+                ("10:02:00", "b"),
+            ]),
+            // Two of the three identical messages were on the page before.
+            hits(&[
+                ("10:02:00", "b"),
+                ("10:02:00", "b"),
+                ("10:02:00", "b"),
+                ("10:03:00", "c"),
+            ]),
+            hits(&[("10:03:00", "c"), ("10:04:00", "d")]),
+        ])
+        .await;
+        let config = paged(
+            port,
+            "page_size = 4\npaging = { kind = \"time\" }",
+            r#", start = "{from}""#,
+        );
+        let fetched = fetcher(&config).fetch(&window_request(100)).await.unwrap();
+        let mut found = texts(&fetched);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "1042 a", "1042 a2", "1042 b", "1042 b", "1042 b", "1042 c", "1042 d"
+            ]
+        );
+        let starts: Vec<_> = seen
+            .await
+            .unwrap()
+            .iter()
+            .map(|s| param(s, "start").unwrap().to_string())
+            .collect();
+        assert_eq!(
+            starts,
+            [
+                "2026-11-25T10%3A00%3A00.000Z",
+                "2026-11-25T10%3A02%3A00.000Z",
+                "2026-11-25T10%3A03%3A00.000Z"
+            ]
+        );
+    });
+}
+
+#[test]
+fn paging_that_does_not_advance_is_refused() {
+    run(async {
+        let (port, _seen) = serve_all(vec![hits(&[("10:00:00", "x"), ("10:00:00", "y")])]).await;
+        let config = paged(
+            port,
+            "page_size = 2\npaging = { kind = \"time\" }",
+            r#", start = "{from}""#,
+        );
+        let error = fetcher(&config)
+            .fetch(&window_request(100))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "more than page_size 2 messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+        );
+
+        let same = hits(&[("10:01:00", "a"), ("10:02:00", "b")]);
+        let (port, _seen) = serve_all(vec![same.clone(), same]).await;
+        let config = paged(
+            port,
+            "page_size = 2\npaging = { kind = \"offset\" }",
+            r#", offset = "{offset}""#,
+        );
+        let error = fetcher(&config)
+            .fetch(&window_request(100))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "a page brought no new messages; the source's paging does not advance"
+        );
+    });
+}
+
+#[test]
+fn limits_hold_across_pages() {
+    run(async {
+        let full = |a: &str, b: &str| hits(&[("10:01:00", a), ("10:02:00", b)]);
+        let offset = "page_size = 2\npaging = { kind = \"offset\" }";
+        let (port, _seen) = serve_all(vec![full("a", "b"), full("c", "d")]).await;
+        let config = paged(port, offset, r#", offset = "{offset}""#);
+        let error = fetcher(&config)
+            .fetch(&window_request(3))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "fetch refused: more than max_messages 3 messages; narrow the window"
+        );
+
+        // Two answers only: a third request would fail to connect.
+        let (port, seen) = serve_all(vec![full("a", "b"), full("c", "d")]).await;
+        let config = paged(port, offset, r#", offset = "{offset}""#);
+        let request = Request {
+            budget: Budget::new(2),
+            ..window_request(100)
+        };
+        let error = fetcher(&config).fetch(&request).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "request budget max_requests 2 spent; narrow the window or raise page_size"
+        );
+        assert_eq!(seen.await.unwrap().len(), 2);
+    });
+}
+
+#[test]
+fn a_busy_backend_is_asked_again_within_limits() {
+    run(async {
+        let one = hits(&[("10:01:00", "a")]);
+        let (port, seen) = serve_all(vec![status(429, "retry-after: 0\r\n"), one.clone()]).await;
+        let fetched = fetcher(&paged(port, "page_size = 10", ""))
+            .fetch(&window_request(100))
+            .await;
+        assert_eq!(texts(&fetched.unwrap()), ["1042 a"]);
+        assert_eq!(seen.await.unwrap().len(), 2);
+
+        // A date is not read: the default pause of a second applies.
+        let date = "retry-after: Wed, 21 Oct 2026 07:28:00 GMT\r\n";
+        let (port, _seen) = serve_all(vec![status(503, date), one.clone()]).await;
+        let started = std::time::Instant::now();
+        let fetched = fetcher(&paged(port, "page_size = 10", ""))
+            .fetch(&window_request(100))
+            .await;
+        assert_eq!(texts(&fetched.unwrap()), ["1042 a"]);
+        assert!(started.elapsed() >= Duration::from_secs(1));
+
+        let busy = status(503, "retry-after: 0\r\n");
+        let (port, seen) = serve_all(vec![busy.clone(), busy.clone(), busy]).await;
+        let error = fetcher(&paged(port, "page_size = 10", ""))
+            .fetch(&window_request(100))
+            .await;
+        assert_eq!(error.unwrap_err().to_string(), "the backend answered 503");
+        assert_eq!(seen.await.unwrap().len(), 3);
+
+        let (port, seen) = serve_all(vec![status(500, "")]).await;
+        let error = fetcher(&paged(port, "page_size = 10", ""))
+            .fetch(&window_request(100))
+            .await;
+        assert_eq!(error.unwrap_err().to_string(), "the backend answered 500");
+        assert_eq!(seen.await.unwrap().len(), 1);
+    });
+}
+
+#[test]
+fn a_fetch_stops_at_max_fetch_time() {
+    run(async {
+        let (port, _seen) = serve_all(vec![status(503, "retry-after: 5\r\n")]).await;
+        let config = paged(
+            port,
+            "page_size = 10\ntimeout = \"200ms\"\nmax_fetch_time = \"500ms\"",
+            "",
+        );
+        let error = fetcher(&config)
+            .fetch(&window_request(100))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "the fetch exceeded max_fetch_time 500ms; narrow the window"
+        );
     });
 }
 

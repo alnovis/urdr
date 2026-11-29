@@ -40,9 +40,11 @@ pub enum MapError {
     },
     #[error("fetch refused: more than max_messages {max} messages; narrow the window")]
     TooMany { max: usize },
+    #[error("paging cursor failed")]
+    Cursor,
 }
 
-/// A compiled `map`.
+/// A compiled jq expression: a source's `map`, or its paging `cursor`.
 pub struct Map {
     filter: jaq_core::Filter<JustLut<Val>>,
 }
@@ -106,11 +108,28 @@ impl Map {
         max: usize,
         times: &Times<'_>,
     ) -> Result<Vec<Message>, MapError> {
-        // serde_json stops at 128 levels of nesting; a parser without a
-        // limit would overflow the stack and end the process.
-        let input: Val = serde_json::from_slice(body).map_err(|e| MapError::NotJson {
-            at: byte(body, e.line(), e.column()),
-        })?;
+        self.messages(parse(body)?, max, times)
+    }
+
+    /// The continuation a paging `cursor` takes from a parsed response: its
+    /// first output, none when it gives nothing or `null`.
+    pub(crate) fn cursor(&self, input: Val) -> Result<Option<Value>, MapError> {
+        let ctx = Ctx::<JustLut<Val>>::new(&self.filter.lut, Vars::new([]));
+        let Some(out) = self.filter.id.run((ctx, input)).next() else {
+            return Ok(None);
+        };
+        let value = jaq_core::unwrap_valr(out).map_err(|_| MapError::Cursor)?;
+        let value: Value =
+            serde_json::from_str(&value.to_string()).map_err(|_| MapError::Cursor)?;
+        Ok((!value.is_null()).then_some(value))
+    }
+
+    pub(crate) fn messages(
+        &self,
+        input: Val,
+        max: usize,
+        times: &Times<'_>,
+    ) -> Result<Vec<Message>, MapError> {
         let ctx = Ctx::<JustLut<Val>>::new(&self.filter.lut, Vars::new([]));
         let mut messages = Vec::new();
         for (index, out) in self.filter.id.run((ctx, input)).enumerate() {
@@ -124,6 +143,15 @@ impl Map {
         }
         Ok(messages)
     }
+}
+
+/// A response body parsed for jq. serde_json stops at 128 levels of
+/// nesting; a parser without a limit would overflow the stack and end the
+/// process.
+pub(crate) fn parse(body: &[u8]) -> Result<Val, MapError> {
+    serde_json::from_slice(body).map_err(|e| MapError::NotJson {
+        at: byte(body, e.line(), e.column()),
+    })
 }
 
 /// ` at line L, column C` of a slice of the expression, or nothing when the

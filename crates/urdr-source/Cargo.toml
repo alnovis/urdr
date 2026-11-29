@@ -21,7 +21,7 @@ rustls-native-certs.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 toml.workspace = true
 urdr-config.workspace = true
 urdr-model.workspace = true

@@ -128,8 +128,12 @@ the key store of phase 5.
   `logql`, `sql`) with the place adding URL or JSON escaping, auth from
   environment variables until the key store, TLS with a CA and key pins, no
   redirects, a page size limit, paging (offset, cursor, time with the stall
-  guard; one client per source in a session, not per page), `jaq` mapping
-  with an explicit `time_unit`, `tz`, request timeout.
+  guard; one client per source in a session, not per page), a request
+  budget per timeline (`max_requests`, shared with expansion), retries on
+  429 and 503, `max_fetch_time`, `jaq` mapping with an explicit
+  `time_unit`, `tz`, request timeout.
+- Expansion batches take requests from the timeline's budget (the `Budget`
+  of the main fetch's `Request`).
 - Search by field, `filter_search`, `max_messages`, `max_window`. Header
   notices from fixed templates: a field search sent as `contains`, a full
   page, messages outside the window.
@@ -140,6 +144,10 @@ the key store of phase 5.
   values).
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
   `grafana-prometheus`, `files`; the HTTP presets set a `max_window` (7d).
+  `loki` asks with `direction=forward` (time paging needs ascending time);
+  `opensearch` sorts with a tie-breaker (time and `_doc`, or a point in
+  time with `_shard_doc`), since cursor paging otherwise may skip
+  documents unnoticed.
 - `urd sources --check`.
 
 Done when: acceptance checks 3 and 5 pass -- Graylog rows and Grafana frames

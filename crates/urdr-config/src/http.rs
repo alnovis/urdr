@@ -30,6 +30,14 @@ pub struct HttpSource {
     pub time_unit: Option<TimeUnit>,
     /// The number of messages one request asks for, as `{limit}`.
     pub page_size: Option<usize>,
+    /// How the next page is asked for; without it, one request.
+    pub paging: Option<Paging>,
+    /// The longest a whole fetch may take, pages and retries included.
+    #[serde(default = "default_max_fetch_time")]
+    pub max_fetch_time: Delay,
+    /// The requests a timeline may send to this source, retries and
+    /// expansion included; by default derived from the page size.
+    pub max_requests: Option<usize>,
     /// Zone of timestamps written without one.
     #[serde(default = "utc")]
     pub tz: String,
@@ -59,6 +67,35 @@ fn utc() -> String {
 
 fn default_timeout() -> Delay {
     Delay(std::time::Duration::from_secs(30))
+}
+
+fn default_max_fetch_time() -> Delay {
+    Delay(std::time::Duration::from_secs(120))
+}
+
+/// How the next page is asked for (sources.md, "Paging").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Paging {
+    /// `{offset}`: the messages already fetched.
+    Offset,
+    /// `{cursor}`: what the jq expression `cursor` takes from a response.
+    Cursor { cursor: String },
+    /// `{from}` moves to the latest time of the page before.
+    Time,
+}
+
+impl HttpSource {
+    /// `max_requests`, or twice the pages `max_messages` takes, for retries
+    /// and expansion, and ten more for small pages.
+    pub fn max_requests(&self) -> usize {
+        self.max_requests.unwrap_or_else(|| {
+            let pages = self
+                .max_messages
+                .div_ceil(self.page_size.unwrap_or(usize::MAX).max(1));
+            pages.max(1) * 2 + 10
+        })
+    }
 }
 
 /// Eight MiB.
@@ -186,6 +223,10 @@ pub enum Slot {
     To,
     /// `page_size`.
     Limit,
+    /// Offset paging: the messages already fetched.
+    Offset,
+    /// Cursor paging: the continuation from the page before.
+    Cursor,
 }
 
 /// A piece of a parsed template.
@@ -195,8 +236,8 @@ pub enum Piece {
     Slot(Slot),
 }
 
-/// A template: text with `{query}`, `{key}`, `{from}`, `{to}` and
-/// `{limit}`; `{{` and `}}` are literal braces.
+/// A template: text with `{query}`, `{key}`, `{from}`, `{to}`, `{limit}`,
+/// `{offset}` and `{cursor}`; `{{` and `}}` are literal braces.
 pub fn template(text: &str) -> Result<Vec<Piece>, String> {
     let mut pieces = Vec::new();
     let mut literal = String::new();
@@ -215,9 +256,11 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
                 "from" => Slot::From,
                 "to" => Slot::To,
                 "limit" => Slot::Limit,
+                "offset" => Slot::Offset,
+                "cursor" => Slot::Cursor,
                 other => {
                     return Err(format!(
-                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}, {{limit}}"
+                        "'{text}': unknown placeholder {{{other}}}; known: {{query}}, {{key}}, {{from}}, {{to}}, {{limit}}, {{offset}}, {{cursor}}"
                     ));
                 }
             };
@@ -297,6 +340,54 @@ impl HttpSource {
         if self.page_size == Some(0) {
             problems.push(format!("{at}: page_size must be at least 1"));
         }
+        let paging = self.paging.as_ref();
+        if paging.is_some() && (self.page_size.is_none() || !slots.contains(&Slot::Limit)) {
+            problems.push(format!(
+                "{at}: paging needs page_size and {{limit}} in the request"
+            ));
+        }
+        let offset = matches!(paging, Some(Paging::Offset));
+        if slots.contains(&Slot::Offset) != offset {
+            problems.push(format!(
+                "{at}: {{offset}} goes with paging kind \"offset\", and that paging needs it"
+            ));
+        }
+        let cursor = matches!(paging, Some(Paging::Cursor { .. }));
+        if slots.contains(&Slot::Cursor) != cursor {
+            problems.push(format!(
+                "{at}: {{cursor}} goes with paging kind \"cursor\", and that paging needs it"
+            ));
+        }
+        let whole_params = self.request.params.values().all(|value| {
+            let pieces = template(value).unwrap_or_default();
+            !pieces.contains(&Piece::Slot(Slot::Cursor)) || pieces == [Piece::Slot(Slot::Cursor)]
+        });
+        let whole_body = self
+            .request
+            .body
+            .as_ref()
+            .is_none_or(|body| cursor_whole(body, false));
+        if !whole_params || !whole_body {
+            problems.push(format!(
+                "{at}: {{cursor}} must be the whole value of a parameter or of an object member, so the first page can leave it out"
+            ));
+        }
+        if let Some(Paging::Cursor { cursor }) = paging {
+            if cursor.trim().is_empty() {
+                problems.push(format!("{at}: paging.cursor is empty"));
+            }
+        }
+        if matches!(paging, Some(Paging::Time)) && !slots.contains(&Slot::From) {
+            problems.push(format!(
+                "{at}: paging kind \"time\" moves {{from}}, so the request needs it"
+            ));
+        }
+        if self.max_fetch_time.0 < self.timeout.0 {
+            problems.push(format!("{at}: max_fetch_time must be at least timeout"));
+        }
+        if self.max_requests == Some(0) {
+            problems.push(format!("{at}: max_requests must be at least 1"));
+        }
         if self.map.trim().is_empty() {
             problems.push(format!("{at}: map is empty"));
         }
@@ -360,6 +451,21 @@ pub fn leaves(value: &toml::Value, visit: &mut impl FnMut(&str)) {
         toml::Value::Array(items) => items.iter().for_each(|v| leaves(v, visit)),
         toml::Value::Table(table) => table.values().for_each(|v| leaves(v, visit)),
         _ => {}
+    }
+}
+
+/// Whether every `{cursor}` in a body is the whole value of an object
+/// member, never an array item or part of a string.
+fn cursor_whole(value: &toml::Value, in_array: bool) -> bool {
+    match value {
+        toml::Value::String(text) => {
+            let pieces = template(text).unwrap_or_default();
+            !pieces.contains(&Piece::Slot(Slot::Cursor))
+                || (!in_array && pieces == [Piece::Slot(Slot::Cursor)])
+        }
+        toml::Value::Array(items) => items.iter().all(|v| cursor_whole(v, true)),
+        toml::Value::Table(table) => table.values().all(|v| cursor_whole(v, false)),
+        _ => true,
     }
 }
 

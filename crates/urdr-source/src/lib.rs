@@ -12,6 +12,9 @@ pub mod map;
 pub mod query;
 pub mod time;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::http::QueryLanguage;
 use urdr_config::profile::Search;
@@ -54,6 +57,41 @@ pub struct Request {
     pub from: Timestamp,
     pub to: Timestamp,
     pub max_messages: usize,
+    /// The requests the timeline may still send.
+    pub budget: Budget,
+}
+
+/// The requests a timeline may still send to its source, shared by all its
+/// fetches: the main one, retries and expansion.
+#[derive(Debug, Clone)]
+pub struct Budget {
+    left: Arc<AtomicUsize>,
+    max: usize,
+}
+
+impl Budget {
+    pub fn new(max: usize) -> Self {
+        Self {
+            left: Arc::new(AtomicUsize::new(max)),
+            max,
+        }
+    }
+
+    /// For a source that sends no requests.
+    pub fn unlimited() -> Self {
+        Self::new(usize::MAX)
+    }
+
+    /// One request, if any is left.
+    pub fn take(&self) -> bool {
+        self.left
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .is_ok()
+    }
+
+    pub fn max(&self) -> usize {
+        self.max
+    }
 }
 
 /// What a fetch returned, and what the reader of the result must know
@@ -88,6 +126,8 @@ pub enum FetchError {
     Http(#[from] http::HttpError),
     #[error(transparent)]
     Map(#[from] map::MapError),
+    #[error(transparent)]
+    Paging(#[from] http::PagingError),
     #[error("fetch refused: {count} messages > max_messages {max}; narrow the window")]
     TooMany { count: usize, max: usize },
 }

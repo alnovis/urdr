@@ -5,6 +5,7 @@
 //! may carry log content or the key.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use jiff::Timestamp;
@@ -16,12 +17,16 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use urdr_config::http::{Auth, HttpSource, Method, Piece, Slot, TimeFormat, env_name, template};
+use urdr_config::http::{
+    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, env_name, template,
+};
 use urdr_config::text::ConfigText;
+use urdr_model::id::{InternalId, identify};
+use urdr_model::message::Message;
 
-use crate::map::{Map, Times};
+use crate::map::{self, Map, MapError, Times};
 use crate::query::{self, Rendered};
-use crate::{FetchError, Fetched, Notice, Request, Source, Term, within_window};
+use crate::{Budget, FetchError, Fetched, Notice, Request, Source, Term, within_window};
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum HttpError {
@@ -47,7 +52,38 @@ pub enum HttpError {
     TooLarge { max: usize },
     #[error("the request failed")]
     Transport,
+    #[error("request budget max_requests {max} spent; narrow the window or raise page_size")]
+    Budget { max: usize },
 }
+
+/// Paging that cannot go on, and the fetch's time limit.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum PagingError {
+    #[error(
+        "more than page_size {page_size} messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+    )]
+    Stall { page_size: usize },
+    #[error("a page brought no new messages; the source's paging does not advance")]
+    NoProgress,
+    #[error("the fetch exceeded max_fetch_time {}; narrow the window", delay(*after))]
+    Deadline { after: Duration },
+}
+
+/// `120s`, or `500ms` when not whole seconds, as the config writes it.
+pub fn delay(after: Duration) -> String {
+    if after.subsec_millis() == 0 {
+        format!("{}s", after.as_secs())
+    } else {
+        format!("{}ms", after.as_millis())
+    }
+}
+
+/// Attempts of one request when the backend answers 429 or 503, and the
+/// pauses between them when it sends no `Retry-After` in seconds (a date
+/// is not read).
+const ATTEMPTS: usize = 3;
+const BACKOFF: [Duration; ATTEMPTS - 1] = [Duration::from_secs(1), Duration::from_secs(2)];
+const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// The values a request's templates take.
 pub struct Fill<'a> {
@@ -55,6 +91,11 @@ pub struct Fill<'a> {
     pub key: &'a str,
     pub from: Timestamp,
     pub to: Timestamp,
+    /// Offset paging: the messages fetched so far.
+    pub offset: usize,
+    /// Cursor paging: the continuation; none on the first page.
+    pub cursor: Option<Value>,
+    pub budget: Budget,
 }
 
 /// A page as the backend returned it, and the field searches done as
@@ -144,6 +185,8 @@ impl HttpClient {
             to: fill.to,
             format: self.config.time_format,
             limit: self.config.page_size.unwrap_or_default(),
+            offset: fill.offset,
+            cursor: fill.cursor.clone(),
         };
         let url = format!(
             "{}{}",
@@ -156,7 +199,9 @@ impl HttpClient {
         };
         let mut params = Vec::new();
         for (name, value) in &self.config.request.params {
-            params.push((name.as_str(), values.text(value)?));
+            if !values.left_out(value) {
+                params.push((name.as_str(), values.text(value)?));
+            }
         }
         request = request.query(&params);
         for (name, value) in &self.config.request.headers {
@@ -177,7 +222,27 @@ impl HttpClient {
             Some(Credentials::Bearer(token)) => request.bearer_auth(token),
             Some(Credentials::Header { name, value }) => request.header(name, value.clone()),
         };
-        let mut response = request.send().await.map_err(transport)?;
+        let mut attempt = 0;
+        let mut response = loop {
+            if !fill.budget.take() {
+                return Err(HttpError::Budget {
+                    max: fill.budget.max(),
+                });
+            }
+            let once = request.try_clone().ok_or(HttpError::Build {
+                reason: "a request to repeat",
+            })?;
+            let response = once.send().await.map_err(transport)?;
+            let busy = matches!(response.status().as_u16(), 429 | 503);
+            if busy && attempt + 1 < ATTEMPTS {
+                let wait = retry_after(response.headers()).unwrap_or(BACKOFF[attempt]);
+                drop(response);
+                tokio::time::sleep(wait).await;
+                attempt += 1;
+                continue;
+            }
+            break response;
+        };
         let status = response.status();
         if status.is_redirection() {
             return Err(HttpError::Redirect {
@@ -201,19 +266,39 @@ impl HttpClient {
     }
 }
 
-/// An HTTP source as a `Source`: one page, mapped, cut to the window.
+/// A source's compiled jq: its `map`, and the `cursor` of cursor paging.
+pub struct Compiled {
+    pub map: Map,
+    pub cursor: Option<Map>,
+}
+
+impl Compiled {
+    /// Both expressions compiled, or what is wrong and in which.
+    pub fn new(config: &HttpSource) -> Result<Self, String> {
+        let map = Map::compile(&config.map).map_err(|e| format!("map: {e}"))?;
+        let cursor = match &config.paging {
+            Some(Paging::Cursor { cursor }) => {
+                Some(Map::compile(cursor).map_err(|e| format!("paging.cursor: {e}"))?)
+            }
+            _ => None,
+        };
+        Ok(Self { map, cursor })
+    }
+}
+
+/// An HTTP source as a `Source`: pages, mapped, cut to the window.
 pub struct HttpFetch {
     client: HttpClient,
-    map: Arc<Map>,
+    jq: Arc<Compiled>,
     tz: jiff::tz::TimeZone,
 }
 
 impl HttpFetch {
-    /// `map` is the source's compiled `map`; `env` as in `HttpClient::new`.
+    /// `jq` is the source's compiled jq; `env` as in `HttpClient::new`.
     pub fn new(
         source: &str,
         config: &HttpSource,
-        map: Arc<Map>,
+        jq: Arc<Compiled>,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, HttpError> {
         let tz = jiff::tz::TimeZone::get(&config.tz).map_err(|_| HttpError::Build {
@@ -221,51 +306,165 @@ impl HttpFetch {
         })?;
         Ok(Self {
             client: HttpClient::new(source, config, env)?,
-            map,
+            jq,
             tz,
         })
     }
-}
 
-impl Source for HttpFetch {
-    async fn fetch(&self, request: &Request) -> Result<Fetched, FetchError> {
+    /// The pages of a request one after another, until a short page, no
+    /// cursor, or a refusal.
+    async fn pages(&self, request: &Request) -> Result<Fetched, FetchError> {
         let config = &self.client.config;
-        let page = self
-            .client
-            .page(&Fill {
-                terms: &request.terms,
-                key: &request.key,
-                from: request.from,
-                to: request.to,
-            })
-            .await?;
-        let mut notices: Vec<Notice> = page
-            .fallbacks
-            .into_iter()
-            .map(|field| Notice::FieldAsText {
-                field,
-                language: config.query,
-            })
-            .collect();
-        let (map, tz, unit, max) = (
-            Arc::clone(&self.map),
-            self.tz.clone(),
-            config.time_unit,
-            request.max_messages,
-        );
-        let body = page.body;
-        // jq on a whole page is CPU work, done off the runtime's threads.
-        let messages =
-            tokio::task::spawn_blocking(move || map.run(&body, max, &Times { unit, tz: &tz }))
-                .await
-                .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
-        if let Some(page_size) = config.page_size.filter(|&size| messages.len() >= size) {
-            notices.push(Notice::PageFull { page_size });
+        let max = request.max_messages;
+        let mut fill = Fill {
+            terms: &request.terms,
+            key: &request.key,
+            from: request.from,
+            to: request.to,
+            offset: 0,
+            cursor: None,
+            budget: request.budget.clone(),
+        };
+        let mut messages = Vec::new();
+        let mut notices = Vec::new();
+        // The page before (offset, cursor) or its last timestamp (time).
+        let mut before: Vec<InternalId> = Vec::new();
+        let mut first = true;
+        loop {
+            let page = self.client.page(&fill).await?;
+            if std::mem::take(&mut first) {
+                notices.extend(page.fallbacks.into_iter().map(|field| Notice::FieldAsText {
+                    field,
+                    language: config.query,
+                }));
+            }
+            // Time paging brings the boundary again, so it gets that much
+            // more room; the count after the duplicates go is what counts.
+            let room = max.saturating_sub(messages.len()) + before.len();
+            let (outputs, next) = self.map(page.body, room).await.map_err(|e| match e {
+                MapError::TooMany { .. } => MapError::TooMany { max },
+                other => other,
+            })?;
+            let full = config.page_size.is_some_and(|size| outputs.len() >= size);
+            let page_size = config.page_size.unwrap_or_default();
+            match &config.paging {
+                None => {
+                    if full {
+                        notices.push(Notice::PageFull { page_size });
+                    }
+                    messages.extend(outputs);
+                    break;
+                }
+                Some(Paging::Offset | Paging::Cursor { .. }) => {
+                    let ids = ids(&outputs);
+                    if !ids.is_empty() && ids == before {
+                        return Err(PagingError::NoProgress.into());
+                    }
+                    fill.offset += outputs.len();
+                    messages.extend(outputs);
+                    let cursor = matches!(config.paging, Some(Paging::Cursor { .. }));
+                    if !full || (cursor && next.is_none()) {
+                        break;
+                    }
+                    fill.cursor = next;
+                    before = ids;
+                }
+                Some(Paging::Time) => {
+                    let latest = outputs.iter().map(|m| m.time).max();
+                    if full && latest <= Some(fill.from) {
+                        return Err(PagingError::Stall { page_size }.into());
+                    }
+                    let at_latest: Vec<Message> = outputs
+                        .iter()
+                        .filter(|m| Some(m.time) == latest)
+                        .cloned()
+                        .collect();
+                    let (at_from, rest): (Vec<_>, Vec<_>) =
+                        outputs.into_iter().partition(|m| m.time == fill.from);
+                    messages.extend(rest);
+                    messages.extend(
+                        identify(at_from)
+                            .into_iter()
+                            .filter(|(id, _)| !before.contains(id))
+                            .map(|(_, m)| m),
+                    );
+                    match latest {
+                        Some(latest) if full => {
+                            before = ids(&at_latest);
+                            fill.from = latest;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if messages.len() > max {
+                return Err(MapError::TooMany { max }.into());
+            }
+        }
+        if messages.len() > max {
+            return Err(MapError::TooMany { max }.into());
         }
         let (messages, outside) = within_window(messages, request.from, request.to);
         notices.extend(outside);
         Ok(Fetched { messages, notices })
     }
+
+    /// `map`, and `cursor` when paging has one, over one page: jq on a
+    /// whole page is CPU work, done off the runtime's threads.
+    async fn map(
+        &self,
+        body: Vec<u8>,
+        room: usize,
+    ) -> Result<(Vec<Message>, Option<Value>), MapError> {
+        let (jq, tz, unit) = (
+            Arc::clone(&self.jq),
+            self.tz.clone(),
+            self.client.config.time_unit,
+        );
+        tokio::task::spawn_blocking(move || {
+            let input = map::parse(&body)?;
+            let cursor = match &jq.cursor {
+                Some(cursor) => cursor.cursor(input.clone())?,
+                None => None,
+            };
+            let messages = jq.map.messages(input, room, &Times { unit, tz: &tz })?;
+            Ok((messages, cursor))
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+    }
+}
+
+/// The ids of a page's messages, in order, to compare pages.
+fn ids(messages: &[Message]) -> Vec<InternalId> {
+    let mut ids: Vec<InternalId> = identify(messages.to_vec())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+impl Source for HttpFetch {
+    /// All pages within `max_fetch_time`.
+    async fn fetch(&self, request: &Request) -> Result<Fetched, FetchError> {
+        let after = self.client.config.max_fetch_time.0;
+        tokio::time::timeout(after, self.pages(request))
+            .await
+            .unwrap_or(Err(PagingError::Deadline { after }.into()))
+    }
+}
+
+/// `Retry-After` in seconds, at most `MAX_RETRY_AFTER`; a date is not read.
+fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds: u64 = headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
 fn sensitive(text: &str) -> Result<HeaderValue, HttpError> {
@@ -295,6 +494,8 @@ struct Values {
     format: TimeFormat,
     /// `page_size`; the config check keeps `{limit}` out without it.
     limit: usize,
+    offset: usize,
+    cursor: Option<Value>,
 }
 
 /// An epoch number as a JSON number.
@@ -325,13 +526,26 @@ impl Values {
                 Piece::Slot(Slot::From) => self.time(self.from),
                 Piece::Slot(Slot::To) => self.time(self.to),
                 Piece::Slot(Slot::Limit) => self.limit.to_string(),
+                Piece::Slot(Slot::Offset) => self.offset.to_string(),
+                Piece::Slot(Slot::Cursor) => match &self.cursor {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(value) => value.to_string(),
+                    None => String::new(),
+                },
             })
             .collect())
     }
 
+    /// A parameter or body member that is just `{cursor}`, on the first
+    /// page: left out whole.
+    fn left_out(&self, text: &str) -> bool {
+        self.cursor.is_none() && template(text).as_deref() == Ok(&[Piece::Slot(Slot::Cursor)][..])
+    }
+
     /// The body as JSON: templates fill string leaves only; a leaf that is
     /// just `{from}` or `{to}` becomes a number when the time format is,
-    /// and one that is just `{limit}` always does.
+    /// one that is just `{limit}` or `{offset}` always does, and one that is
+    /// just `{cursor}` takes the cursor's JSON value.
     fn json(&self, value: &toml::Value) -> Result<Value, HttpError> {
         Ok(match value {
             toml::Value::String(text) => match template(text).as_deref() {
@@ -340,6 +554,8 @@ impl Values {
                 }
                 Ok([Piece::Slot(Slot::To)]) if self.format.numeric() => number(&self.time(self.to)),
                 Ok([Piece::Slot(Slot::Limit)]) => Value::from(self.limit),
+                Ok([Piece::Slot(Slot::Offset)]) => Value::from(self.offset),
+                Ok([Piece::Slot(Slot::Cursor)]) => self.cursor.clone().unwrap_or(Value::Null),
                 _ => Value::String(self.text(text)?),
             },
             toml::Value::Integer(n) => Value::from(*n),
@@ -355,6 +571,7 @@ impl Values {
             toml::Value::Table(table) => Value::Object(
                 table
                     .iter()
+                    .filter(|(_, v)| !v.as_str().is_some_and(|text| self.left_out(text)))
                     .map(|(k, v)| Ok((k.clone(), self.json(v)?)))
                     .collect::<Result<_, HttpError>>()?,
             ),
