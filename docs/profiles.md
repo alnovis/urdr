@@ -27,7 +27,7 @@ frozen (see "Validation").
 | Row identity | `identity`, `required`; a value absent on either side matches any, but the two sides must share at least one value | Events attach to rows by values of named groups; `int` groups compare as numbers (`0418` is `418`) |
 | Backfill | `backfill` | Missing identity values of a row taken from attached entity matches |
 | Row filters | `filters`, optional `filter_search` | Exposed as a tool parameter; `filter_search` pushes the filter into the source query (sources.md) |
-| Stages | `stages` | Expected order of services; used by `missing` and `latency`; the first columns of the trace |
+| Stages | `stages`; `stage` on a rule | Expected order of stages (services, or steps a rule names); used by `missing` and `latency`; the first columns of the trace (see "Trace") |
 | Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `category`, `missing`, `latency`; `rejected` and levels always on |
 | Row links | `correlate` | Which token categories are reported across rows |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call |
@@ -105,15 +105,29 @@ reported as is, marked `skew?`, never clamped.
 
 ## Trace
 
-The trace has a column per stage, in the order of `stages`, then a column
-for every other service that touched a row, ordered by the median of its
-delays and then by name: a service nobody expected is a finding too. A cell
-is the delay of the service's first trace point in the row after the row
-started, and whether the service rejected the row. Trace points are the
-row's messages except the one that created it and except notes, which are
-shown under the row, not on the trace. So the column of the service that
-created the row shows how long it took to its next step (a response, say)
-rather than a constant `+0`; with no next step it stays at `+0`.
+Columns of the trace are stages, not services. The stage of an event is the
+`stage` of its rule, by default the name of its service; a message no rule
+classifies is at the stage of its service. A rule can so split one service
+into steps: `stage = "kkm-api response"` on the rule that sees the answer to
+the client.
+
+- Columns: the stages of `stages` in order, then every other stage that
+  touched a row, by the median of its delays and then by name -- a service
+  nobody expected is a finding too. A stage with no trace point in any row
+  has no column, even when `stages` lists it: a column of nothing but
+  `start` would repeat `received`.
+- Trace points are the row's messages except the one that created it and
+  except notes, which are shown under the row, not on the trace.
+- A cell is the delay of the stage's first trace point after the row started
+  and whether the stage rejected the row; `start` when the row was created
+  at this stage and nothing else happened there; `-` when the stage has no
+  event for the row in the window.
+- The stage where a row was created is the `stage` of the creating rule, by
+  default its service. For `missing` and `latency` the row reached that
+  stage at its start, so `latency` from it counts from `received`. Stage
+  names in `stages`, `missing` and `latency` must be the `stage` or the
+  `service` of some rule; `urd profile check` refuses others, since a typo
+  would make a check fire on every row or never.
 
 ## Row links
 

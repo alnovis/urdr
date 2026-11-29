@@ -50,10 +50,13 @@ pub struct Engine<'p> {
 pub(crate) struct RowState {
     pub(crate) values: Groups,
     pub(crate) start: Timestamp,
-    /// The message that created the row.
+    /// The message that created the row, and its stage.
     pub(crate) origin: ExternalId,
+    pub(crate) origin_stage: String,
     pub(crate) messages: Vec<ExternalId>,
     pub(crate) events: Vec<Event<Raw>>,
+    /// The stage of each event message; other messages are at their service.
+    pub(crate) stages: BTreeMap<ExternalId, String>,
 }
 
 /// The row an event goes to, and whether the fixed rule had a real choice.
@@ -108,13 +111,18 @@ impl<'p> Engine<'p> {
 
         let mut rows: Vec<RowState> = Vec::new();
         for (index, message) in messages.iter().enumerate() {
-            let created: Vec<&Groups> = match self.profile.row.create {
-                Create::Origin => matched[index]
-                    .iter()
-                    .filter(|(rule, _)| self.rules[*rule].origin)
-                    .map(|(_, groups)| groups)
-                    .collect(),
-                Create::Mention => mentions[index].iter().collect(),
+            let (created, stage): (Vec<&Groups>, &str) = match self.profile.row.create {
+                Create::Origin => match &matched[index] {
+                    Some((rule, groups)) if self.rules[*rule].origin => (
+                        vec![groups],
+                        self.profile.rules[*rule]
+                            .stage
+                            .as_deref()
+                            .unwrap_or(&message.service),
+                    ),
+                    _ => (Vec::new(), &message.service),
+                },
+                Create::Mention => (mentions[index].iter().collect(), &message.service),
             };
             for values in created {
                 let known = self.profile.row.create == Create::Mention
@@ -125,8 +133,10 @@ impl<'p> Engine<'p> {
                         values: values.clone(),
                         start: message.time,
                         origin: ExternalId::from_position(index),
+                        origin_stage: stage.to_string(),
                         messages: vec![ExternalId::from_position(index)],
                         events: Vec::new(),
+                        stages: BTreeMap::new(),
                     });
                 }
             }
@@ -177,6 +187,8 @@ impl<'p> Engine<'p> {
                     };
                     match target {
                         Some((row, _)) => {
+                            let stage = config.stage.as_ref().unwrap_or(&message.service);
+                            rows[row].stages.insert(event.message, stage.clone());
                             rows[row].messages.push(event.message);
                             rows[row].events.push(event);
                         }
@@ -347,8 +359,10 @@ fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw> {
         values,
         start,
         origin: _,
+        origin_stage: _,
         messages,
         events,
+        stages: _,
     } = state;
     Row {
         values: values

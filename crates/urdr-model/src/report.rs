@@ -13,8 +13,9 @@ use crate::id::ExternalId;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Report<T> {
     pub header: Header,
-    /// Trace columns: the profile's stages in order, then other services
-    /// with messages of a row by median delay. Every row has one cell each.
+    /// Trace columns: the profile's stages in order, then other stages of
+    /// the rows by median delay, only those with a trace point in some row.
+    /// Every row has one cell each.
     pub columns: Vec<T>,
     pub rows: Vec<Row<T>>,
     /// Events whose binding found no row; never dropped silently.
@@ -69,13 +70,15 @@ pub enum Part<T> {
     Value(T),
 }
 
-/// A row at one column: no trace point of that service belongs to the row,
-/// or the first one came `delay` after the row started (negative: clock
+/// A row at one stage (profiles.md, "Trace"): no event of the stage, the
+/// stage where the row was created and nothing else happened there, or the
+/// first trace point came `delay` after the row started (negative: clock
 /// skew). Trace points are the row's messages except the one that created it
-/// and notes; the service that created the row is at least `+0`.
+/// and notes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cell {
     Absent,
+    Start,
     Seen {
         delay: SignedDuration,
         rejected: bool,

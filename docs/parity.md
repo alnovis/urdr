@@ -26,35 +26,53 @@ holds nothing secret and may be shown to an agent.
 
 ## Running it
 
-```
-cargo xtask parity \
-    --profile <ported profile.toml> \
-    [--key <key>] \
-    --fixture <--save-raw file, or normalized *.jsonl> \
-    --prototype <the prototype's --dump-json output> \
-    --divergences <divergences.toml> \
-    --dump <where to write urdr's JSON>
-```
-
-Without `--prototype` it only writes `--dump`; without `--key` it takes the
-key the `--save-raw` file was saved for. A `--save-raw` file (format 1)
-is mapped to normalized messages with `--time-field` (default `timestamp`),
-`--service-field` (first non-empty of `application`, `facility`, `source`),
-`--text-field` (first non-empty of `full_message`, `message`), `--level-field`
-(default `level`; names and syslog numbers) and `--strip-service-prefix`;
-every other field becomes a field of the message. Exit codes: 0 when every
-difference is explained and no entry is stale, 1 otherwise, 2 on bad input.
-
-Output:
+A run is described by a local settings file next to the prototype, so it is
+reproduced by one command:
 
 ```
-parity: f1.json: rows urdr 6, prototype 6; differences 2, explained 1, unexplained 1, stale 0
+cargo xtask parity --config <parity.toml> [--hide-names]
+```
+
+## Settings
+
+```toml
+profile = "fiscal.toml"          # the ported profile
+fixtures = "fixtures"            # --save-raw files, one per fixture
+dumps = "out"                    # <name>.proto.json is read, <name>.urdr.json written
+divergences = "divergences.toml" # optional
+
+[mapping]                        # how saved messages become normalized ones
+time = "timestamp"               # default
+service = ["application", "facility"]  # first non-empty; default adds "source"
+text = ["full_message", "message"]     # first non-empty; default
+level = "app_level"              # names and syslog numbers; default "level"
+strip_service_prefix = "default-"
+
+[columns]                        # prototype column -> urdr column
+"kkm-api" = "kkm-api response"
+```
+
+Paths are relative to the settings file. For every `<name>.json` in
+`fixtures` the run takes the key the file was saved for, writes urdr's JSON
+to `<name>.urdr.json` and compares it with the prototype's
+`<name>.proto.json`, which the prototype writes with `--dump-json`; a fixture
+without one fails the run. `columns` renames the prototype's cells before the
+comparison, for stages the ported profile names differently (profiles.md,
+"Trace"). Every field of a saved message other than the mapped ones becomes a
+field of the message. Exit codes: 0 when every difference of every fixture
+is explained and no entry is stale, 1 otherwise, 2 on bad input.
+
+Output, one line per fixture:
+
+```
+parity: close-1: rows urdr 18, prototype 18; differences 0, explained 0, unexplained 0, stale 0
+parity: f1: rows urdr 6, prototype 6; differences 2, explained 1, unexplained 1, stale 0
 unexplained rows[1].cells.ledger-etl.delay_ms
 ```
 
 ## Schema
 
-What the prototype writes with `--dump-json`, and urdr with `--dump`:
+What the prototype writes with `--dump-json`, and urdr in `<name>.urdr.json`:
 
 ```json
 {
@@ -95,10 +113,11 @@ Rows:
   seconds only when not zero and without trailing zeros
   (`2026-11-25T10:03:58.08Z`);
 - `cells`: one entry per trace column (profiles.md, "Trace"); a missing key
-  is the same as `null`: no trace point of the service in the row. Else the
-  delay of its first trace point after `start` in whole milliseconds,
-  truncated toward zero (negative under clock skew), and whether the service
-  rejected the row;
+  is the same as `null`: no event of the stage for the row. `"start"`: the
+  row was created at this stage and nothing else happened there. Else the
+  delay of the stage's first trace point after `start` in whole
+  milliseconds, truncated toward zero (negative under clock skew), and
+  whether the stage rejected the row;
 - `events`: in time order; `label` is the rule's label with the values
   filled in, `{key}` as the key itself; `outcome` is `passed`, `rejected` or
   `note`.

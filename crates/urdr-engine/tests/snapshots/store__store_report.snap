@@ -3,30 +3,30 @@ source: crates/urdr-engine/tests/store.rs
 expression: describe(&report(fixture()))
 ---
 header: 21 messages, 0 cut
-columns "order-api"<service> | "dedup-worker"<service> | "ledger-etl"<service>
+columns "dedup-worker"<service> | "ledger-etl"<service>
 r1 2026-11-25T10:03:58Z kind="SALE"<kind> payment="1"<payment> payment_id="pay-71"<payment_id> seq="417"<seq> till="7"<till> total="1200"<total>
   messages m2 m3 m4
-  cells +0ms | +80ms | +1100ms
+  cells +80ms | +1100ms
 r2 2026-11-25T10:04:12Z kind="SALE"<kind> payment="1"<payment> payment_id="pay-77"<payment_id> seq="418"<seq> till="7"<till> total="1500"<total>
   messages m6 m7 m9
-  cells +0ms | +1200ms rejected | +2900ms
+  cells +1200ms rejected | +2900ms
   m7 Rejected "order is deduplicated" (ambiguous)
 r3 2026-11-25T10:04:14Z kind="SALE"<kind> payment="1"<payment> payment_id="pay-77"<payment_id> seq="418"<seq> till="7"<till> total="1600"<total>
   messages m8 m10
-  cells +0ms | - | +1500ms rejected
+  cells - | +1500ms rejected
   m10 Rejected "receipt is already processed" (ambiguous)
 r4 2026-11-25T10:05:00Z kind="SALE"<kind> payment="2"<payment> seq="421"<seq> till="7"<till> total="900"<total>
   messages m11 m12 m13 m14
-  cells +0ms | - | +7000ms
+  cells - | +7000ms
   m12 Note "store state not found"
   m13 Note "warning [\"12\"<tag>]:[\"3\"<code>] [\"sum mismatch\"<detail>]" category warning
   m13 Note "warning [\"14\"<tag>]:[\"1\"<code>] [\"no tax line\"<detail>]" category warning
 r5 2026-11-25T10:05:30Z kind="SALE"<kind> payment="1"<payment> seq="422"<seq> till="7"<till> total="450"<total>
   messages m15
-  cells +0ms | - | -
+  cells - | -
 r6 2026-11-25T10:06:00Z kind="REFUND"<kind> payment="3"<payment> seq="5"<seq> till="8"<till> total="300"<total>
   messages m16 m17 m18
-  cells +0ms | +500ms rejected | -1000ms
+  cells +500ms rejected | -1000ms
   m18 Rejected "order is deduplicated"
 unattached m1 Note "store state not found"
 unattached m19 Rejected "receipt is already processed"

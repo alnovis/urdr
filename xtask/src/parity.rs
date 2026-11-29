@@ -20,37 +20,38 @@ use urdr_source::time::parse_time;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The ported profile.
+    /// The parity settings (docs/parity.md, "Settings").
     #[arg(long)]
-    profile: PathBuf,
-    /// The key; by default the one a --save-raw file was saved for.
-    #[arg(long)]
-    key: Option<String>,
-    /// A --save-raw file of the prototype, or normalized JSONL (*.jsonl).
-    #[arg(long)]
-    fixture: PathBuf,
-    /// The prototype's --dump-json output for the same fixture.
-    #[arg(long)]
-    prototype: Option<PathBuf>,
-    /// Explained differences (docs/parity.md, "Divergence file").
-    #[arg(long)]
-    divergences: Option<PathBuf>,
-    /// Write urdr's parity JSON here, for a person to read.
-    #[arg(long)]
-    dump: Option<PathBuf>,
-    /// Print profile names (groups, services) in paths as numbers.
+    config: PathBuf,
+    /// Print fixture names and profile names in paths as numbers.
     #[arg(long)]
     hide_names: bool,
-    #[arg(long, default_value = "timestamp")]
-    time_field: String,
-    #[arg(long = "service-field", default_values = ["application", "facility", "source"])]
-    service_fields: Vec<String>,
-    #[arg(long = "text-field", default_values = ["full_message", "message"])]
-    text_fields: Vec<String>,
-    #[arg(long, default_value = "level")]
-    level_field: String,
-    /// Removed from the start of service names, if present.
-    #[arg(long)]
+}
+
+/// The local settings of a parity run; paths are relative to the file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    profile: PathBuf,
+    /// `--save-raw` files of the prototype, one per fixture.
+    fixtures: PathBuf,
+    /// Where `<name>.proto.json` is read and `<name>.urdr.json` written.
+    dumps: PathBuf,
+    divergences: Option<PathBuf>,
+    #[serde(default)]
+    mapping: MappingSettings,
+    /// Prototype column -> urdr column.
+    #[serde(default)]
+    columns: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MappingSettings {
+    time: Option<String>,
+    service: Option<Vec<String>>,
+    text: Option<Vec<String>>,
+    level: Option<String>,
     strip_service_prefix: Option<String>,
 }
 
@@ -63,77 +64,122 @@ pub struct Mapping {
     pub strip_prefix: Option<String>,
 }
 
-pub fn run(args: &Args) -> Result<ExitCode, String> {
-    let mapping = Mapping {
-        time: args.time_field.clone(),
-        service: args.service_fields.clone(),
-        text: args.text_fields.clone(),
-        level: args.level_field.clone(),
-        strip_prefix: args.strip_service_prefix.clone(),
-    };
-    let profile_text = std::fs::read_to_string(&args.profile)
-        .map_err(|e| format!("{}: {e}", args.profile.display()))?;
-    let profile = Profile::from_toml(&profile_text)
-        .map_err(|_| "the profile is invalid: run urd profile check on it".to_string())?;
-    let (messages, saved_key) = load(&args.fixture, &mapping)?;
-    let key = args
-        .key
-        .clone()
-        .or(saved_key)
-        .ok_or("no --key, and the fixture names none")?;
-    let ours = parity_json(&profile, &key, messages)?;
-    let fixture_name = file_name(&args.fixture);
-    let shown = if args.hide_names {
-        "fixture"
-    } else {
-        fixture_name.as_str()
-    };
-    if let Some(dump) = &args.dump {
-        let text = serde_json::to_string_pretty(&ours).expect("JSON values serialize");
-        std::fs::write(dump, text + "\n").map_err(|e| format!("{}: {e}", dump.display()))?;
+impl From<MappingSettings> for Mapping {
+    fn from(m: MappingSettings) -> Self {
+        let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        Self {
+            time: m.time.unwrap_or_else(|| "timestamp".into()),
+            service: m
+                .service
+                .unwrap_or_else(|| strings(&["application", "facility", "source"])),
+            text: m
+                .text
+                .unwrap_or_else(|| strings(&["full_message", "message"])),
+            level: m.level.unwrap_or_else(|| "level".into()),
+            strip_prefix: m.strip_service_prefix,
+        }
     }
-    let Some(prototype_path) = &args.prototype else {
-        println!("parity: {shown}: {} rows, urdr JSON only", rows(&ours));
-        return Ok(ExitCode::SUCCESS);
-    };
-    let mut prototype: Value = serde_json::from_str(
-        &std::fs::read_to_string(prototype_path)
-            .map_err(|e| format!("{}: {e}", prototype_path.display()))?,
+}
+
+/// Every fixture of the settings against its prototype dump; one summary
+/// line per fixture, then its unexplained and stale paths.
+pub fn run(args: &Args) -> Result<ExitCode, String> {
+    let shown_config = args.config.display();
+    let text = std::fs::read_to_string(&args.config).map_err(|e| format!("{shown_config}: {e}"))?;
+    let settings: Settings = toml::from_str(&text).map_err(|e| format!("{shown_config}: {e}"))?;
+    let base = args.config.parent().unwrap_or(Path::new("."));
+    let profile_path = base.join(&settings.profile);
+    let profile = Profile::from_toml(
+        &std::fs::read_to_string(&profile_path)
+            .map_err(|e| format!("{}: {e}", profile_path.display()))?,
     )
-    .map_err(|_| format!("{}: not JSON", prototype_path.display()))?;
-    sort_checks(&mut prototype);
-    let divergences = match &args.divergences {
-        Some(path) => load_divergences(path)?,
+    .map_err(|_| "the profile is invalid: run urd profile check on it".to_string())?;
+    let divergences = match &settings.divergences {
+        Some(path) => load_divergences(&base.join(path))?,
         None => Vec::new(),
     };
-    let result = judge(
-        &compare(&prototype, &ours),
-        &divergences,
-        &fixture_name,
-        args.hide_names,
-    );
-    println!(
-        "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}",
-        rows(&ours),
-        rows(&prototype),
-        result.differences,
-        result.differences - result.unexplained.len(),
-        result.unexplained.len(),
-        result.stale.len()
-    );
-    for path in &result.unexplained {
-        println!("unexplained {path}");
-    }
-    for path in &result.stale {
-        println!("stale {path}");
-    }
-    Ok(
-        if result.unexplained.is_empty() && result.stale.is_empty() {
-            ExitCode::SUCCESS
+    let dumps = base.join(&settings.dumps);
+    let mapping = Mapping::from(settings.mapping);
+    let mut fixtures: Vec<PathBuf> = std::fs::read_dir(base.join(&settings.fixtures))
+        .map_err(|e| format!("{}: {e}", settings.fixtures.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .collect();
+    fixtures.sort();
+    let mut clean = true;
+    for (number, fixture) in fixtures.iter().enumerate() {
+        let name = fixture
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let shown = if args.hide_names {
+            format!("fixture {}", number + 1)
         } else {
-            ExitCode::FAILURE
-        },
-    )
+            name.clone()
+        };
+        let (messages, key) = load(fixture, &mapping)?;
+        let key = key.ok_or(format!("{shown}: the fixture names no key"))?;
+        let ours = parity_json(&profile, &key, messages)?;
+        let ours_path = dumps.join(format!("{name}.urdr.json"));
+        let pretty = serde_json::to_string_pretty(&ours).expect("JSON values serialize");
+        std::fs::write(&ours_path, pretty + "\n")
+            .map_err(|e| format!("{}: {e}", ours_path.display()))?;
+        let proto_path = dumps.join(format!("{name}.proto.json"));
+        let Ok(proto_text) = std::fs::read_to_string(&proto_path) else {
+            println!("parity: {shown}: no prototype dump {name}.proto.json");
+            clean = false;
+            continue;
+        };
+        let mut prototype: Value = serde_json::from_str(&proto_text)
+            .map_err(|_| format!("{}: not JSON", proto_path.display()))?;
+        rename_columns(&mut prototype, &settings.columns);
+        sort_checks(&mut prototype);
+        let file = file_name(fixture);
+        let result = judge(
+            &compare(&prototype, &ours),
+            &divergences,
+            &file,
+            args.hide_names,
+        );
+        println!(
+            "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}",
+            rows(&ours),
+            rows(&prototype),
+            result.differences,
+            result.differences - result.unexplained.len(),
+            result.unexplained.len(),
+            result.stale.len()
+        );
+        for path in &result.unexplained {
+            println!("unexplained {path}");
+        }
+        for path in &result.stale {
+            println!("stale {path}");
+        }
+        clean &= result.unexplained.is_empty() && result.stale.is_empty();
+    }
+    Ok(if clean {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
+}
+
+/// The prototype's cell keys renamed to urdr's column names.
+fn rename_columns(document: &mut Value, columns: &BTreeMap<String, String>) {
+    let Some(rows) = document.get_mut("rows").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for row in rows {
+        let Some(cells) = row.get_mut("cells").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        for (from, to) in columns {
+            if let Some(cell) = cells.remove(from) {
+                cells.insert(to.clone(), cell);
+            }
+        }
+    }
 }
 
 fn rows(document: &Value) -> usize {
@@ -342,6 +388,7 @@ fn row_json<'a>(
         .map(|(column, cell)| {
             let value = match cell {
                 Cell::Absent => Value::Null,
+                Cell::Start => json!("start"),
                 Cell::Seen { delay, rejected } => {
                     json!({"delay_ms": delay.as_millis() as i64, "rejected": rejected})
                 }

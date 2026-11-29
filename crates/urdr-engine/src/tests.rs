@@ -467,14 +467,11 @@ fn trace_cells_with_plain_mentions_rejections_and_skew() {
     };
     assert_eq!(ids(0), ["m1", "m2", "m4"]);
     assert_eq!(ids(1), ["m3", "m5"]);
-    assert_eq!(
-        report.rows[0].cells,
-        [seen(0, false), seen(1, false), seen(3, false)]
-    );
-    assert_eq!(
-        report.rows[1].cells,
-        [seen(0, false), Cell::Absent, seen(-2, true)]
-    );
+    // order-api only created the rows: no trace point, so no column.
+    let columns: Vec<&str> = report.columns.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(columns, ["dedup-worker", "ledger-etl"]);
+    assert_eq!(report.rows[0].cells, [seen(1, false), seen(3, false)]);
+    assert_eq!(report.rows[1].cells, [Cell::Absent, seen(-2, true)]);
 }
 
 #[test]
@@ -623,40 +620,53 @@ fn origin_stage_shows_its_next_point_and_other_services_get_columns() {
             message("12", "email-svc", "mail for 1042_7_419"),
         ],
     );
-    // Both extra services have a median of 3 s; the tie goes by name.
+    // Stages without a trace point in any row have no column; the two extra
+    // services have a median of 3 s each, and the tie goes by name.
     let columns: Vec<&str> = report.columns.iter().map(|c| c.text.as_str()).collect();
-    assert_eq!(
-        columns,
-        [
-            "order-api",
-            "dedup-worker",
-            "ledger-etl",
-            "crpt-sender",
-            "email-svc"
-        ]
-    );
+    assert_eq!(columns, ["order-api", "crpt-sender", "email-svc"]);
     // The note at 02 is not a trace point; the response at 03 is.
     assert_eq!(
         report.rows[0].cells,
-        [
-            seen(2, false),
-            Cell::Absent,
-            Cell::Absent,
-            seen(3, false),
-            seen(4, false)
-        ]
+        [seen(2, false), seen(3, false), seen(4, false)]
     );
-    // Without another point the origin service stays at +0.
+    // Created at order-api and nothing else there: start, not "-".
     assert_eq!(
         report.rows[1].cells,
-        [
-            seen(0, false),
-            Cell::Absent,
-            Cell::Absent,
-            Cell::Absent,
-            seen(2, false)
-        ]
+        [Cell::Start, Cell::Absent, seen(2, false)]
     );
+}
+
+#[test]
+fn a_rule_can_name_its_stage() {
+    let profile = Profile::from_toml(
+        &PROFILE
+            .replace(
+                "label = \"stored for {key}\"",
+                "label = \"stored for {key}\"\nstage = \"ledger stored\"",
+            )
+            .replace(
+                "to = \"ledger-etl\"\nmax = \"5s\"",
+                "to = \"ledger stored\"\nmax = \"5s\"",
+            ),
+    )
+    .unwrap();
+    let report = run(
+        &profile,
+        vec![
+            sale("01", "7", "418", ""),
+            message("02", "ledger-etl", "ledger got 1042_7_418"),
+            message("09", "ledger-etl", "Stored receipt 418"),
+        ],
+    );
+    let columns: Vec<&str> = report.columns.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(columns, ["ledger-etl", "ledger stored"]);
+    assert_eq!(report.rows[0].cells, [seen(1, false), seen(8, false)]);
+    // Latency from the creation stage to the named stage counts from the start.
+    assert!(report.findings.contains(&Finding::Latency {
+        check: 4,
+        row: 0,
+        delay: jiff::SignedDuration::from_secs(8),
+    }));
 }
 
 #[test]

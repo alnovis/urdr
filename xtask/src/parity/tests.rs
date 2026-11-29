@@ -109,6 +109,34 @@ fn divergence(path: &str, prototype: &str, urdr: &str) -> Divergence {
 }
 
 #[test]
+fn prototype_columns_are_renamed_before_comparing() {
+    let mut theirs = json!({"rows": [{"cells": {"kkm-api": {"delay_ms": 95}, "other": null}}]});
+    let columns = BTreeMap::from([("kkm-api".to_string(), "kkm-api response".to_string())]);
+    rename_columns(&mut theirs, &columns);
+    assert_eq!(
+        theirs["rows"][0]["cells"],
+        json!({"kkm-api response": {"delay_ms": 95}, "other": null})
+    );
+}
+
+#[test]
+fn settings_parse_with_defaults() {
+    let settings: Settings = toml::from_str(
+        "profile = \"fiscal.toml\"\nfixtures = \"fixtures\"\ndumps = \"out\"\n\
+         [mapping]\nlevel = \"app_level\"\n[columns]\n\"kkm-api\" = \"kkm-api response\"\n",
+    )
+    .unwrap();
+    let mapping = Mapping::from(settings.mapping);
+    assert_eq!(mapping.level, "app_level");
+    assert_eq!(mapping.service, ["application", "facility", "source"]);
+    assert_eq!(settings.columns["kkm-api"], "kkm-api response");
+    assert!(
+        toml::from_str::<Settings>("profile = \"p\"\nfixtures = \"f\"\ndumps = \"d\"\nextra = 1\n")
+            .is_err()
+    );
+}
+
+#[test]
 fn identical_documents_have_no_differences() {
     assert!(compare(&store(), &store()).is_empty());
 }

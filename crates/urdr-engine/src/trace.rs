@@ -1,32 +1,25 @@
-//! Trace columns and cells: where a row got to and when.
+//! Trace columns and cells by stage (profiles.md, "Trace").
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use urdr_model::id::ExternalId;
 use urdr_model::message::Message;
 use urdr_model::report::{Cell, Outcome};
 
 use crate::RowState;
 
-/// The time of the first message of `service` that belongs to the row, the
-/// one that created it included; for checks.
-pub(crate) fn first_time(
-    row: &RowState,
-    service: &str,
-    messages: &[&Message],
-) -> Option<Timestamp> {
-    row.messages
-        .iter()
-        .map(|id| messages[id.position()])
-        .filter(|m| m.service == service)
-        .map(|m| m.time)
-        .min()
+/// The stage of a message of the row: its rule's stage when it is an event,
+/// otherwise its service.
+fn stage_of<'a>(row: &'a RowState, id: ExternalId, messages: &[&'a Message]) -> &'a str {
+    row.stages
+        .get(&id)
+        .map_or(messages[id.position()].service.as_str(), String::as_str)
 }
 
-/// The trace points of a row: its messages except the one that created it
-/// and messages that are only notes (profiles.md, "Notes").
-fn points(row: &RowState) -> Vec<ExternalId> {
+/// The trace points of a row with their stages: its messages except the one
+/// that created it and messages that are only notes.
+fn points<'a>(row: &'a RowState, messages: &[&'a Message]) -> Vec<(ExternalId, &'a str)> {
     let notes: BTreeSet<ExternalId> = row
         .events
         .iter()
@@ -43,64 +36,73 @@ fn points(row: &RowState) -> Vec<ExternalId> {
         .iter()
         .copied()
         .filter(|&id| id != row.origin && (!notes.contains(&id) || other.contains(&id)))
+        .map(|id| (id, stage_of(row, id, messages)))
         .collect()
 }
 
-/// The first trace point of `service` after the row started, and whether the
-/// service rejected the row; the service that created the row is at least
-/// `+0`, since the row exists because of its message.
-pub(crate) fn cell(row: &RowState, service: &str, messages: &[&Message]) -> Cell {
-    let rejected = row.events.iter().any(|e| {
-        e.outcome == Outcome::Rejected && messages[e.message.position()].service == service
-    });
-    let first = points(row)
+fn first_point(row: &RowState, stage: &str, messages: &[&Message]) -> Option<Timestamp> {
+    points(row, messages)
         .into_iter()
-        .map(|id| messages[id.position()])
-        .filter(|m| m.service == service)
-        .map(|m| m.time)
-        .min();
-    match first {
+        .filter(|(_, s)| *s == stage)
+        .map(|(id, _)| messages[id.position()].time)
+        .min()
+}
+
+/// When the row reached `stage`, for checks: the start for the stage where
+/// it was created, else its first trace point there.
+pub(crate) fn first_time(row: &RowState, stage: &str, messages: &[&Message]) -> Option<Timestamp> {
+    if row.origin_stage == stage {
+        return Some(row.start);
+    }
+    first_point(row, stage, messages)
+}
+
+/// The first trace point of the stage after the row started and whether the
+/// stage rejected the row; `Start` for the stage where the row was created
+/// when nothing else happened there.
+pub(crate) fn cell(row: &RowState, stage: &str, messages: &[&Message]) -> Cell {
+    let rejected = row
+        .events
+        .iter()
+        .any(|e| e.outcome == Outcome::Rejected && stage_of(row, e.message, messages) == stage);
+    match first_point(row, stage, messages) {
         Some(time) => Cell::Seen {
             delay: time.duration_since(row.start),
             rejected,
         },
-        None if messages[row.origin.position()].service == service => Cell::Seen {
-            delay: SignedDuration::ZERO,
-            rejected,
-        },
+        None if row.origin_stage == stage => Cell::Start,
         None => Cell::Absent,
     }
 }
 
-/// The profile's stages in order, then every other service with a trace
-/// point or the origin of a row, by the median of its delays, then by name.
+/// The profile's stages in order, then the other stages with trace points by
+/// the median of their delays and by name; a stage without a trace point in
+/// any row has no column.
 pub(crate) fn columns(rows: &[RowState], stages: &[String], messages: &[&Message]) -> Vec<String> {
     let mut delays: BTreeMap<&str, Vec<i128>> = BTreeMap::new();
     for row in rows {
-        let services: BTreeSet<&str> = points(row)
-            .into_iter()
-            .chain([row.origin])
-            .map(|id| messages[id.position()].service.as_str())
-            .filter(|s| !stages.iter().any(|stage| stage == s))
-            .collect();
-        for service in services {
-            if let Cell::Seen { delay, .. } = cell(row, service, messages) {
-                delays.entry(service).or_default().push(delay.as_nanos());
+        let seen: BTreeSet<&str> = points(row, messages).into_iter().map(|(_, s)| s).collect();
+        for stage in seen {
+            if let Cell::Seen { delay, .. } = cell(row, stage, messages) {
+                delays.entry(stage).or_default().push(delay.as_nanos());
             }
         }
     }
     let mut other: Vec<(f64, &str)> = delays
-        .into_iter()
-        .map(|(service, mut values)| {
+        .iter_mut()
+        .filter(|(stage, _)| !stages.iter().any(|s| s == *stage))
+        .map(|(stage, values)| {
             values.sort();
-            (median(&values), service)
+            (median(values), *stage)
         })
         .collect();
     other.sort_by(|(a, x), (b, y)| a.total_cmp(b).then(x.cmp(y)));
     stages
         .iter()
-        .cloned()
-        .chain(other.into_iter().map(|(_, service)| service.to_string()))
+        .map(String::as_str)
+        .filter(|stage| delays.contains_key(stage))
+        .chain(other.into_iter().map(|(_, stage)| stage))
+        .map(str::to_string)
         .collect()
 }
 

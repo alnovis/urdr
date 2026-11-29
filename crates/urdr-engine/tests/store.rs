@@ -125,6 +125,7 @@ fn ids(ids: &[ExternalId]) -> String {
 fn cell(cell: &Cell) -> String {
     match cell {
         Cell::Absent => "-".into(),
+        Cell::Start => "start".into(),
         Cell::Seen { delay, rejected } => {
             let rejected = if *rejected { " rejected" } else { "" };
             format!("{:+}ms{rejected}", delay.as_millis())

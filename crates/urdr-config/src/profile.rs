@@ -134,6 +134,8 @@ pub struct Rule {
     pub label: Option<String>,
     pub category: Option<String>,
     pub each: Option<Each>,
+    /// The trace stage of the rule's events; by default the service's name.
+    pub stage: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -336,6 +338,32 @@ impl Profile {
                 ));
             }
         }
+
+        let known: BTreeSet<&str> = self
+            .rules
+            .iter()
+            .flat_map(|r| [r.stage.as_deref(), r.service.as_deref()])
+            .flatten()
+            .collect();
+        let mut stage_names: Vec<(String, &str)> = self
+            .stages
+            .iter()
+            .map(|s| ("stages".to_string(), s.as_str()))
+            .collect();
+        for (i, check) in self.checks.iter().enumerate() {
+            if let Check::Missing { from, to, .. } | Check::Latency { from, to, .. } = check {
+                let at = format!("check {}", i + 1);
+                stage_names.push((at.clone(), from.as_str()));
+                stage_names.push((at, to.as_str()));
+            }
+        }
+        for (place, stage) in stage_names {
+            if !known.contains(stage) {
+                problems.push(format!(
+                    "{place}: stage '{stage}' is neither the stage nor the service of any rule"
+                ));
+            }
+        }
         problems
     }
 
@@ -467,6 +495,32 @@ mod tests {
               (int, decimal, text or { category = ... })"
             ]
         );
+    }
+
+    #[test]
+    fn stage_names_must_come_from_rules() {
+        let text = store_profile()
+            .replacen("\"ledger-etl\"]", "\"ledger-elt\"]", 1)
+            .replacen(
+                "to = \"ledger-etl\"\nmax",
+                "to = \"ledger response\"\nmax",
+                1,
+            );
+        assert_eq!(
+            problems(&text),
+            [
+                "stages: stage 'ledger-elt' is neither the stage nor the service of any rule",
+                "check 5: stage 'ledger response' is neither the stage nor the service of any rule",
+            ]
+        );
+        let named = text
+            .replacen("\"ledger-elt\"]", "\"ledger-etl\"]", 1)
+            .replacen(
+                "label = \"receipt is already processed\"",
+                "label = \"receipt is already processed\"\nstage = \"ledger response\"",
+                1,
+            );
+        assert!(problems(&named).is_empty(), "{:?}", problems(&named));
     }
 
     #[test]
