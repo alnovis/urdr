@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::config::TextMode;
+use crate::path::Path;
 use crate::pattern;
 use crate::template::placeholders;
 
@@ -40,6 +42,14 @@ pub struct Profile {
     pub checks: Vec<Check>,
     #[serde(default, rename = "column")]
     pub columns: Vec<Column>,
+    /// Structured fields and JSON keys that may reach output.
+    #[serde(default)]
+    pub allow: Vec<Path>,
+    /// Categories of fields, added to those of config.toml.
+    #[serde(default)]
+    pub categories: BTreeMap<Path, String>,
+    /// The text mode; config.toml can make it stricter.
+    pub text: Option<TextMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

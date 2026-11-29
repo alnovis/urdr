@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::cell::OnceCell;
 
+use urdr_config::path::Path;
 use urdr_decode::unicode::normalize;
 use urdr_model::message::Message;
 use urdr_model::tree::Tree;
@@ -43,29 +44,17 @@ impl<'m> Input<'m> {
         self.matched < self.normalized.len()
     }
 
-    /// A field of the message by its name, or by a dotted path into nested
-    /// and decoded objects when no field has the whole name. A string comes
-    /// as written after the Unicode step, not decoded, like the text rules
-    /// see; numbers and booleans as written; objects, arrays and null none.
+    /// A field of the message, or a value inside nested and decoded objects,
+    /// by the longest existing key at every level (`Path::find`, the same
+    /// lookup the sanitizer uses). A string comes as written after the
+    /// Unicode step, not decoded, like the text rules see; numbers and
+    /// booleans as written; objects, arrays and null none.
     #[allow(dead_code, reason = "first used by fields.<group> = { field }")]
-    pub(crate) fn value(&self, path: &str) -> Option<String> {
+    pub(crate) fn value(&self, path: &Path) -> Option<String> {
         let root = self
             .fields
             .get_or_init(|| urdr_decode::tree::fields(&self.message.fields).tree);
-        let found = match child(root, path) {
-            Some(node) => node,
-            None => path.split('.').try_fold(root, child)?,
-        };
-        source(found)
-    }
-}
-
-/// The value under `key`, through any decoded layers around the object.
-fn child<'t>(node: &'t Tree<String>, key: &str) -> Option<&'t Tree<String>> {
-    match node {
-        Tree::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-        Tree::Decoded { decoded, .. } => child(decoded, key),
-        _ => None,
+        source(path.find(root)?.node)
     }
 }
 
@@ -109,6 +98,10 @@ mod tests {
         }
     }
 
+    fn value(input: &Input, path: &str) -> Option<String> {
+        input.value(&Path::parse(path).unwrap())
+    }
+
     #[test]
     fn values_by_name_then_by_path() {
         // A full-width digit one, which the Unicode step makes 1.
@@ -119,13 +112,25 @@ mod tests {
             "ok": true,
         }));
         let input = Input::new(&m);
-        assert_eq!(input.value("demo.order.id").as_deref(), Some("o-1"));
-        assert_eq!(input.value("order.id").as_deref(), Some("o-2"));
-        assert_eq!(input.value("n").as_deref(), Some("7"));
-        assert_eq!(input.value("ok").as_deref(), Some("true"));
-        assert_eq!(input.value("order"), None);
-        assert_eq!(input.value("order.items"), None);
-        assert_eq!(input.value("order.missing"), None);
+        assert_eq!(value(&input, "demo.order.id").as_deref(), Some("o-1"));
+        assert_eq!(value(&input, "order.id").as_deref(), Some("o-2"));
+        assert_eq!(value(&input, "n").as_deref(), Some("7"));
+        assert_eq!(value(&input, "ok").as_deref(), Some("true"));
+        assert_eq!(value(&input, "order"), None);
+        assert_eq!(value(&input, "order.items"), None);
+        assert_eq!(value(&input, "order.missing"), None);
+    }
+
+    #[test]
+    fn a_flat_key_wins_over_a_nested_object_as_in_the_sanitizer() {
+        let m = message(serde_json::json!({
+            "demo.order.id": "flat",
+            "demo": {"order": {"id": "nested"}},
+        }));
+        assert_eq!(
+            value(&Input::new(&m), "demo.order.id").as_deref(),
+            Some("flat")
+        );
     }
 
     #[test]
@@ -138,17 +143,17 @@ mod tests {
             "note": "sent %41 here",
         }));
         let input = Input::new(&m);
-        assert_eq!(input.value("payload.order.id").as_deref(), Some("o-3"));
+        assert_eq!(value(&input, "payload.order.id").as_deref(), Some("o-3"));
         assert_eq!(
-            input.value("payload.order.auth.user").as_deref(),
+            value(&input, "payload.order.auth.user").as_deref(),
             Some("u-7")
         );
-        assert_eq!(input.value("payload.order.auth").as_deref(), Some(inner));
+        assert_eq!(value(&input, "payload.order.auth").as_deref(), Some(inner));
         assert_eq!(
-            input.value("payload").as_deref(),
+            value(&input, "payload").as_deref(),
             Some(format!("{{\"order\":{{\"id\":\"o-3\",\"auth\":\"{inner}\"}}}}").as_str())
         );
-        assert_eq!(input.value("note").as_deref(), Some("sent %41 here"));
+        assert_eq!(value(&input, "note").as_deref(), Some("sent %41 here"));
     }
 
     #[test]

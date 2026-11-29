@@ -674,6 +674,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "regex",
+ "regex-syntax",
  "serde",
  "thiserror",
  "toml",

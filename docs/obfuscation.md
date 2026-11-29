@@ -167,9 +167,40 @@ one:
 
 - `luhn`;
 - `mod97`;
-- `weighted`: weighted sum modulo N with a remap table, enough for most
-  national ID schemes, e.g.
-  `checksum = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 1], modulus = 101, remap = { 100 = 0, 101 = 0 } }`.
+- `weighted`: a list of steps, one per check position. A step multiplies
+  the digits from the first by its `weights`, takes the sum modulo
+  `modulus`, maps it through `remap`, and compares it with the number at
+  digit `at` (counted from 0). A later step may weigh the check digits of an
+  earlier one. The number is as wide as the largest value the step can give
+  after `remap`: one digit for modulus 11 with `remap = { 10 = 0 }`, two for
+  modulus 101 with `remap = { 100 = 0 }`.
+
+```toml
+# A 12-digit ID with two check digits, the second weighing the first.
+checksum = { weighted = [
+  { weights = [7, 2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, remap = { 10 = 0 }, at = 10 },
+  { weights = [3, 7, 2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, remap = { 10 = 0 }, at = 11 },
+] }
+
+# An 11-digit ID whose last two digits are one check number.
+checksum = { weighted = [
+  { weights = [9, 8, 7, 6, 5, 4, 3, 2, 1], modulus = 101, remap = { 100 = 0 }, at = 9 },
+] }
+```
+
+This covers most national ID schemes with numeric check digits; a check
+position that is not a digit (`X` in ISBN-10) cannot be expressed.
+
+A checksum works on the digits of the value, whatever its `canonical`. The
+value is the named group `value` of the category's regex when it has one,
+else the whole match: `regex = 'TAX\s*(?P<value>\d{10})'` requires the word
+nearby, and only the number is checked, canonicalized and tokenized, so
+`TAX 7707083893` and `7707083893` give one token. A match with fewer digits
+than a step needs fails the checksum.
+
+At load, `remap` keys must be below `modulus` (a sum modulo 101 is never
+101), weights must not reach their own check position, and when the longest
+match of the regex can be found, the check number must fit in it.
 
 Identifiers of any particular country are described in the user's config,
 never in this repository.
@@ -270,7 +301,15 @@ allow = ["body.limits.*.used", "body.limits.*.max"]
 
 `*` matches any key. The key itself is pseudonymized like a value: a detector
 category if one matches, otherwise `<opaque:hex12>`; it is never printed as a
-name. Values beneath it pass only through paths listed under `*`. In the
+name. Values beneath it pass only through paths listed under `*`.
+
+A field name may hold dots itself (`demo.order.id` is one flat field of an
+OpenTelemetry record), and paths have no escaping. So at every level a path
+takes the longest existing key: `demo.order.id` is looked up as one key
+first, then as `demo.order` -> `id`, then as `demo` -> `order` -> `id`. When
+a shorter key also exists, the longest still wins and the header counts the
+ambiguity. The engine (`fields.<group> = { field }`) and the sanitizer use
+the same lookup, so a path names the same field for both. In the
 prototype's fixtures 27 top-level field names and the 16 keys of one JSON
 dictionary looked like values.
 
@@ -396,10 +435,13 @@ paths, field categories and the `<key>` rule work the same on all of them.
 
 ### Categories and paths
 
-A profile can give any structured field a category, in every format. This
-lives in the profile, not in options inside `.proto`, because the schemas
-belong to the services. Paths start with the full type name, or with the
-schema name for TLV, where the tag dictionary can also carry the category:
+Any structured field can have a category, in every format. This lives in
+`config.toml` and in profiles, not in options inside `.proto`, because the
+schemas belong to the services. A category of a schema type is a fact about
+the schema, true for every profile that sees the type, so it belongs in
+`config.toml`; a profile adds its own (see "Configuration"). Paths start
+with the full type name, or with the schema name for TLV, where the tag
+dictionary can also carry the category:
 
 ```toml
 [categories]
@@ -412,19 +454,29 @@ on a field covers names and postal addresses wherever they have structure.
 
 ## Configuration
 
-Built-in categories are on by default; config adds categories and the allow
-lists. Turning a built-in category off takes an explicit line: a typo in
-config must not silently drop protection.
+Built-in categories are on by default. `config.toml` adds categories of its
+own, categories of fields, and the strictest text mode; a profile holds its
+allow list (`allow`), may add categories of fields and may choose a text
+mode.
 
 ```toml
+phone_region = "DE"          # for numbers written without a country code
+disable = ["iban"]           # built-in categories turned off
+text = "rules-only"          # the floor: a profile can be stricter, never looser
+
+[categories]
+"shop.v1.Order.buyer.name" = "name"
+
 [[category]]
 name = "tax_id"
-regex = '\b\d{9}\b'
-checksum = { weights = [9, 8, 7, 6, 5, 4, 3, 2, 1], modulus = 101, remap = { 100 = 0, 101 = 0 } }
+regex = 'TAX\s*(?P<value>\d{10})'
+checksum = { weighted = [
+  { weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11, remap = { 10 = 0 }, at = 9 },
+] }
 canonical = "digits"
 
 [[category]]
-name = "address"
+name = "name"
 canonical = "lower"
 
 [[category]]
@@ -434,11 +486,35 @@ canonical = "digits"
 class = "contact"
 ```
 
+- **Turning a built-in category off** takes an explicit line in `disable`,
+  and an unknown name there is an error: a typo must not silently drop
+  protection or silently keep it. `opaque` cannot be turned off: it is the
+  last net for values nobody configured. `key` is a rule, not a detector,
+  and cannot be listed. Categories turned off are shown by
+  `urd profile check` and warned about at start.
+- **Categories of fields** from `config.toml` and from the profile apply
+  together. A profile can add a category but not change one: a path the
+  config gives one category and the profile another is an error. A second
+  profile that allows a field with a name and forgets its category would
+  otherwise show the name in clear, since detectors do not catch names.
+- **Text mode:** `"full"` (the default) or `"rules-only"`. The stricter of
+  `config.toml` and the profile applies; a profile asking for `"full"` under
+  a `"rules-only"` config gets `"rules-only"` and a warning from
+  `urd profile check`.
+- **Names.** A category name is a lower-case letter, then up to 31
+  lower-case letters, digits or `_`: it is printed in tokens. The names of
+  built-in categories (`email`, `phone`, `card`, `iban`, `jwt`, `bearer`,
+  `connection`, `opaque`) and the marks the output writes (`key`, `invalid`,
+  `start`) are reserved. The list of built-in names is part of the stability
+  promise: a new built-in category arrives only in a minor version, with a
+  note in the changelog, and a config whose category takes its name then
+  fails to load with a hint to rename it. Refusing to load is better than a
+  detector replaced in silence.
+
 A category without `regex` has no detector: it applies only where a path
-names it (`[categories]` in a profile, a TLV tag). This is how names and
-postal addresses in structured fields get tokens instead of being dropped.
-`urd profile check` rejects a path that names a category config does not
-declare.
+names it (`[categories]`, a TLV tag). This is how names and postal addresses
+in structured fields get tokens instead of being dropped. A path that names
+a category nobody declared is an error.
 
 `class` matters when a category is a profile's `key_category`: it decides how
 the server asks a person for the key (mcp.md, "Sensitive keys"). `contact`
