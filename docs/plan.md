@@ -158,6 +158,11 @@ Release 0.2.0.
   duplicates.
 - Fix whatever the profile cannot express, then freeze the format: from here
   on only additions.
+- `fields.<group> = { field, match }` and a rule's `root` work on the engine
+  lane since phase 3. Still open: the engine reports which rule matched a
+  message, so that a rule's `root` also names JSON for the allow list on the
+  output lane (until then `[[json_root]]` by service does); and whether paths
+  of rules without `root` fall back to `[[json_root]]` of the service.
 - README with the demo.
 
 Done when: acceptance check 4 passes.

@@ -10,6 +10,7 @@ pub mod level;
 pub mod time;
 
 use jiff::Timestamp;
+use urdr_config::profile::Search;
 use urdr_model::message::Message;
 
 /// A search term with the key already substituted.
@@ -17,6 +18,17 @@ use urdr_model::message::Message;
 pub enum Term {
     Contains(String),
     Prefix(String),
+}
+
+/// A profile's search terms with `key` put in for `{key}`.
+pub fn terms(search: &[Search], key: &str) -> Vec<Term> {
+    search
+        .iter()
+        .map(|s| match s {
+            Search::Contains(template) => Term::Contains(template.replace("{key}", key)),
+            Search::Prefix(template) => Term::Prefix(template.replace("{key}", key)),
+        })
+        .collect()
 }
 
 /// Messages in `[from, to)` that probably contain one of `terms` (all when

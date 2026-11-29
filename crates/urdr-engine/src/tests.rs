@@ -428,6 +428,45 @@ fn services_are_counted_most_first() {
     );
 }
 
+#[test]
+fn field_values_come_from_paths_and_match_cuts_them() {
+    let profile = Profile::from_toml(
+        r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+
+[row]
+identity = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+till = "int"
+
+[[rule]]
+service = "order-api"
+match = '^Order stored'
+role = "origin"
+root = "body"
+fields.seq = { field = "body.order.receipt" }
+fields.till = { field = "terminal", match = '^till-(\d+)$' }
+"#,
+    )
+    .unwrap();
+    let mut m = message(
+        "01",
+        "order-api",
+        r#"Order stored {"order":{"receipt":417}}"#,
+    );
+    m.fields
+        .insert("terminal".into(), serde_json::json!("till-7"));
+    let report = run(&profile, vec![m]);
+    assert_eq!(
+        values(&report),
+        [BTreeMap::from([("seq", "417"), ("till", "7")])]
+    );
+}
+
 fn sale(time: &str, till: &str, seq: &str, extra: &str) -> Message {
     message(
         time,

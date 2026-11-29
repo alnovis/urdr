@@ -120,6 +120,14 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         };
         let (messages, key) = load(fixture, &mapping)?;
         let key = key.ok_or(format!("{shown}: the fixture names no key"))?;
+        // The fixture is what the prototype's query fetched: urdr's search
+        // terms must take all of it, or rows would go missing live.
+        let terms = urdr_source::terms(&profile.search, &key);
+        let fetched = messages.len();
+        let outside = messages
+            .iter()
+            .filter(|m| !urdr_source::file::matches(m, &terms))
+            .count();
         let ours = parity_json(&profile, &key, messages)?;
         let ours_path = dumps.join(format!("{name}.urdr.json"));
         let pretty = serde_json::to_string_pretty(&ours).expect("JSON values serialize");
@@ -143,7 +151,7 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
             args.hide_names,
         );
         println!(
-            "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}",
+            "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}; search: {outside} of {fetched} fetched outside urdr's terms",
             rows(&ours),
             rows(&prototype),
             result.differences,
@@ -157,7 +165,7 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         for path in &result.stale {
             println!("stale {path}");
         }
-        clean &= result.unexplained.is_empty() && result.stale.is_empty();
+        clean &= result.unexplained.is_empty() && result.stale.is_empty() && outside == 0;
     }
     Ok(if clean {
         ExitCode::SUCCESS

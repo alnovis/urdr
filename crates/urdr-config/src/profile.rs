@@ -148,9 +148,12 @@ pub struct Rule {
     #[serde(rename = "match")]
     pub pattern: String,
     pub role: Option<Role>,
-    /// Extra regexes with one capture group, first match anywhere in the text.
+    /// Extra values: a regex with one capture group, first match anywhere in
+    /// the text; or a field or a path into decoded JSON.
     #[serde(default)]
-    pub fields: BTreeMap<String, String>,
+    pub fields: BTreeMap<String, FieldValue>,
+    /// The name of JSON inside the text, for paths of `fields`.
+    pub root: Option<String>,
     pub bind: Option<Bind>,
     pub outcome: Option<Outcome>,
     pub label: Option<ConfigText>,
@@ -158,6 +161,27 @@ pub struct Rule {
     pub each: Option<Each>,
     /// The trace stage of the rule's events; by default the service's name.
     pub stage: Option<String>,
+}
+
+/// Where a group of a rule takes its value (profiles.md, "Values from
+/// fields").
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum FieldValue {
+    /// A regex with one capture group over the text.
+    Regex(String),
+    /// A field of the message, or a path into decoded JSON (into JSON inside
+    /// the text when it starts with the rule's `root`).
+    Path(FieldPath),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldPath {
+    pub field: Path,
+    /// A regex with one capture group that cuts the value.
+    #[serde(rename = "match")]
+    pub pattern: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -353,14 +377,43 @@ impl Profile {
                 &mut problems,
             );
             for (name, field) in &rule.fields {
-                match pattern::compile(field) {
-                    Ok(regex) if regex.captures_len() != 2 => problems.push(format!(
-                        "{at} fields.{name}: needs exactly one capture group"
-                    )),
-                    Ok(_) => {}
-                    Err(e) => problems.push(format!("{at} fields.{name}: {e}")),
+                let regex = match field {
+                    FieldValue::Regex(text) => Some(text),
+                    FieldValue::Path(path) => {
+                        let plain = path
+                            .field
+                            .parts()
+                            .iter()
+                            .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
+                        if !plain {
+                            problems.push(format!(
+                                "{at} fields.{name}: a field path names one value: no '*' or '[]'"
+                            ));
+                        }
+                        path.pattern.as_ref()
+                    }
+                };
+                if let Some(text) = regex {
+                    match pattern::compile(text) {
+                        Ok(regex) if regex.captures_len() != 2 => problems.push(format!(
+                            "{at} fields.{name}: needs exactly one capture group"
+                        )),
+                        Ok(_) => {}
+                        Err(e) => problems.push(format!("{at} fields.{name}: {e}")),
+                    }
                 }
                 defined.insert(name.clone());
+            }
+            if let Some(root) = &rule.root {
+                let plain = matches!(
+                    Path::parse(root).as_ref().map(Path::parts),
+                    Ok([Part::Key { arrays: 0, .. }])
+                );
+                if !plain || root.contains('.') {
+                    problems.push(format!(
+                        "{at} root: '{root}' must be one plain name, without '.', '*' or '[]'"
+                    ));
+                }
             }
             if let Some(each) = &rule.each {
                 let in_match = pattern::compile(&rule.pattern)
@@ -665,6 +718,31 @@ mod tests {
         assert_eq!(
             problems(&text),
             ["rule 1 fields.total: needs exactly one capture group"]
+        );
+    }
+
+    #[test]
+    fn field_paths_name_one_value_and_root_one_name() {
+        let text = store_profile()
+            .replacen(
+                r#"fields.total = '(?m)^total: "?(\d+)'"#,
+                "root = \"body.order\"\n\
+                 fields.total = { field = \"body.items[].total\" }\n\
+                 fields.paid = { field = \"payment\", match = 'card' }",
+                1,
+            )
+            .replacen(
+                r#"fields.payment_id = '(?m)^paymentId: "?([A-Za-z0-9-]+)'"#,
+                r#"fields.payment_id = { field = "body.payment.id", match = '^pay-(\d+)$' }"#,
+                1,
+            );
+        assert_eq!(
+            problems(&text),
+            [
+                "rule 1 fields.paid: needs exactly one capture group",
+                "rule 1 fields.total: a field path names one value: no '*' or '[]'",
+                "rule 1 root: 'body.order' must be one plain name, without '.', '*' or '[]'",
+            ]
         );
     }
 

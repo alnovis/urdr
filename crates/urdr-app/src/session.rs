@@ -5,7 +5,7 @@
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::pattern;
-use urdr_config::profile::{Profile, Search};
+use urdr_config::profile::Profile;
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
@@ -20,7 +20,7 @@ use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
 use urdr_source::file::{FileError, FileSource};
-use urdr_source::{FetchError, Request, Source, Term};
+use urdr_source::{FetchError, Request, Source};
 
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
@@ -126,7 +126,7 @@ impl App {
         let engine = Engine::new(profile, &key).map_err(|_| AppError::ProfileConfig {
             profile: name.clone(),
         })?;
-        let report = engine.run_sorted(&messages, fields.clone());
+        let report = engine.run_sorted(&messages, texts.clone(), fields.clone());
         let sanitizer = Sanitizer::new(
             &self.catalog.config,
             profile,
@@ -415,16 +415,8 @@ fn fetch(
     };
     let SourceConfig::File(config) = source;
     let source = FileSource::new(config).map_err(|_| failed("configuration"))?;
-    let terms = profile
-        .search
-        .iter()
-        .map(|search| match search {
-            Search::Contains(template) => Term::Contains(template.replace("{key}", key)),
-            Search::Prefix(template) => Term::Prefix(template.replace("{key}", key)),
-        })
-        .collect();
     let request = Request {
-        terms,
+        terms: urdr_source::terms(&profile.search, key),
         from: window.0,
         to: window.1,
         max_messages: MAX_MESSAGES,

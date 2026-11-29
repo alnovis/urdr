@@ -102,16 +102,17 @@ impl<'p> Engine<'p> {
     }
 
     /// Messages already in the order of `identify`, each with its decoded
-    /// fields: the tree the app built once for both lanes.
+    /// text and fields: the trees the app built once for both lanes.
     pub fn run_sorted(
         &self,
         messages: &[&Message],
+        texts: Vec<Tree<NormText>>,
         fields: Vec<Tree<NormText>>,
     ) -> Report<Raw, ConfigText> {
         let inputs: Vec<Input> = messages
             .iter()
-            .zip(fields)
-            .map(|(m, tree)| Input::new(m, Some(tree)))
+            .zip(texts.into_iter().zip(fields))
+            .map(|(m, trees)| Input::new(m, Some(trees)))
             .collect();
         self.analyze(messages.to_vec(), inputs)
     }

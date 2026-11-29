@@ -1,0 +1,2 @@
+{"time":"2026-11-25T10:01:00Z","service":"order-api","level":"info","text":"Order stored for 1042 {\"order\":{\"receipt\":\"417\"}}"}
+{"time":"2026-11-25T10:02:00Z","service":"order-api","level":"info","text":"Order stored for 1042 {\"order\":\"{\\\"receipt\\\":\\\"418\\\"}\"}"}

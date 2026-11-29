@@ -74,6 +74,9 @@ pub fn cards(
     handle: &SafeText,
     offset: usize,
 ) -> SafeText {
+    if cards.is_empty() {
+        return SafeText::literal("no messages match");
+    }
     let widths = widths(cards.iter().map(|(_, m)| *m));
     let lines = cards.iter().map(|(id, message)| {
         let mut line = head(*id, message, &widths, "%H:%M:%S%.3f");

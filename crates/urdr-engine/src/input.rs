@@ -1,30 +1,40 @@
 //! What the engine reads from a message. Rules and the entity see only the
 //! text after the Unicode step, cut to `MATCH_LIMIT`; values are reached by
-//! path through the decoded fields (profiles.md, "Regexes").
+//! path through the decoded fields, or through JSON inside the text under a
+//! rule's `root` (profiles.md, "Regexes", "Values from fields").
 
 use std::cell::OnceCell;
 
-use urdr_config::path::Path;
+use urdr_config::path::{Part, Path};
 use urdr_model::message::Message;
 use urdr_model::norm::NormText;
-use urdr_model::tree::Tree;
+use urdr_model::tree::{Layer, Tree};
 
 use crate::MATCH_LIMIT;
 
 pub(crate) struct Input<'m> {
     message: &'m Message,
     matched: usize,
+    text: OnceCell<Tree<NormText>>,
     fields: OnceCell<Tree<NormText>>,
 }
 
+/// The decoded text and fields of a message, when the caller built them.
+pub(crate) type Trees = (Tree<NormText>, Tree<NormText>);
+
 impl<'m> Input<'m> {
-    /// `fields` is the decoded tree of the message's fields when the caller
-    /// built it; otherwise it is built on the first `value`.
-    pub(crate) fn new(message: &'m Message, fields: Option<Tree<NormText>>) -> Self {
+    /// Without `trees`, the text and the fields are decoded on the first
+    /// `value` that needs them.
+    pub(crate) fn new(message: &'m Message, trees: Option<Trees>) -> Self {
+        let (text, fields) = match trees {
+            Some((text, fields)) => (OnceCell::from(text), OnceCell::from(fields)),
+            None => (OnceCell::new(), OnceCell::new()),
+        };
         Self {
             message,
             matched: cut_at(&message.text),
-            fields: fields.map_or_else(OnceCell::new, OnceCell::from),
+            text,
+            fields,
         }
     }
 
@@ -43,15 +53,38 @@ impl<'m> Input<'m> {
 
     /// A field of the message, or a value inside nested and decoded objects,
     /// by the longest existing key at every level (`Path::find`, the same
-    /// lookup the sanitizer uses). A string comes as written after the
-    /// Unicode step, not decoded, like the text rules see; numbers and
-    /// booleans as written; objects, arrays and null none.
-    #[allow(dead_code, reason = "first used by fields.<group> = { field }")]
-    pub(crate) fn value(&self, path: &Path) -> Option<String> {
-        let root = self
+    /// lookup the sanitizer uses). A path that starts with `root` goes into
+    /// the first JSON inside the text instead. A string comes as written
+    /// after the Unicode step, not decoded, like the text rules see; numbers
+    /// and booleans as written; objects, arrays and null none.
+    pub(crate) fn value(&self, root: Option<&str>, path: &Path) -> Option<String> {
+        let into_text = matches!(
+            (root, path.parts().first()),
+            (Some(root), Some(Part::Key { name, arrays: 0 })) if name == root
+        );
+        if into_text {
+            let text = self
+                .text
+                .get_or_init(|| urdr_decode::tree::text(&self.message.text).tree);
+            let named = Tree::Object(vec![(NormText::new(root?), first_json(text)?.clone())]);
+            return source(path.find(&named)?.node);
+        }
+        let fields = self
             .fields
             .get_or_init(|| urdr_decode::tree::fields(&self.message.fields).tree);
-        source(path.find(root)?.node)
+        source(path.find(fields)?.node)
+    }
+}
+
+/// The first JSON payload of a decoded text, through other layers.
+fn first_json(tree: &Tree<NormText>) -> Option<&Tree<NormText>> {
+    match tree {
+        Tree::Decoded {
+            layer: Layer::Json, ..
+        } => Some(tree),
+        Tree::Decoded { decoded, .. } => first_json(decoded),
+        Tree::Join(parts) => parts.iter().find_map(first_json),
+        _ => None,
     }
 }
 
@@ -98,7 +131,27 @@ mod tests {
     }
 
     fn value(input: &Input, path: &str) -> Option<String> {
-        input.value(&Path::parse(path).unwrap())
+        input.value(None, &Path::parse(path).unwrap())
+    }
+
+    #[test]
+    fn a_path_under_the_root_goes_into_json_inside_the_text() {
+        let mut m = message(serde_json::json!({"body": {"id": "from a field"}}));
+        m.text = r#"stored {"order":{"id":"o-7"}} and {"order":{"id":"o-8"}}"#.into();
+        let input = Input::new(&m, None);
+        let path = Path::parse("body.order.id").unwrap();
+        assert_eq!(input.value(Some("body"), &path).as_deref(), Some("o-7"));
+        // Without the root the same path goes into the fields.
+        assert_eq!(
+            input
+                .value(None, &Path::parse("body.id").unwrap())
+                .as_deref(),
+            Some("from a field")
+        );
+        assert_eq!(
+            input.value(Some("body"), &Path::parse("body.missing").unwrap()),
+            None
+        );
     }
 
     #[test]

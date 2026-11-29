@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use regex::Regex;
+use urdr_config::path::Path;
 use urdr_config::pattern;
-use urdr_config::profile::{self, Role};
+use urdr_config::profile::{self, FieldValue, Role};
 
 use crate::EngineError;
 use crate::input::Input;
@@ -12,9 +13,16 @@ use crate::input::Input;
 pub(crate) struct Rule {
     service: Option<String>,
     pattern: Regex,
-    fields: Vec<(String, Regex)>,
+    fields: Vec<(String, Field)>,
+    root: Option<String>,
     each: Option<(String, Regex)>,
     pub(crate) origin: bool,
+}
+
+/// Where one group of `fields` takes its value.
+enum Field {
+    Regex(Regex),
+    Path { path: Path, cut: Option<Regex> },
 }
 
 impl Rule {
@@ -29,8 +37,23 @@ impl Rule {
             fields: config
                 .fields
                 .iter()
-                .map(|(name, text)| Ok((name.clone(), compile(text, &format!("fields.{name}"))?)))
+                .map(|(name, value)| {
+                    let place = format!("fields.{name}");
+                    let field = match value {
+                        FieldValue::Regex(text) => Field::Regex(compile(text, &place)?),
+                        FieldValue::Path(path) => Field::Path {
+                            path: path.field.clone(),
+                            cut: path
+                                .pattern
+                                .as_deref()
+                                .map(|text| compile(text, &place))
+                                .transpose()?,
+                        },
+                    };
+                    Ok((name.clone(), field))
+                })
                 .collect::<Result<_, EngineError>>()?,
+            root: config.root.clone(),
             each: config
                 .each
                 .as_ref()
@@ -80,9 +103,26 @@ impl Rule {
                     .map(|m| (name.to_string(), m.as_str().to_string()))
             })
             .collect();
-        for (name, regex) in &self.fields {
-            if let Some(value) = regex.captures(text).and_then(|c| c.get(1)) {
-                groups.insert(name.clone(), value.as_str().to_string());
+        for (name, field) in &self.fields {
+            let value = match field {
+                Field::Regex(regex) => regex
+                    .captures(text)
+                    .and_then(|c| c.get(1))
+                    .map(|m| m.as_str().to_string()),
+                Field::Path { path, cut } => {
+                    input
+                        .value(self.root.as_deref(), path)
+                        .and_then(|value| match cut {
+                            None => Some(value),
+                            Some(cut) => cut
+                                .captures(&value)
+                                .and_then(|c| c.get(1))
+                                .map(|m| m.as_str().to_string()),
+                        })
+                }
+            };
+            if let Some(value) = value {
+                groups.insert(name.clone(), value);
             }
         }
         Some(groups)

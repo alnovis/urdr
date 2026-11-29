@@ -16,21 +16,15 @@ fn at(text: &str) -> Timestamp {
     text.parse().unwrap()
 }
 
-/// The store profile, and a copy without `search`: in the synthetic fixture
-/// the messages that create rows do not carry the store id, so the
-/// profile's search terms would leave them out.
+/// The store profile of the docs, whole: its search terms apply, as a
+/// backend would apply them.
 fn catalog(fixture: &Path, extra_profiles: &[(&str, &str)]) -> Catalog {
     let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
-    let all = store
-        .lines()
-        .filter(|l| !l.starts_with("search = "))
-        .collect::<Vec<_>>()
-        .join("\n");
     let sources = format!(
         "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n",
         fixture.display()
     );
-    let mut profiles = vec![("store", all.as_str()), ("searched", store.as_str())];
+    let mut profiles = vec![("store", store.as_str())];
     profiles.extend_from_slice(extra_profiles);
     Catalog::from_texts("", &sources, &profiles).unwrap()
 }
@@ -217,7 +211,7 @@ fn errors_name_only_configured_things() {
     let mut app = app_with(5);
     assert_eq!(
         text(app.timeline(&request("orders", "1042"))),
-        "error: unknown profile; profiles: searched, store"
+        "error: unknown profile; profiles: store"
     );
     let mut bad_source = request("store", "1042");
     bad_source.source = "remote";
@@ -274,11 +268,59 @@ fn no_messages_is_a_result_with_a_hint() {
 }
 
 #[test]
+fn a_group_takes_its_value_from_json_inside_the_text() {
+    // The second receipt sits in a JSON string inside the JSON: the engine
+    // reaches it only through the trees decoded before it runs.
+    let profile = r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+
+[row]
+identity = ["seq"]
+required = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+
+[[rule]]
+service = "order-api"
+match = '^Order stored for \d+ '
+role = "origin"
+root = "body"
+fields.seq = { field = "body.order.receipt" }
+
+[[column]]
+title = "Receipt"
+value = "{seq}"
+"#;
+    let fixture = root().join("crates/urdr-app/tests/json-in-text.jsonl");
+    let mut app = App::new(
+        catalog(&fixture, &[("stored", profile)]),
+        Tokenizer::new(b"master", [7; 8]),
+    )
+    .unwrap();
+    let page = text(app.timeline(&request("stored", "1042")));
+    let rows = page.split("## Rows\n").nth(1).unwrap_or_default();
+    assert!(
+        rows.starts_with("row  Receipt\nr1   417\nr2   418\n"),
+        "{page}"
+    );
+}
+
+#[test]
 fn search_terms_choose_what_is_fetched() {
-    // 21 messages in the window; 11 mention the key or start with it.
+    // 21 messages in the window; 17 mention the key, the rest are other
+    // stores and unrelated noise.
     let mut app = app_with(5);
-    assert!(text(app.timeline(&request("store", "1042"))).contains(" | 21 messages"));
-    assert!(text(app.timeline(&request("searched", "1042"))).contains(" | 11 messages"));
+    let page = text(app.timeline(&request("store", "1042")));
+    assert!(page.contains(" | 17 messages"), "{page}");
+    let lag = text(app.messages(&MessagesRequest {
+        handle: &handle(&page),
+        contains: Some("queue lag"),
+        ..MessagesRequest::default()
+    }));
+    assert_eq!(lag, "no messages match");
 }
 
 #[test]

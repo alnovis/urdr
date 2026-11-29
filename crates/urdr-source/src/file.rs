@@ -100,7 +100,7 @@ fn select(messages: Vec<Message>, request: &Request) -> Result<Vec<Message>, Fet
     let found: Vec<Message> = messages
         .into_iter()
         .filter(|m| m.time >= request.from && m.time < request.to)
-        .filter(|m| request.terms.is_empty() || request.terms.iter().any(|t| mentions(m, t)))
+        .filter(|m| matches(m, &request.terms))
         .collect();
     if found.len() > request.max_messages {
         return Err(FetchError::TooMany {
@@ -109,6 +109,12 @@ fn select(messages: Vec<Message>, request: &Request) -> Result<Vec<Message>, Fet
         });
     }
     Ok(found)
+}
+
+/// Whether a message mentions one of `terms`, or any message when there are
+/// none: the coarse match a backend makes, which the file source repeats.
+pub fn matches(message: &Message, terms: &[Term]) -> bool {
+    terms.is_empty() || terms.iter().any(|t| mentions(message, t))
 }
 
 /// A coarse match, as a backend would do it: a prefix is looked for anywhere.
