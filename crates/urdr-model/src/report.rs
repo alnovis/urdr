@@ -13,11 +13,12 @@ pub struct Report<T> {
     pub services: Vec<ServiceCount<T>>,
 }
 
-/// A row of the trace: its identity values by group name and the messages
-/// that belong to it, by position in the sorted batch.
+/// A row of the trace: the group values of the message that created it (its
+/// identity is the subset named by the profile's `row.identity`) and the
+/// messages that belong to it, by position in the sorted batch.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row<T> {
-    pub identity: BTreeMap<String, T>,
+    pub values: BTreeMap<String, T>,
     pub messages: Vec<ExternalId>,
 }
 
@@ -39,9 +40,9 @@ impl<T> Report<T> {
 
 impl<T> Row<T> {
     fn map<U>(self, f: &mut impl FnMut(T) -> U) -> Row<U> {
-        let Row { identity, messages } = self;
+        let Row { values, messages } = self;
         Row {
-            identity: identity
+            values: values
                 .into_iter()
                 .map(|(group, value)| (group, f(value)))
                 .collect(),
@@ -68,7 +69,7 @@ mod tests {
     fn map_changes_texts_only() {
         let report = Report {
             rows: vec![Row {
-                identity: BTreeMap::from([("seq".to_string(), "418")]),
+                values: BTreeMap::from([("seq".to_string(), "418")]),
                 messages: vec![ExternalId::from_position(0), ExternalId::from_position(4)],
             }],
             services: vec![ServiceCount {
@@ -77,7 +78,7 @@ mod tests {
             }],
         };
         let mapped = report.map(|s| s.to_uppercase());
-        assert_eq!(mapped.rows[0].identity["seq"], "418");
+        assert_eq!(mapped.rows[0].values["seq"], "418");
         assert_eq!(
             mapped.rows[0].messages,
             [ExternalId::from_position(0), ExternalId::from_position(4)]

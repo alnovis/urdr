@@ -24,7 +24,7 @@ frozen (see "Validation").
 | Payload type | `type` on a rule, fixed or `{group}`; `schema`, `encoding`; group `payload` | Which schema message the payload is; never guessed (obfuscation.md, "Schema-described payloads") |
 | Field categories | `[categories]`, path -> category | Categories for structured fields in any format, names and addresses included |
 | Repeated sub-matches | `each = { group, match }`, `label` template with groups, `category` | One message yields one event per item of a list |
-| Row identity | `identity`, `required`; a value absent on either side matches any | Events attach to rows by values of named groups |
+| Row identity | `identity`, `required`; a value absent on either side matches any, but the two sides must share at least one value | Events attach to rows by values of named groups; `int` groups compare as numbers (`0418` is `418`) |
 | Backfill | `backfill` | Missing identity values of a row taken from attached entity matches |
 | Row filters | `filters`, optional `filter_search` | Exposed as a tool parameter; `filter_search` pushes the filter into the source query (sources.md) |
 | Stages | `stages` | Expected order of services; used by `missing` and `latency` |
@@ -32,6 +32,10 @@ frozen (see "Validation").
 | Row links | `correlate` | Which token categories are reported across rows |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
+
+A message is tried against the rules in profile order, and the first rule
+that applies decides what the message is; put specific rules before general
+ones.
 
 Fixed engine rule, not configured: when several rows share an identity, a
 `passed` event goes to the first one, a `rejected` event to the last one
