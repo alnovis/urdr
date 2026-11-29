@@ -740,8 +740,6 @@ version = "0.1.0"
 dependencies = [
  "getrandom",
  "hmac",
- "regex",
- "serde_json",
  "sha2",
  "urdr-config",
  "urdr-model",

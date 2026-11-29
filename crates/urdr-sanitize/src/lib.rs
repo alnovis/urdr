@@ -5,5 +5,7 @@
 //! Depends on `urdr-model` and `urdr-config`. Must not depend on
 //! `urdr-engine`, `urdr-source` or `urdr-render`.
 
-pub mod sanitize;
+pub mod canonical;
+pub mod checksum;
+pub mod safe;
 pub mod token;

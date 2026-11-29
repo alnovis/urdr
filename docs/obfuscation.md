@@ -166,7 +166,8 @@ The core ships algorithms, not national identifiers. A config category picks
 one:
 
 - `luhn`;
-- `mod97`;
+- `mod97`: ISO 7064 mod 97-10 as IBAN uses it: letters and digits, the
+  first four moved to the end, letters counted as 10 to 35, remainder 1;
 - `weighted`: a list of steps, one per check position. A step multiplies
   the digits from the first by its `weights`, takes the sum modulo
   `modulus`, maps it through `remap`, and compares it with the number at
@@ -191,7 +192,8 @@ checksum = { weighted = [
 This covers most national ID schemes with numeric check digits; a check
 position that is not a digit (`X` in ISBN-10) cannot be expressed.
 
-A checksum works on the digits of the value, whatever its `canonical`. The
+A checksum works on the digits of the value (`mod97` on its letters and
+digits), whatever its `canonical`. The
 value is the named group `value` of the category's regex when it has one,
 else the whole match: `regex = 'TAX\s*(?P<value>\d{10})'` requires the word
 nearby, and only the number is checked, canonicalized and tokenized, so
