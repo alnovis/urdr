@@ -43,19 +43,18 @@ key = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 example = "6f1c2a3e-cc0e-11f0-9f3a-0242ac120007"
 search = [{ field = "demo.order.id", equals = "{key}" }, { contains = "{key}" }]
 expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 50 }
-
-[row]
-identity = ["order"]
-create = "origin"
-
 stages = ["checkout", "email", "accounting", "fraud-detection"]
-
+layout = ["rows", "trace", "checks", "services"]
 allow = [
   "trace_id", "demo.order.id", "demo.shipping.tracking.id",
   "demo.payment.transaction.id", "cardType",
   "OrderResult.orderId", "OrderResult.items[].item.productId",
   "OrderResult.items[].item.quantity",
 ]
+
+[row]
+identity = ["order"]
+create = "origin"
 
 [categories]
 "OrderResult.shippingAddress.streetAddress" = "address"
@@ -169,8 +168,6 @@ value = "{total} {currency}"
 title = "Tracking"
 value = "{tracking}"
 default = "-"
-
-layout = ["rows", "trace", "checks", "services"]
 ```
 
 The shipping address is not allowed, but it has a category: instead of being

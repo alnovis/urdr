@@ -3,3 +3,8 @@
 //!
 //! Depends on `urdr-model`. Must not depend on `urdr-source` or any network
 //! crate.
+
+pub mod pattern;
+pub mod profile;
+pub mod source;
+pub mod template;

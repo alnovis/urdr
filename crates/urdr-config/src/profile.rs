@@ -1,0 +1,505 @@
+//! Profile schema and validation (docs/profiles.md), as far as the store
+//! profile needs; mechanisms of other domains are added with their engine
+//! code. Error texts quote the profile, never log data.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::pattern;
+use crate::template::placeholders;
+
+/// The key itself, which every template may use and which never needs a type.
+const KEY: &str = "key";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub key: String,
+    pub example: String,
+    pub key_category: Option<String>,
+    #[serde(default)]
+    pub search: Vec<Search>,
+    #[serde(default)]
+    pub stages: Vec<String>,
+    #[serde(default)]
+    pub correlate: Vec<String>,
+    #[serde(default)]
+    pub links: Vec<Link>,
+    #[serde(default)]
+    pub layout: Vec<Section>,
+    pub entity: Option<Entity>,
+    #[serde(default)]
+    pub row: RowConfig,
+    #[serde(default)]
+    pub types: BTreeMap<String, GroupType>,
+    #[serde(default, rename = "rule")]
+    pub rules: Vec<Rule>,
+    #[serde(default, rename = "check")]
+    pub checks: Vec<Check>,
+    #[serde(default, rename = "column")]
+    pub columns: Vec<Column>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Search {
+    Contains(String),
+    Prefix(String),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub group: String,
+    pub profile: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Section {
+    Rows,
+    Trace,
+    RowLinks,
+    Checks,
+    Services,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Entity {
+    pub pattern: String,
+    pub boundary: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RowConfig {
+    #[serde(default)]
+    pub identity: Vec<String>,
+    #[serde(default)]
+    pub required: Vec<String>,
+    #[serde(default)]
+    pub create: Create,
+    #[serde(default)]
+    pub backfill: Vec<String>,
+    #[serde(default)]
+    pub filters: Vec<String>,
+    #[serde(default)]
+    pub filter_search: BTreeMap<String, Search>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Create {
+    Origin,
+    #[default]
+    Mention,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum GroupType {
+    Simple(SimpleType),
+    Category(CategoryType),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SimpleType {
+    Int,
+    Decimal,
+    Text,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CategoryType {
+    pub category: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    pub service: Option<String>,
+    #[serde(rename = "match")]
+    pub pattern: String,
+    pub role: Option<Role>,
+    /// Extra regexes with one capture group, first match anywhere in the text.
+    #[serde(default)]
+    pub fields: BTreeMap<String, String>,
+    pub bind: Option<Bind>,
+    pub outcome: Option<Outcome>,
+    pub label: Option<String>,
+    pub category: Option<String>,
+    pub each: Option<Each>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Origin,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Bind {
+    Follows,
+    Group,
+    Entity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Passed,
+    Rejected,
+    Note,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Each {
+    pub group: String,
+    #[serde(rename = "match")]
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Check {
+    Duplicate {
+        value: String,
+        group_by: Option<String>,
+        #[serde(default)]
+        compare: Vec<String>,
+        title: Option<String>,
+    },
+    Gaps {
+        value: String,
+        group_by: Option<String>,
+        title: Option<String>,
+    },
+    Category {
+        category: String,
+        title: Option<String>,
+    },
+    Missing {
+        from: String,
+        to: String,
+        title: Option<String>,
+    },
+    Latency {
+        from: String,
+        to: String,
+        max: Delay,
+        title: Option<String>,
+    },
+}
+
+/// A duration written as `500ms`, `5s` or `2m`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct Delay(pub Duration);
+
+impl TryFrom<String> for Delay {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        let split = text
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(text.len());
+        let (number, unit) = text.split_at(split);
+        let number: u64 = number
+            .parse()
+            .map_err(|_| format!("delay '{text}': expected a number and ms, s or m"))?;
+        let duration = match unit {
+            "ms" => Duration::from_millis(number),
+            "s" => Duration::from_secs(number),
+            "m" => Duration::from_secs(number * 60),
+            _ => return Err(format!("delay '{text}': expected a number and ms, s or m")),
+        };
+        Ok(Self(duration))
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Column {
+    pub title: String,
+    pub value: String,
+    pub default: Option<String>,
+    pub format: Option<Format>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Enum(BTreeMap<String, String>),
+    Money(u8),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProfileError {
+    #[error("{0}")]
+    Toml(String),
+    #[error("{}", .0.join("\n"))]
+    Invalid(Vec<String>),
+}
+
+impl Profile {
+    /// Parses and validates; every problem found is reported at once.
+    pub fn from_toml(text: &str) -> Result<Self, ProfileError> {
+        let profile: Profile =
+            toml::from_str(text).map_err(|e| ProfileError::Toml(e.to_string()))?;
+        let problems = profile.problems();
+        if problems.is_empty() {
+            Ok(profile)
+        } else {
+            Err(ProfileError::Invalid(problems))
+        }
+    }
+
+    fn problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        let mut defined: BTreeSet<String> = BTreeSet::from([KEY.to_string()]);
+
+        match pattern::compile(&self.key) {
+            Ok(key) if !key.is_match(&self.example) => problems.push(format!(
+                "example '{}' does not match key '{}'",
+                self.example, self.key
+            )),
+            Ok(_) => {}
+            Err(e) => problems.push(format!("key: {e}")),
+        }
+        if let Some(entity) = &self.entity {
+            let pattern = entity
+                .pattern
+                .replace("{key}", &regex::escape(&self.example));
+            names_of(&pattern, "entity.pattern", &mut defined, &mut problems);
+            if let Some(boundary) = &entity.boundary {
+                if let Err(e) = pattern::compile(boundary) {
+                    problems.push(format!("entity.boundary: {e}"));
+                }
+            }
+        }
+        for (i, rule) in self.rules.iter().enumerate() {
+            let at = format!("rule {}", i + 1);
+            names_of(
+                &rule.pattern,
+                &format!("{at} match"),
+                &mut defined,
+                &mut problems,
+            );
+            for (name, field) in &rule.fields {
+                match pattern::compile(field) {
+                    Ok(regex) if regex.captures_len() != 2 => problems.push(format!(
+                        "{at} fields.{name}: needs exactly one capture group"
+                    )),
+                    Ok(_) => {}
+                    Err(e) => problems.push(format!("{at} fields.{name}: {e}")),
+                }
+                defined.insert(name.clone());
+            }
+            if let Some(each) = &rule.each {
+                let in_match = pattern::compile(&rule.pattern)
+                    .map(|r| r.capture_names().flatten().any(|n| n == each.group))
+                    .unwrap_or(true);
+                if !in_match {
+                    problems.push(format!(
+                        "{at} each.group '{}' is not a group of its match",
+                        each.group
+                    ));
+                }
+                names_of(
+                    &each.pattern,
+                    &format!("{at} each.match"),
+                    &mut defined,
+                    &mut problems,
+                );
+            }
+        }
+
+        for (place, group) in self.groups_in_output() {
+            if group == KEY {
+                continue;
+            }
+            if !defined.contains(&group) {
+                problems.push(format!(
+                    "{place}: group '{group}' is not defined by any pattern"
+                ));
+            } else if !self.types.contains_key(&group) {
+                problems.push(format!(
+                    "{place}: group '{group}' reaches output without a type in [types] \
+                     (int, decimal, text or {{ category = ... }})"
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Groups whose values reach output: label and column templates and the
+    /// values checks print (profiles.md, "Group values in output").
+    fn groups_in_output(&self) -> Vec<(String, String)> {
+        let mut found = Vec::new();
+        for (i, rule) in self.rules.iter().enumerate() {
+            if let Some(label) = &rule.label {
+                for name in placeholders(label) {
+                    found.push((format!("rule {} label", i + 1), name.to_string()));
+                }
+            }
+        }
+        for column in &self.columns {
+            for name in placeholders(&column.value) {
+                found.push((format!("column '{}'", column.title), name.to_string()));
+            }
+        }
+        for (i, check) in self.checks.iter().enumerate() {
+            let at = format!("check {}", i + 1);
+            let (value, group_by) = match check {
+                Check::Duplicate {
+                    value, group_by, ..
+                }
+                | Check::Gaps {
+                    value, group_by, ..
+                } => (value, group_by),
+                _ => continue,
+            };
+            found.push((at.clone(), value.clone()));
+            if let Some(group) = group_by {
+                found.push((at, group.clone()));
+            }
+        }
+        found
+    }
+}
+
+/// Compiles `pattern` and adds its named groups to `defined`.
+fn names_of(
+    pattern: &str,
+    place: &str,
+    defined: &mut BTreeSet<String>,
+    problems: &mut Vec<String>,
+) {
+    match pattern::compile(pattern) {
+        Ok(regex) => defined.extend(regex.capture_names().flatten().map(str::to_string)),
+        Err(e) => problems.push(format!("{place}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The store profile exactly as docs/profiles.md shows it.
+    fn store_profile() -> String {
+        let docs = include_str!("../../../docs/profiles.md");
+        let section = &docs[docs.find("## Example: orders of one store").unwrap()..];
+        let start = section.find("```toml\n").unwrap() + "```toml\n".len();
+        let end = start + section[start..].find("\n```").unwrap();
+        section[start..end].to_string()
+    }
+
+    fn problems(text: &str) -> Vec<String> {
+        match Profile::from_toml(text) {
+            Ok(_) => Vec::new(),
+            Err(ProfileError::Invalid(problems)) => problems,
+            Err(e) => vec![e.to_string()],
+        }
+    }
+
+    #[test]
+    fn store_profile_of_the_docs_is_valid() {
+        let profile = Profile::from_toml(&store_profile()).unwrap();
+        assert_eq!(profile.rules.len(), 5);
+        assert_eq!(profile.checks.len(), 5);
+        assert_eq!(profile.row.create, Create::Origin);
+        assert_eq!(profile.stages, ["order-api", "dedup-worker", "ledger-etl"]);
+        assert_eq!(
+            profile.layout,
+            [
+                Section::Rows,
+                Section::Trace,
+                Section::RowLinks,
+                Section::Checks,
+                Section::Services
+            ]
+        );
+        let Check::Latency { max, .. } = &profile.checks[4] else {
+            panic!("latency check expected");
+        };
+        assert_eq!(max.0, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn unknown_field_is_refused() {
+        let text = store_profile().replacen("[row]", "[row]\nidentiy = [\"seq\"]", 1);
+        let found = problems(&text);
+        assert!(found[0].contains("unknown field `identiy`"), "{found:?}");
+    }
+
+    #[test]
+    fn bad_regex_and_wrong_example_are_reported_together() {
+        let text = store_profile()
+            .replacen("example = \"1042\"", "example = \"10a2\"", 1)
+            .replacen("'^Store state not found'", "'^Store (state'", 1);
+        let found = problems(&text);
+        assert!(
+            found
+                .iter()
+                .any(|p| p.starts_with("example '10a2' does not match")),
+            "{found:?}"
+        );
+        assert!(
+            found.iter().any(|p| p.starts_with("rule 2 match:")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn untyped_group_in_a_label_is_refused() {
+        let text = store_profile().replacen("detail = \"text\"\n", "", 1);
+        assert_eq!(
+            problems(&text),
+            [
+                "rule 3 label: group 'detail' reaches output without a type in [types] \
+              (int, decimal, text or { category = ... })"
+            ]
+        );
+    }
+
+    #[test]
+    fn undefined_group_in_a_column_is_refused() {
+        let text = store_profile().replacen("value = \"{till}\"", "value = \"{tll}\"", 1);
+        assert_eq!(
+            problems(&text),
+            ["column 'Till': group 'tll' is not defined by any pattern"]
+        );
+    }
+
+    #[test]
+    fn field_regex_needs_one_group() {
+        let text =
+            store_profile().replacen(r#"'(?m)^total: "?(\d+)'"#, r#"'(?m)^total: "?\d+'"#, 1);
+        assert_eq!(
+            problems(&text),
+            ["rule 1 fields.total: needs exactly one capture group"]
+        );
+    }
+
+    #[test]
+    fn delays_parse() {
+        assert_eq!(
+            Delay::try_from("500ms".to_string()).unwrap().0,
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            Delay::try_from("2m".to_string()).unwrap().0,
+            Duration::from_secs(120)
+        );
+        assert!(Delay::try_from("5".to_string()).is_err());
+        assert!(Delay::try_from("s".to_string()).is_err());
+        assert!(Delay::try_from("1h".to_string()).is_err());
+    }
+}

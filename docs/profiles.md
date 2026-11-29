@@ -102,6 +102,10 @@ receipt number within a till.
 key = '^\d{1,20}$'
 example = "1042"
 search = [{ contains = "{key}" }, { prefix = "{key}_" }]
+stages = ["order-api", "dedup-worker", "ledger-etl"]
+correlate = ["email", "phone"]
+links = [{ group = "payment_id", profile = "payments" }]
+layout = ["rows", "trace", "row_links", "checks", "services"]
 
 [entity]
 pattern = '{key}_(?P<till>\d+)_(?P<seq>\d+)'
@@ -114,10 +118,6 @@ create = "origin"
 backfill = ["till"]
 filters = ["till"]
 filter_search = { till = { prefix = "{key}_{till}_" } }
-
-stages = ["order-api", "dedup-worker", "ledger-etl"]
-correlate = ["email", "phone"]
-links = [{ group = "payment_id", profile = "payments" }]
 
 [types]
 seq = "int"
@@ -215,9 +215,10 @@ format.money = 2
 [[column]]
 title = "Order ID"
 value = "{key}_{till}_{seq}"
-
-layout = ["rows", "trace", "row_links", "checks", "services"]
 ```
+
+Top-level keys come before the first table: in TOML a key after `[row]` or
+`[[column]]` belongs to that table.
 
 A template that refers to a missing value yields an empty cell. Group values
 reach labels and columns only through their types (see "Group values in
