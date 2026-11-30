@@ -775,3 +775,127 @@ fn a_key_outside_the_profile_format_is_refused_without_echo() {
         "key does not match the format of the profile"
     );
 }
+
+/// The test profile with an expansion by the `trace` field and a payment
+/// rule bound by it.
+fn expand_profile(create: &str) -> Profile {
+    let text = PROFILE.replace("create = \"origin\"", create).replacen(
+        "[entity]",
+        "expand = { field = \"trace\", match = '^[0-9a-f]{4}$' }\n\n[entity]",
+        1,
+    );
+    Profile::from_toml(&format!(
+        "{text}{}",
+        r#"
+[[rule]]
+service = "payment"
+match = '^Charged'
+bind = "expand"
+outcome = "passed"
+label = "charged"
+"#
+    ))
+    .unwrap()
+}
+
+fn traced(mut message: Message, trace: &str) -> Message {
+    message.fields.insert("trace".into(), trace.into());
+    message
+}
+
+#[test]
+fn expansion_values_come_from_row_messages_and_must_match() {
+    let profile = expand_profile("create = \"origin\"");
+    let engine = Engine::new(&profile, "1042").unwrap();
+    let expansion = engine.expansion(vec![
+        traced(order("01", Some("7"), "418"), "aaaa"),
+        traced(order("02", Some("8"), "419"), "bbbb"),
+        traced(message("03", "ledger-etl", "Stored receipt 418"), "XYZ!"),
+        // In no row: its value is not taken.
+        traced(message("04", "payment", "Charged"), "cccc"),
+    ]);
+    assert_eq!(
+        expansion,
+        Expansion {
+            values: vec!["aaaa".into(), "bbbb".into()],
+            skipped: 1,
+        }
+    );
+}
+
+#[test]
+fn an_expand_event_joins_the_row_that_carries_its_value() {
+    let profile = expand_profile("create = \"origin\"");
+    let report = run(
+        &profile,
+        vec![
+            traced(order("01", Some("7"), "418"), "aaaa"),
+            traced(order("02", Some("8"), "419"), "bbbb"),
+            traced(message("03", "payment", "Charged"), "bbbb"),
+            traced(message("04", "payment", "Charged"), "dddd"),
+        ],
+    );
+    assert_eq!(
+        events(&report),
+        [Vec::<String>::new(), vec!["m3 passed charged".to_string()]]
+    );
+    let unattached: Vec<String> = report.unattached.iter().map(describe).collect();
+    assert_eq!(unattached, ["m4 passed charged"]);
+}
+
+#[test]
+fn a_shared_or_doubtful_value_makes_the_event_ambiguous() {
+    let profile = expand_profile("create = \"origin\"");
+    let shared = run(
+        &profile,
+        vec![
+            traced(order("01", Some("7"), "418"), "aaaa"),
+            traced(order("02", Some("8"), "419"), "aaaa"),
+            traced(message("03", "payment", "Charged"), "aaaa"),
+        ],
+    );
+    assert_eq!(events(&shared)[0], ["m3 passed charged (ambiguous)"]);
+
+    // The value is carried only by a rejection that two rows of the same
+    // receipt made ambiguous: the payment it brings is doubtful too.
+    let doubtful = run(
+        &profile,
+        vec![
+            order("01", Some("7"), "418"),
+            order("02", Some("7"), "418"),
+            traced(
+                message("03", "dedup-worker", "order is deduplicated: 1042_7_418"),
+                "eeee",
+            ),
+            traced(message("04", "payment", "Charged"), "eeee"),
+        ],
+    );
+    let all: Vec<String> = events(&doubtful).concat();
+    assert!(
+        all.contains(&"m4 passed charged (ambiguous)".to_string()),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn expanded_messages_only_join_as_expand_events() {
+    let profile = expand_profile("create = \"mention\"");
+    let engine = Engine::new(&profile, "1042").unwrap();
+    let first = traced(message("01", "order-api", "accepted 1042_7_418"), "aaaa");
+    // From the expansion fetch: it mentions another receipt, which would
+    // make a row of its own if it came from the first fetch.
+    let other = traced(message("02", "order-api", "accepted 1042_9_500"), "aaaa");
+    let payment = traced(message("03", "payment", "Charged"), "aaaa");
+    let from_expansion = [other.clone(), payment.clone()];
+    let sorted = identify(vec![first, other, payment]);
+    let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+    let expanded: Vec<bool> = messages
+        .iter()
+        .map(|m| from_expansion.contains(m))
+        .collect();
+    let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
+    let report = engine.analyze(messages, inputs, &expanded);
+    assert_eq!(values(&report).len(), 1, "no row from an expanded message");
+    assert_eq!(events(&report), [vec!["m3 passed charged".to_string()]]);
+    assert_eq!(report.rows[0].messages.len(), 2);
+}

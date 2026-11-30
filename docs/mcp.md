@@ -123,7 +123,7 @@ only which sections appear.
 The header ends with what the fetch did that changes how to read the
 result, one `notice:` line each from fixed templates (sources.md,
 "Notices"): a field search sent as text, a full page, messages outside the
-window.
+window, and what an expansion did (sources.md, "Expansion").
 
 ### Budget
 

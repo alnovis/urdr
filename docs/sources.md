@@ -65,16 +65,44 @@ order is the trace. A profile can ask for a second fetch:
 expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
 ```
 
-- Values are taken only from messages the profile matched in the first fetch,
-  deduplicated, and each must match `match`. They come from log data and go
-  into a query, so this regex does for them what the `key` regex does for
-  keys; a value that fails is skipped and counted.
+- Values are taken only from the messages of rows after a first pass of the
+  engine (origins, events, mentions; not unattached events), read as a
+  field search reads them, deduplicated, and each must match `match` whole.
+  They come from log data and go into a query, so this regex does for them
+  what the `key` regex does for keys; a value that fails is skipped and
+  counted.
+- More than `max_values` values stop the expansion with a notice, never a
+  silent cut by taking the first ones.
 - The second fetch asks for messages whose field equals any of the values,
-  in batches, in the same window. It counts toward `max_messages`; more than
-  `max_values` values stop the expansion with a notice, never a silent cut.
-- One level only: messages from the second fetch are not expanded again.
-- The header says what happened: `expanded by trace_id: 12 values, 40
-  messages`.
+  50 values a request, in the same window, with paging, and with the
+  timeline's request budget. It is checked against its own condition (the
+  field equals one of the values), not the key's terms, which its messages
+  do not contain; messages the first fetch already has are dropped by their
+  internal id. `max_messages` counts both fetches, each message once.
+- Its messages only join rows: as events of rules with `bind = "expand"`.
+  They create no row, give no mention and are no event of another rule, so
+  the rows are those of the first pass, whose values were fetched. The
+  engine then runs once more on the merged messages; one level only, the
+  second fetch is not expanded again.
+- A source whose request carries no `{query}` (`sql`, or a request with
+  only `{key}`) has nowhere to put field terms and skips the expansion. A
+  later `{values}` placeholder for `sql` would pass the set as one array
+  parameter (`{values:Array(String)}` in ClickHouse) without splicing it
+  into the SQL.
+- A source with no field search (LogQL) searches the values as text; a
+  trace ID kept in labels then finds nothing, and the header says so.
+- The window is the first fetch's: a related message logged just after
+  `to` (a payment a second later) is not fetched. A later
+  `expand.margin` could widen the window for the second fetch only.
+
+The header says what happened, one `notice:` line:
+
+- `expanded by trace_id: 12 values, 40 messages`, with `; 3 values skipped
+  (no match)` when some were;
+- `expansion by trace_id used text search (source loki has no field
+  search): 12 values, 0 messages found`, instead of the field-search notice;
+- `expansion by trace_id stopped: 140 values > max_values 100`;
+- `expansion by trace_id skipped: source ch sends no {query}`.
 
 ## Limits
 

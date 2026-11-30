@@ -48,6 +48,8 @@ pub struct Engine<'p> {
     key: String,
     entity: Option<entity::Entity>,
     rules: Vec<rule::Rule>,
+    /// The expansion field and its `match`.
+    expand: Option<(String, regex::Regex)>,
 }
 
 pub(crate) struct RowState {
@@ -60,6 +62,30 @@ pub(crate) struct RowState {
     pub(crate) events: Vec<Event<Raw, ConfigText>>,
     /// The stage of each event message; other messages are at their service.
     pub(crate) stages: BTreeMap<ExternalId, String>,
+    /// Whether each message is bound to the row without doubt: the origin,
+    /// an event that is not `(ambiguous)`, a mention with one candidate row.
+    pub(crate) certain: BTreeMap<ExternalId, bool>,
+}
+
+impl RowState {
+    fn bind(&mut self, message: ExternalId, certain: bool) {
+        self.messages.push(message);
+        *self.certain.entry(message).or_insert(false) |= certain;
+    }
+}
+
+/// The values an expansion fetches by: valid ones, deduplicated and in
+/// order, and the number of other values of the field that failed `match`.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Expansion {
+    pub values: Vec<String>,
+    pub skipped: usize,
+}
+
+/// Rows and the events no row took, before trace and checks.
+struct Built {
+    rows: Vec<RowState>,
+    unattached: Vec<Event<Raw, ConfigText>>,
 }
 
 /// The row an event goes to, and whether the fixed rule had a real choice.
@@ -86,161 +112,102 @@ impl<'p> Engine<'p> {
                 .enumerate()
                 .map(|(i, r)| rule::Rule::new(i, r))
                 .collect::<Result<_, _>>()?,
+            expand: profile
+                .expand
+                .as_ref()
+                .map(|e| {
+                    pattern::compile(&e.pattern)
+                        .map(|regex| (e.field.to_string(), regex))
+                        .map_err(|err| EngineError::Pattern(format!("expand match: {err}")))
+                })
+                .transpose()?,
         })
+    }
+
+    /// The values to expand by: the expansion field of the messages the
+    /// rows hold, each matching `match` whole (sources.md, "Expansion").
+    pub fn expansion(&self, messages: Vec<Message>) -> Expansion {
+        let Some((field, _)) = &self.expand else {
+            return Expansion::default();
+        };
+        let sorted = identify(messages);
+        let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+        let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
+        let built = self.build(&messages, &inputs, &vec![false; messages.len()]);
+        let mut values = std::collections::BTreeSet::new();
+        let mut skipped = std::collections::BTreeSet::new();
+        for row in &built.rows {
+            for id in &row.messages {
+                let message = messages[id.position()];
+                match (self.expansion_value(message), message.field_text(field)) {
+                    (Some(value), _) => {
+                        values.insert(value);
+                    }
+                    (None, Some(other)) => {
+                        skipped.insert(other);
+                    }
+                    (None, None) => {}
+                }
+            }
+        }
+        Expansion {
+            values: values.into_iter().collect(),
+            skipped: skipped.len(),
+        }
+    }
+
+    /// A message's expansion value when it matches `match` whole.
+    fn expansion_value(&self, message: &Message) -> Option<String> {
+        let (field, regex) = self.expand.as_ref()?;
+        let value = message.field_text(field)?;
+        let whole = regex
+            .find(&value)
+            .is_some_and(|m| m.start() == 0 && m.end() == value.len());
+        whole.then_some(value)
     }
 
     /// The report for messages in any order. They are sorted by time and
     /// internal id first, and positions in that order are their ids. Rules
     /// and mentions see the text after the Unicode step, cut to
-    /// `MATCH_LIMIT`. Then three passes: rows, events, and the plain mentions
-    /// of rows, so an event logged before its row (clock skew) still finds it.
+    /// `MATCH_LIMIT`. Then four passes: rows, events, the plain mentions of
+    /// rows, so an event logged before its row (clock skew) still finds it,
+    /// and the events bound by expansion value, once the rows hold all
+    /// their messages.
     pub fn run(&self, messages: Vec<Message>) -> Report<Raw, ConfigText> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
-        self.analyze(messages, inputs)
+        let expanded = vec![false; messages.len()];
+        self.analyze(messages, inputs, &expanded)
     }
 
     /// Messages already in the order of `identify`, each with its decoded
     /// text and fields: the trees the app built once for both lanes.
+    /// `expanded` marks the messages of an expansion fetch: they only join
+    /// rows as `bind = "expand"` events, never create a row or a mention.
     pub fn run_sorted(
         &self,
         messages: &[&Message],
         texts: Vec<Tree<NormText>>,
         fields: Vec<Tree<NormText>>,
+        expanded: &[bool],
     ) -> Report<Raw, ConfigText> {
         let inputs: Vec<Input> = messages
             .iter()
             .zip(texts.into_iter().zip(fields))
             .map(|(m, trees)| Input::new(m, Some(trees)))
             .collect();
-        self.analyze(messages.to_vec(), inputs)
+        self.analyze(messages.to_vec(), inputs, expanded)
     }
 
-    fn analyze(&self, messages: Vec<&Message>, inputs: Vec<Input>) -> Report<Raw, ConfigText> {
+    fn analyze(
+        &self,
+        messages: Vec<&Message>,
+        inputs: Vec<Input>,
+        expanded: &[bool],
+    ) -> Report<Raw, ConfigText> {
         let cut = inputs.iter().filter(|i| i.cut()).count();
-        let matched: Vec<Option<(usize, Groups)>> =
-            inputs.iter().map(|i| self.first_rule(i)).collect();
-        let mentions: Vec<Vec<Groups>> = inputs
-            .iter()
-            .map(|i| {
-                self.entity
-                    .as_ref()
-                    .map(|e| e.mentions(i.text()))
-                    .unwrap_or_default()
-            })
-            .collect();
-        let mut classified = vec![false; messages.len()];
-
-        let mut rows: Vec<RowState> = Vec::new();
-        for (index, message) in messages.iter().enumerate() {
-            let (created, stage): (Vec<&Groups>, &str) = match self.profile.row.create {
-                Create::Origin => match &matched[index] {
-                    Some((rule, groups)) if self.rules[*rule].origin => (
-                        vec![groups],
-                        self.profile.rules[*rule]
-                            .stage
-                            .as_deref()
-                            .unwrap_or(&message.service),
-                    ),
-                    _ => (Vec::new(), &message.service),
-                },
-                Create::Mention => (mentions[index].iter().collect(), &message.service),
-            };
-            for values in created {
-                let known = self.profile.row.create == Create::Mention
-                    && rows.iter().any(|r| self.same(&r.values, values));
-                if self.complete(values) && !known {
-                    classified[index] = true;
-                    rows.push(RowState {
-                        values: values.clone(),
-                        start: message.time,
-                        origin: ExternalId::from_position(index),
-                        origin_stage: stage.to_string(),
-                        messages: vec![ExternalId::from_position(index)],
-                        events: Vec::new(),
-                        stages: BTreeMap::new(),
-                    });
-                }
-            }
-        }
-
-        let mut unattached = Vec::new();
-        for (index, message) in messages.iter().enumerate() {
-            let Some((rule_index, groups)) = &matched[index] else {
-                continue;
-            };
-            let config = &self.profile.rules[*rule_index];
-            let (Some(bind), Some(outcome)) = (config.bind, config.outcome) else {
-                continue;
-            };
-            classified[index] = true;
-            let outcome = outcome_of(outcome);
-            let targets: Vec<(Target, Groups)> = match bind {
-                Bind::Follows => vec![(follows(&rows, message.time), groups.clone())],
-                Bind::Group => vec![(
-                    self.choose(&rows, groups, outcome, message.time),
-                    groups.clone(),
-                )],
-                Bind::Entity => {
-                    let mut targets = Vec::new();
-                    for mention in distinct(&mentions[index]) {
-                        let target = self.choose(&rows, mention, outcome, message.time);
-                        if let Some((row, _)) = target {
-                            self.backfill(&mut rows[row], mention);
-                        }
-                        let mut event_groups = mention.clone();
-                        event_groups.extend(groups.clone());
-                        targets.push((target, event_groups));
-                    }
-                    if targets.is_empty() {
-                        targets.push((None, groups.clone()));
-                    }
-                    targets
-                }
-            };
-            for (target, event_groups) in targets {
-                for item in self.rules[*rule_index].items(&event_groups) {
-                    let event = Event {
-                        message: ExternalId::from_position(index),
-                        outcome,
-                        label: self.label(config, &item),
-                        category: config.category.clone(),
-                        ambiguous: target.is_some_and(|(_, ambiguous)| ambiguous),
-                    };
-                    match target {
-                        Some((row, _)) => {
-                            let stage = config
-                                .stage
-                                .clone()
-                                .unwrap_or_else(|| message.service.to_string());
-                            rows[row].stages.insert(event.message, stage);
-                            rows[row].messages.push(event.message);
-                            rows[row].events.push(event);
-                        }
-                        None => unattached.push(event),
-                    }
-                }
-            }
-        }
-
-        // A message no rule classified still belongs to the row it mentions,
-        // chosen as for a passed event: `-` in the trace means no log line.
-        for (index, message) in messages.iter().enumerate() {
-            if classified[index] {
-                continue;
-            }
-            for mention in distinct(&mentions[index]) {
-                if let Some((row, _)) = self.choose(&rows, mention, Outcome::Passed, message.time) {
-                    rows[row].messages.push(ExternalId::from_position(index));
-                }
-            }
-        }
-        for row in &mut rows {
-            row.messages.sort();
-            row.messages.dedup();
-        }
-
+        let Built { rows, unattached } = self.build(&messages, &inputs, expanded);
         let columns = trace::columns(&rows, &self.profile.stages, &messages);
         Report {
             header: Header {
@@ -268,6 +235,210 @@ impl<'p> Engine<'p> {
                 .collect(),
             unattached,
             services: service_counts(&messages),
+        }
+    }
+
+    fn build(&self, messages: &[&Message], inputs: &[Input], expanded: &[bool]) -> Built {
+        let matched: Vec<Option<(usize, Groups)>> =
+            inputs.iter().map(|i| self.first_rule(i)).collect();
+        let mentions: Vec<Vec<Groups>> = inputs
+            .iter()
+            .map(|i| {
+                self.entity
+                    .as_ref()
+                    .map(|e| e.mentions(i.text()))
+                    .unwrap_or_default()
+            })
+            .collect();
+        let mut classified = vec![false; messages.len()];
+
+        let mut rows: Vec<RowState> = Vec::new();
+        for (index, message) in messages.iter().enumerate() {
+            if expanded[index] {
+                continue;
+            }
+            let (created, stage): (Vec<&Groups>, &str) = match self.profile.row.create {
+                Create::Origin => match &matched[index] {
+                    Some((rule, groups)) if self.rules[*rule].origin => (
+                        vec![groups],
+                        self.profile.rules[*rule]
+                            .stage
+                            .as_deref()
+                            .unwrap_or(&message.service),
+                    ),
+                    _ => (Vec::new(), &message.service),
+                },
+                Create::Mention => (mentions[index].iter().collect(), &message.service),
+            };
+            for values in created {
+                let known = self.profile.row.create == Create::Mention
+                    && rows.iter().any(|r| self.same(&r.values, values));
+                if self.complete(values) && !known {
+                    classified[index] = true;
+                    rows.push(RowState {
+                        values: values.clone(),
+                        start: message.time,
+                        origin: ExternalId::from_position(index),
+                        origin_stage: stage.to_string(),
+                        messages: vec![ExternalId::from_position(index)],
+                        events: Vec::new(),
+                        stages: BTreeMap::new(),
+                        certain: BTreeMap::from([(ExternalId::from_position(index), true)]),
+                    });
+                }
+            }
+        }
+
+        let mut unattached = Vec::new();
+        let mut by_expansion = Vec::new();
+        for (index, message) in messages.iter().enumerate() {
+            let Some((rule_index, groups)) = &matched[index] else {
+                continue;
+            };
+            let config = &self.profile.rules[*rule_index];
+            let (Some(bind), Some(outcome)) = (config.bind, config.outcome) else {
+                continue;
+            };
+            if bind == Bind::Expand {
+                classified[index] = true;
+                by_expansion.push(index);
+                continue;
+            }
+            if expanded[index] {
+                continue;
+            }
+            classified[index] = true;
+            let outcome = outcome_of(outcome);
+            let targets: Vec<(Target, Groups)> = match bind {
+                Bind::Expand => unreachable!("bound in the last pass"),
+                Bind::Follows => vec![(follows(&rows, message.time), groups.clone())],
+                Bind::Group => vec![(
+                    self.choose(&rows, groups, outcome, message.time),
+                    groups.clone(),
+                )],
+                Bind::Entity => {
+                    let mut targets = Vec::new();
+                    for mention in distinct(&mentions[index]) {
+                        let target = self.choose(&rows, mention, outcome, message.time);
+                        if let Some((row, _)) = target {
+                            self.backfill(&mut rows[row], mention);
+                        }
+                        let mut event_groups = mention.clone();
+                        event_groups.extend(groups.clone());
+                        targets.push((target, event_groups));
+                    }
+                    if targets.is_empty() {
+                        targets.push((None, groups.clone()));
+                    }
+                    targets
+                }
+            };
+            self.place(
+                &mut rows,
+                &mut unattached,
+                index,
+                message,
+                *rule_index,
+                targets,
+            );
+        }
+
+        // A message no rule classified still belongs to the row it mentions,
+        // chosen as for a passed event: `-` in the trace means no log line.
+        for (index, message) in messages.iter().enumerate() {
+            if classified[index] || expanded[index] {
+                continue;
+            }
+            for mention in distinct(&mentions[index]) {
+                if let Some((row, ambiguous)) =
+                    self.choose(&rows, mention, Outcome::Passed, message.time)
+                {
+                    rows[row].bind(ExternalId::from_position(index), !ambiguous);
+                }
+            }
+        }
+
+        // Events bound by expansion value, now that rows hold all their
+        // messages. A value several rows carry, or one a row holds only
+        // through doubtful bindings, makes the event `(ambiguous)`.
+        let mut carriers: BTreeMap<String, Vec<(usize, bool)>> = BTreeMap::new();
+        for (row_index, row) in rows.iter().enumerate() {
+            let mut values: BTreeMap<String, bool> = BTreeMap::new();
+            for (id, certain) in &row.certain {
+                if let Some(value) = self.expansion_value(messages[id.position()]) {
+                    *values.entry(value).or_insert(false) |= certain;
+                }
+            }
+            for (value, certain) in values {
+                carriers
+                    .entry(value)
+                    .or_default()
+                    .push((row_index, certain));
+            }
+        }
+        for index in by_expansion {
+            let Some((rule_index, groups)) = &matched[index] else {
+                continue;
+            };
+            let target = self
+                .expansion_value(messages[index])
+                .and_then(|value| carriers.get(&value))
+                .map(|rows| (rows[0].0, rows.len() > 1 || !rows[0].1));
+            let targets = vec![(target, groups.clone())];
+            self.place(
+                &mut rows,
+                &mut unattached,
+                index,
+                messages[index],
+                *rule_index,
+                targets,
+            );
+        }
+        for row in &mut rows {
+            row.messages.sort();
+            row.messages.dedup();
+        }
+        Built { rows, unattached }
+    }
+
+    /// The events of a rule's message on their targets: a row, or the
+    /// unattached list.
+    fn place(
+        &self,
+        rows: &mut [RowState],
+        unattached: &mut Vec<Event<Raw, ConfigText>>,
+        index: usize,
+        message: &Message,
+        rule_index: usize,
+        targets: Vec<(Target, Groups)>,
+    ) {
+        let config = &self.profile.rules[rule_index];
+        let Some(outcome) = config.outcome else {
+            return;
+        };
+        let outcome = outcome_of(outcome);
+        for (target, event_groups) in targets {
+            for item in self.rules[rule_index].items(&event_groups) {
+                let event = Event {
+                    message: ExternalId::from_position(index),
+                    outcome,
+                    label: self.label(config, &item),
+                    category: config.category.clone(),
+                    ambiguous: target.is_some_and(|(_, ambiguous)| ambiguous),
+                };
+                match target {
+                    Some((row, ambiguous)) => {
+                        let stage = config
+                            .stage
+                            .clone()
+                            .unwrap_or_else(|| message.service.to_string());
+                        rows[row].stages.insert(event.message, stage);
+                        rows[row].bind(event.message, !ambiguous);
+                        rows[row].events.push(event);
+                    }
+                    None => unattached.push(event),
+                }
+            }
         }
     }
 
@@ -389,6 +560,7 @@ fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw, C
         messages,
         events,
         stages: _,
+        certain: _,
     } = state;
     Row {
         values: values

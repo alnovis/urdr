@@ -141,7 +141,13 @@ the key store of phase 5.
   header; `bind = "expand"` comes with it, not before. The core's second
   match of the search terms covers the main fetch only; an expansion fetch
   is checked against its own condition (the field equals one of the
-  values).
+  values). Its messages only join rows as `bind = "expand"` events, and a
+  value held only through doubtful bindings makes those events
+  `(ambiguous)`. Later, when needed: a `{values}` array placeholder so `sql`
+  sources can expand, and `expand.margin` to widen the window for the
+  second fetch only.
+- The preset tests against real engines check an expansion batch of 50
+  values with `loki`, whose query goes in the URL (GET).
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
   `files`, with parameters for what a preset cannot know; the HTTP presets
   set a `max_window` (7d). `grafana-prometheus` moves to metrics in v2:

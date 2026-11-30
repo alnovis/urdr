@@ -2,7 +2,7 @@
 //! handles, and the use cases `timeline`, `messages` and `message` over the
 //! configured sources.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use jiff::{SignedDuration, Timestamp};
@@ -14,7 +14,7 @@ use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
 use urdr_engine::Engine;
-use urdr_model::id::{ExternalId, identify};
+use urdr_model::id::{ExternalId, InternalId, identify};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_render::{BUDGET, Timeline};
@@ -26,7 +26,7 @@ use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
 use urdr_source::file::{FileError, FileSource, matches};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
 use urdr_source::map::MapError;
-use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source};
+use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
@@ -86,6 +86,39 @@ struct Analysis {
     shown_key: SafeText,
     window: (Timestamp, Timestamp),
     started: std::time::Instant,
+    /// The ids of the main fetch's messages when an expansion added more:
+    /// the others only join rows as `bind = "expand"` events.
+    first: Option<HashSet<InternalId>>,
+    expansion: Option<Expanded>,
+}
+
+/// Expansion values go into a query this many at a time.
+const EXPAND_BATCH: usize = 50;
+
+/// What an expansion did, for the header (sources.md, "Expansion").
+enum Expanded {
+    Done {
+        values: usize,
+        messages: usize,
+        skipped: usize,
+        /// The source searched the field as text.
+        text_search: bool,
+    },
+    Stopped {
+        values: usize,
+        max: usize,
+    },
+    /// The source's request carries no `{query}` for the field terms.
+    Skipped,
+}
+
+/// The source of a timeline and what its fetches share.
+struct Place<'a> {
+    name: &'a ConfigText,
+    source: &'a SourceConfig,
+    client: Option<&'a Arc<HttpFetch>>,
+    window: (Timestamp, Timestamp),
+    budget: &'a Budget,
 }
 
 /// Where handle numbers come from: random in work, counted from 1 in
@@ -269,7 +302,28 @@ impl App {
             SourceConfig::Http(config) => Some(self.client(source_name, config)?),
             SourceConfig::File(_) => None,
         };
-        let fetched = fetch(source_name, source, client, profile, &key, window).await?;
+        // One budget for the timeline: the main fetch, its retries and the
+        // expansion batches.
+        let budget = match source {
+            SourceConfig::Http(config) => Budget::new(config.max_requests()),
+            SourceConfig::File(_) => Budget::unlimited(),
+        };
+        let at = Place {
+            name: source_name,
+            source,
+            client: client.as_ref(),
+            window,
+            budget: &budget,
+        };
+        let fetched = fetch(&at, profile, &key).await?;
+        let (fetched, first, expansion) = match &profile.expand {
+            Some(expand) => {
+                let (fetched, first, expansion) =
+                    expand_fetch(&shared, name, &at, &key, expand, fetched).await?;
+                (fetched, first, Some(expansion))
+            }
+            None => (fetched, None, None),
+        };
         let analysis = Analysis {
             id,
             name: name.clone(),
@@ -278,6 +332,8 @@ impl App {
             shown_key,
             window,
             started,
+            first,
+            expansion,
         };
         let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
             .await
@@ -301,6 +357,8 @@ impl App {
             shown_key,
             window,
             started,
+            first,
+            expansion,
         } = analysis;
         let profile = shared
             .catalog
@@ -308,6 +366,10 @@ impl App {
             .get(name.as_str())
             .expect("the profile was looked up before the fetch");
         let sorted = identify(fetched);
+        let expanded: Vec<bool> = sorted
+            .iter()
+            .map(|(id, _)| first.as_ref().is_some_and(|ids| !ids.contains(id)))
+            .collect();
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         // Parsed once, for both lanes (architecture.md, "Pipeline").
         let texts: Vec<_> = messages.iter().map(|m| tree::text(&m.text).tree).collect();
@@ -318,7 +380,7 @@ impl App {
         let engine = Engine::new(profile, &key).map_err(|_| AppError::ProfileConfig {
             profile: name.clone(),
         })?;
-        let report = engine.run_sorted(&messages, texts.clone(), fields.clone());
+        let report = engine.run_sorted(&messages, texts.clone(), fields.clone(), &expanded);
         let sanitizer = Sanitizer::new(
             &shared.catalog.config,
             profile,
@@ -408,6 +470,13 @@ impl App {
         }
         for found in &notices {
             header = safe_format!(header, "\n", notice(&source_name, profile, found));
+        }
+        if let (Some(expanded), Some(expand)) = (&expansion, &profile.expand) {
+            header = safe_format!(
+                header,
+                "\n",
+                expansion_notice(&source_name, &expand.field, expanded)
+            );
         }
         if safe.is_empty() {
             header = safe_format!(
@@ -688,40 +757,208 @@ fn level(text: &str) -> Result<Level, AppError> {
 }
 
 /// The messages of the window that may concern the key, by the profile's
-/// search terms. `client` is the session's client of an HTTP source.
-async fn fetch(
-    name: &ConfigText,
-    source: &SourceConfig,
-    client: Option<Arc<HttpFetch>>,
-    profile: &Profile,
-    key: &NormText,
-    window: (Timestamp, Timestamp),
-) -> Result<Fetched, AppError> {
-    let budget = match source {
-        SourceConfig::Http(config) => Budget::new(config.max_requests()),
-        SourceConfig::File(_) => Budget::unlimited(),
-    };
+/// search terms.
+async fn fetch(at: &Place<'_>, profile: &Profile, key: &NormText) -> Result<Fetched, AppError> {
     let request = Request {
         terms: urdr_source::terms(&profile.search, key),
         key: key.to_string(),
-        from: window.0,
-        to: window.1,
-        max_messages: source.max_messages(),
-        budget,
+        from: at.window.0,
+        to: at.window.1,
+        max_messages: at.source.max_messages(),
+        budget: at.budget.clone(),
     };
-    let fetched = match (source, client) {
-        (SourceConfig::Http(_), Some(client)) => client.fetch(&request).await,
-        (SourceConfig::Http(_), None) => unreachable!("open makes the client of an HTTP source"),
-        (SourceConfig::File(config), _) => {
-            let source = FileSource::new(config).map_err(|e| source_error(name, e.into()))?;
-            source.fetch(&request).await
-        }
-    };
-    let mut fetched = fetched.map_err(|e| source_error(name, e))?;
+    let mut fetched = fetch_from(at, &request)
+        .await
+        .map_err(|e| source_error(at.name, e))?;
     // The backend's match is coarse; the file source's is the reference,
     // and the result is the intersection of the two.
     fetched.messages.retain(|m| matches(m, &request.terms));
     Ok(fetched)
+}
+
+/// One request to the source, as the backend answers it.
+async fn fetch_from(at: &Place<'_>, request: &Request) -> Result<Fetched, FetchError> {
+    match (at.source, at.client) {
+        (SourceConfig::Http(_), Some(client)) => client.fetch(request).await,
+        (SourceConfig::Http(_), None) => unreachable!("open makes the client of an HTTP source"),
+        (SourceConfig::File(config), _) => FileSource::new(config)?.fetch(request).await,
+    }
+}
+
+/// The second fetch (sources.md, "Expansion"): values of the expansion
+/// field from the rows of a first engine pass, in batches, filtered by
+/// their own condition, merged without the messages the first fetch
+/// already has. Returns the merged messages, the ids of the first fetch's,
+/// and what happened.
+async fn expand_fetch(
+    shared: &Arc<Shared>,
+    profile_name: &ConfigText,
+    at: &Place<'_>,
+    key: &NormText,
+    expand: &urdr_config::profile::Expand,
+    first: Fetched,
+) -> Result<(Fetched, Option<HashSet<InternalId>>, Expanded), AppError> {
+    let expansion = {
+        let (shared, name, key) = (Arc::clone(shared), profile_name.clone(), key.to_string());
+        let messages = first.messages.clone();
+        tokio::task::spawn_blocking(move || {
+            let profile = shared
+                .catalog
+                .profiles
+                .get(name.as_str())
+                .expect("the profile was looked up before the fetch");
+            Engine::new(profile, &key).map(|engine| engine.expansion(messages))
+        })
+        .await
+        .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
+        .map_err(|_| AppError::ProfileConfig {
+            profile: profile_name.clone(),
+        })?
+    };
+    if expansion.values.len() > expand.max_values {
+        let stopped = Expanded::Stopped {
+            values: expansion.values.len(),
+            max: expand.max_values,
+        };
+        return Ok((first, None, stopped));
+    }
+    if let SourceConfig::Http(config) = at.source {
+        if !config.uses_query() {
+            return Ok((first, None, Expanded::Skipped));
+        }
+    }
+    let max = at.source.max_messages();
+    let first_ids: HashSet<InternalId> = identify(first.messages.clone())
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    // The messages the first fetch lacks.
+    let new_of = |found: Vec<Message>| -> Vec<Message> {
+        identify(found)
+            .into_iter()
+            .filter(|(id, _)| !first_ids.contains(id))
+            .map(|(_, m)| m)
+            .collect()
+    };
+    let mut found = Vec::new();
+    let mut notices = Vec::new();
+    let mut text_search = false;
+    for batch in expansion.values.chunks(EXPAND_BATCH) {
+        let terms: Vec<Term> = batch
+            .iter()
+            .map(|value| Term::Field {
+                path: expand.field.to_string(),
+                value: value.clone(),
+            })
+            .collect();
+        let request = Request {
+            terms,
+            key: key.to_string(),
+            from: at.window.0,
+            to: at.window.1,
+            max_messages: max,
+            budget: at.budget.clone(),
+        };
+        // A batch that alone passes the limit has no exact total.
+        let fetched = fetch_from(at, &request).await.map_err(|e| match e {
+            FetchError::TooMany { .. } | FetchError::Map(MapError::TooMany { .. }) => {
+                AppError::MoreThanMax { max }
+            }
+            other => source_error(at.name, other),
+        })?;
+        for notice in fetched.notices {
+            match notice {
+                Notice::FieldAsText { .. } => text_search = true,
+                other => notices.push(other),
+            }
+        }
+        // The expansion's own condition, not the key's terms.
+        found.extend(
+            fetched
+                .messages
+                .into_iter()
+                .filter(|m| matches(m, &request.terms)),
+        );
+        // The limit counts both fetches, each message once.
+        let count = first.messages.len() + new_of(found.clone()).len();
+        if count > max {
+            return Err(AppError::TooMany { count, max });
+        }
+    }
+    let new = new_of(found);
+    let done = Expanded::Done {
+        values: expansion.values.len(),
+        messages: new.len(),
+        skipped: expansion.skipped,
+        text_search,
+    };
+    let mut merged = first;
+    merged.messages.extend(new);
+    merged.notices.extend(notices);
+    Ok((merged, Some(first_ids), done))
+}
+
+/// The header line of an expansion, from fixed templates.
+fn expansion_notice(source: &ConfigText, field: &ConfigText, expanded: &Expanded) -> SafeText {
+    let field = SafeText::from(field.clone());
+    let source = SafeText::from(source.clone());
+    match expanded {
+        Expanded::Done {
+            values,
+            messages,
+            skipped,
+            text_search,
+        } => {
+            let line = if *text_search {
+                safe_format!(
+                    "notice: expansion by ",
+                    field,
+                    " used text search (source ",
+                    source,
+                    " has no field search): ",
+                    SafeText::from(*values),
+                    " values, ",
+                    SafeText::from(*messages),
+                    " messages found"
+                )
+            } else {
+                safe_format!(
+                    "notice: expanded by ",
+                    field,
+                    ": ",
+                    SafeText::from(*values),
+                    " values, ",
+                    SafeText::from(*messages),
+                    " messages"
+                )
+            };
+            if *skipped > 0 {
+                safe_format!(
+                    line,
+                    "; ",
+                    SafeText::from(*skipped),
+                    " values skipped (no match)"
+                )
+            } else {
+                line
+            }
+        }
+        Expanded::Stopped { values, max } => safe_format!(
+            "notice: expansion by ",
+            field,
+            " stopped: ",
+            SafeText::from(*values),
+            " values > max_values ",
+            SafeText::from(*max)
+        ),
+        Expanded::Skipped => safe_format!(
+            "notice: expansion by ",
+            field,
+            " skipped: source ",
+            source,
+            " sends no {query}"
+        ),
+    }
 }
 
 /// A fetch error as the step that failed, never the source's own text:

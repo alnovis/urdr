@@ -56,9 +56,15 @@ second, so an event logged before its row (clock skew) still finds it.
   of equal time are ordered by their internal id, which is deterministic but
   says nothing about causality. More rows existing earlier is no ambiguity
   here: following the last one is the rule itself.
-- `bind = "expand"`: the event joins the row whose matched messages carry the
-  same expansion value, regardless of time order; when several rows do, it is
-  marked `(ambiguous)` too.
+- `bind = "expand"`: the event joins the row whose messages carry the same
+  expansion value, regardless of time order. These events are bound last,
+  after the plain mentions, so a row holds all its messages by then. The
+  event is marked `(ambiguous)` when several rows carry the value, and when
+  the row holds it only through doubtful bindings (an `(ambiguous)` event or
+  a mention with several candidate rows): a doubtful first binding must not
+  become a certain one through the trace. With no row it is unattached.
+  Only these rules see the messages of the expansion fetch (sources.md,
+  "Expansion"); a profile using it must have `expand`.
 
 An event that finds no row is kept and shown as unattached, never dropped.
 A message no rule classifies but which mentions the entity still belongs to

@@ -116,7 +116,7 @@ impl<'de> Deserialize<'de> for Search {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expand {
-    pub field: String,
+    pub field: ConfigText,
     /// The whole value must match it; values come from log data and go into
     /// a query.
     #[serde(rename = "match")]
@@ -274,6 +274,8 @@ pub enum Bind {
     Follows,
     Group,
     Entity,
+    /// The row whose messages carry the same expansion value.
+    Expand,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -480,6 +482,11 @@ impl Profile {
         }
         for (i, rule) in self.rules.iter().enumerate() {
             let at = format!("rule {}", i + 1);
+            if rule.bind == Some(Bind::Expand) && self.expand.is_none() {
+                problems.push(format!(
+                    "{at}: bind = \"expand\" needs expand in the profile"
+                ));
+            }
             names_of(
                 &rule.pattern,
                 &format!("{at} match"),
@@ -916,6 +923,14 @@ mod tests {
                 r#"expand = { field = "trace_id", match = '^x$', max_values = 0 }"#
             )),
             ["expand max_values: 0 is not between 1 and 1000"]
+        );
+        let expand_bound = store_profile().replacen("bind = \"group\"", "bind = \"expand\"", 1);
+        assert_ne!(expand_bound, store_profile());
+        let found = problems(&expand_bound);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].ends_with(": bind = \"expand\" needs expand in the profile"),
+            "{found:?}"
         );
     }
 

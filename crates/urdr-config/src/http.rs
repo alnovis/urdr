@@ -92,6 +92,16 @@ pub enum Paging {
 }
 
 impl HttpSource {
+    /// Whether the request carries `{query}`, which an expansion fetch fills
+    /// with its field terms; a source that takes only `{key}` cannot expand.
+    pub fn uses_query(&self) -> bool {
+        let mut found = self.request.params.values().any(|value| query_in(value));
+        if let Some(body) = &self.request.body {
+            leaves(body, &mut |text| found |= query_in(text));
+        }
+        found
+    }
+
     /// `max_requests`, or twice the pages `max_messages` takes, for retries
     /// and expansion, and ten more for small pages.
     pub fn max_requests(&self) -> usize {
@@ -463,6 +473,10 @@ pub fn leaves(value: &toml::Value, visit: &mut impl FnMut(&str)) {
         toml::Value::Table(table) => table.values().for_each(|v| leaves(v, visit)),
         _ => {}
     }
+}
+
+fn query_in(text: &str) -> bool {
+    template(text).is_ok_and(|pieces| pieces.contains(&Piece::Slot(Slot::Query)))
 }
 
 /// Whether every `{cursor}` in a body is the whole value of an object
