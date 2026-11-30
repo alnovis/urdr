@@ -384,14 +384,13 @@ impl HttpSource {
             problems.push(format!("{at}: tls_verify = \"pin-only\" needs pins"));
         }
         // A literal address is checked now; a name, as it resolves.
-        if private_network {
-            if let Ok(address) = host(&self.url).trim_matches(['[', ']']).parse::<IpAddr>() {
-                if !private(address) {
-                    problems.push(format!(
-                        "{at}: {address} is a public address; transport = \"private-network\" connects only to private ones"
-                    ));
-                }
-            }
+        if private_network
+            && let Ok(address) = host(&self.url).trim_matches(['[', ']']).parse::<IpAddr>()
+            && !private(address)
+        {
+            problems.push(format!(
+                "{at}: {address} is a public address; transport = \"private-network\" connects only to private ones"
+            ));
         }
         // By form, not by a list of secret names, which always misses one.
         let authority = self
@@ -481,10 +480,10 @@ impl HttpSource {
                 "{at}: {{cursor}} must be the whole value of a parameter or of an object member, so the first page can leave it out"
             ));
         }
-        if let Some(Paging::Cursor { cursor }) = paging {
-            if cursor.trim().is_empty() {
-                problems.push(format!("{at}: paging.cursor is empty"));
-            }
+        if let Some(Paging::Cursor { cursor }) = paging
+            && cursor.trim().is_empty()
+        {
+            problems.push(format!("{at}: paging.cursor is empty"));
         }
         if matches!(paging, Some(Paging::Time)) && !slots.contains(&Slot::From) {
             problems.push(format!(

@@ -633,7 +633,7 @@ fn base64_run(text: &str) -> usize {
 /// not padded; zero trailing bits.
 fn base64_decoded(run: &str) -> Option<Vec<u8>> {
     let body = run.trim_end_matches('=');
-    if body.len() != run.len() && run.len() % 4 != 0 {
+    if body.len() != run.len() && !run.len().is_multiple_of(4) {
         return None;
     }
     let standard = body.bytes().any(|b| b == b'+' || b == b'/');

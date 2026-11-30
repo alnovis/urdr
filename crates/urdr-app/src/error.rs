@@ -96,6 +96,10 @@ pub enum AppError {
         messages: usize,
     },
     Level,
+    /// Parameters a tool call cannot be made with; a fixed text.
+    Call {
+        reason: &'static str,
+    },
 }
 
 /// A length as days, hours, minutes and seconds, the units that are not
@@ -300,6 +304,7 @@ impl AppError {
             AppError::Level => {
                 SafeText::literal("level is one of error, warn, info, debug, unknown")
             }
+            AppError::Call { reason } => SafeText::literal(reason),
         }
     }
 }

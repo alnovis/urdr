@@ -4,3 +4,238 @@
 //!
 //! Depends on `urdr-app`. Must not depend on `urdr-engine`, `urdr-source` or
 //! `urdr-sanitize` directly.
+
+use std::sync::Arc;
+
+use jiff::Timestamp;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::service::RequestContext;
+use rmcp::transport::stdio;
+use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use schemars::JsonSchema;
+use serde::Deserialize;
+use urdr_app::{App, AppError, MessagesRequest, SafeText, TimelineRequest, parse_time};
+
+/// What a tool returns: text for the model, or the text of a refusal.
+type Answer = Result<String, String>;
+
+/// The one place a result becomes text for the model: the app's
+/// `SafeText`, or the fixed template of an `AppError`. Nothing else turns
+/// into a tool result, so a library error cannot reach the model.
+fn answer(result: Result<SafeText, AppError>) -> Answer {
+    result
+        .map(|text| text.as_str().to_owned())
+        .map_err(|error| error.text().as_str().to_owned())
+}
+
+/// The MCP server: one session's `App`, shared by every tool call.
+#[derive(Clone)]
+pub struct Server {
+    app: Arc<App>,
+    tool_router: ToolRouter<Self>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TimelineParams {
+    /// A profile from the profiles tool; with key and source.
+    pub profile: Option<String>,
+    /// The key in the profile's format, or a token from earlier output.
+    pub key: Option<String>,
+    /// A source from the sources tool.
+    pub source: Option<String>,
+    /// Start of the window, ISO-8601; UTC when written without a zone.
+    /// Default: 24 hours before `to`.
+    pub from: Option<String>,
+    /// End of the window, ISO-8601. Default: now.
+    pub to: Option<String>,
+    /// A row filter of the profile, GROUP=VALUE, such as till=7.
+    pub filter: Option<String>,
+    /// A handle from an earlier timeline: the same report again, without a
+    /// fetch. Not with profile, key or source.
+    pub handle: Option<String>,
+    /// With handle: the first row to show.
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MessagesParams {
+    /// A handle from timeline.
+    pub handle: String,
+    /// Messages of one row, r<N>.
+    pub row: Option<String>,
+    /// Messages of one service.
+    pub service: Option<String>,
+    /// error, warn, info, debug or unknown.
+    pub level: Option<String>,
+    /// Text the sanitized message holds; tokens are accepted.
+    pub contains: Option<String>,
+    /// The first card to show.
+    pub offset: Option<usize>,
+    /// Cards per page: 50 by default, at most 200.
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MessageParams {
+    /// A handle from timeline.
+    pub handle: String,
+    /// A message id from messages, m<N>.
+    pub id: String,
+}
+
+#[tool_router(router = tool_router)]
+impl Server {
+    pub fn new(app: App) -> Self {
+        Server {
+            app: Arc::new(app),
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    #[tool(
+        description = "The configured log sources: name, type, max_window and, when set, retention.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn sources(&self) -> Answer {
+        answer(Ok(self.app.sources()))
+    }
+
+    #[tool(
+        description = "The configured profiles: what each is for, its key format and example, row filters and linked profiles. Call it first when the profile is unclear.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn profiles(&self) -> Answer {
+        answer(Ok(self.app.profiles()))
+    }
+
+    #[tool(
+        description = "The summary of one key in a source's logs: checks, trace, rows, row links, services, and a handle for messages. With profile, key and source it fetches anew; with handle and offset it shows the same report again from that row, without a fetch.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = true
+        )
+    )]
+    async fn timeline(
+        &self,
+        Parameters(p): Parameters<TimelineParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Answer {
+        if let Some(handle) = &p.handle {
+            let fetch_args = [&p.profile, &p.key, &p.source, &p.from, &p.to, &p.filter];
+            if fetch_args.iter().any(|arg| arg.is_some()) {
+                return answer(Err(AppError::Call {
+                    reason: "timeline takes either profile, key and source, or handle and offset, not both",
+                }));
+            }
+            return answer(self.app.timeline_page(handle, p.offset.unwrap_or(0)));
+        }
+        let (Some(profile), Some(source)) = (&p.profile, &p.source) else {
+            return answer(Err(AppError::Call {
+                reason: "timeline needs profile and source (see the profiles and sources tools), or a handle",
+            }));
+        };
+        if p.offset.is_some() {
+            return answer(Err(AppError::Call {
+                reason: "offset goes with handle",
+            }));
+        }
+        let filter = match &p.filter {
+            Some(text) => match text.split_once('=') {
+                Some(pair) => Some(pair),
+                None => {
+                    return answer(Err(AppError::Call {
+                        reason: "filter takes GROUP=VALUE, such as till=7",
+                    }));
+                }
+            },
+            None => None,
+        };
+        let window = (
+            p.from.as_deref().map(|t| parse_time("from", t)).transpose(),
+            p.to.as_deref().map(|t| parse_time("to", t)).transpose(),
+        );
+        let (from, to) = match window {
+            (Ok(from), Ok(to)) => (from, to),
+            (Err(e), _) | (_, Err(e)) => return answer(Err(e)),
+        };
+        let request = TimelineRequest {
+            profile,
+            key: p.key.as_deref().unwrap_or_default(),
+            source,
+            from,
+            to,
+            now: Timestamp::now(),
+            filter,
+        };
+        // A cancelled request drops the fetch with this future and frees
+        // the source; the client does not wait for the answer.
+        tokio::select! {
+            biased;
+            () = context.ct.cancelled() => answer(Err(AppError::Call { reason: "the call was cancelled" })),
+            page = self.app.timeline(&request) => answer(page),
+        }
+    }
+
+    #[tool(
+        description = "A page of message cards of a timeline: id, time, service, level and first line, filtered on sanitized text. Reads the handle's cache only.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn messages(&self, Parameters(p): Parameters<MessagesParams>) -> Answer {
+        answer(self.app.messages(&MessagesRequest {
+            handle: &p.handle,
+            row: p.row.as_deref(),
+            service: p.service.as_deref(),
+            level: p.level.as_deref(),
+            contains: p.contains.as_deref(),
+            offset: p.offset.unwrap_or(0),
+            limit: p.limit,
+        }))
+    }
+
+    #[tool(
+        description = "One message of a timeline in full: its sanitized text and allowed fields. Reads the handle's cache only.",
+        annotations(
+            read_only_hint = true,
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    async fn message(&self, Parameters(p): Parameters<MessageParams>) -> Answer {
+        answer(self.app.message(&p.handle, &p.id))
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("urdr", env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// Serves `app` over stdin and stdout until the client disconnects.
+pub async fn serve(app: App) -> Result<(), Box<dyn std::error::Error>> {
+    let running = Server::new(app).serve(stdio()).await?;
+    running.waiting().await?;
+    Ok(())
+}

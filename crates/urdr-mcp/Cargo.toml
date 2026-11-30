@@ -11,6 +11,11 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+jiff.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 urdr-app.workspace = true
 
 [lints]

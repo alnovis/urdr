@@ -493,10 +493,10 @@ impl Profile {
                 .pattern
                 .replace("{key}", &regex::escape(&self.example));
             names_of(&pattern, "entity.pattern", &mut defined, &mut problems);
-            if let Some(boundary) = &entity.boundary {
-                if let Err(e) = pattern::compile(boundary) {
-                    problems.push(format!("entity.boundary: {e}"));
-                }
+            if let Some(boundary) = &entity.boundary
+                && let Err(e) = pattern::compile(boundary)
+            {
+                problems.push(format!("entity.boundary: {e}"));
             }
         }
         for (i, rule) in self.rules.iter().enumerate() {
@@ -641,12 +641,12 @@ impl Profile {
             }
         }
         // Read at the start of every analysis, once per profile.
-        if let Some(description) = &self.description {
-            if description.contains('\n') || description.chars().count() > MAX_DESCRIPTION {
-                problems.push(format!(
-                    "description: one line of at most {MAX_DESCRIPTION} characters"
-                ));
-            }
+        if let Some(description) = &self.description
+            && (description.contains('\n') || description.chars().count() > MAX_DESCRIPTION)
+        {
+            problems.push(format!(
+                "description: one line of at most {MAX_DESCRIPTION} characters"
+            ));
         }
         problems
     }

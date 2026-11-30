@@ -161,12 +161,12 @@ impl Config {
 
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        if let Some(region) = &self.phone_region {
-            if region.len() != 2 || !region.bytes().all(|b| b.is_ascii_uppercase()) {
-                problems.push(format!(
-                    "phone_region: '{region}' is not a two-letter region code"
-                ));
-            }
+        if let Some(region) = &self.phone_region
+            && (region.len() != 2 || !region.bytes().all(|b| b.is_ascii_uppercase()))
+        {
+            problems.push(format!(
+                "phone_region: '{region}' is not a two-letter region code"
+            ));
         }
         for name in &self.disable {
             match name.as_str() {
@@ -390,13 +390,13 @@ impl Category {
                         step.at
                     ));
                 }
-                if let Some(longest) = longest {
-                    if step.at + step.width() > longest {
-                        problems.push(format!(
-                            "{at}: the check number ends at digit {}, but the regex matches at most {longest} characters",
-                            step.at + step.width()
-                        ));
-                    }
+                if let Some(longest) = longest
+                    && step.at + step.width() > longest
+                {
+                    problems.push(format!(
+                        "{at}: the check number ends at digit {}, but the regex matches at most {longest} characters",
+                        step.at + step.width()
+                    ));
                 }
             }
         }

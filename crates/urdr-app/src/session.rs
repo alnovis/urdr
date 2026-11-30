@@ -570,10 +570,10 @@ impl App {
         };
         let left = limits
             .map(|(max, _)| (started + max).saturating_duration_since(std::time::Instant::now()));
-        if let (Some(waited), Some((max, timeout)), Some(left)) = (waited, limits, left) {
-            if left < timeout {
-                return Err(busy_source(source_name, waited, Some(left), max));
-            }
+        if let (Some(waited), Some((max, timeout)), Some(left)) = (waited, limits, left)
+            && left < timeout
+        {
+            return Err(busy_source(source_name, waited, Some(left), max));
         }
         let network = async {
             let fetched = fetch(&at, &search, &key)
@@ -1177,10 +1177,10 @@ async fn expand_fetch(
         };
         return Ok((first, None, stopped));
     }
-    if let SourceConfig::Http(config) = at.source {
-        if !config.uses_query() {
-            return Ok((first, None, Expanded::Skipped));
-        }
+    if let SourceConfig::Http(config) = at.source
+        && !config.uses_query()
+    {
+        return Ok((first, None, Expanded::Skipped));
     }
     let max = at.source.max_messages();
     let first_ids: HashSet<InternalId> = identify(first.messages.clone())

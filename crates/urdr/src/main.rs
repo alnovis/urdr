@@ -66,6 +66,8 @@ enum Command {
         #[arg(long, requires = "name", requires = "check")]
         profile: Option<String>,
     },
+    /// The MCP server over stdin and stdout, for an MCP client to start.
+    Mcp,
 }
 
 /// The request of `timeline`, repeated by `messages` and `message`: each
@@ -177,6 +179,23 @@ fn main() -> ExitCode {
             check,
             profile,
         } => sources(dir, name.as_deref(), check, profile.as_deref()),
+        Command::Mcp => mcp(dir),
+    }
+}
+
+/// Serves until the client disconnects; 1 when the transport fails, 2 when
+/// the config cannot be loaded.
+fn mcp(dir: Option<&Path>) -> ExitCode {
+    let app = match app(dir) {
+        Ok(app) => app,
+        Err(code) => return code,
+    };
+    match block_on(urdr_mcp::serve(app)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("mcp: {e}");
+            ExitCode::FAILURE
+        }
     }
 }
 

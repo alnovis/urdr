@@ -38,7 +38,7 @@ pub fn luhn(digits: &[u8]) -> bool {
             }
         })
         .sum();
-    digits.len() >= 2 && sum % 10 == 0
+    digits.len() >= 2 && sum.is_multiple_of(10)
 }
 
 /// ISO 7064 mod 97-10 as IBAN uses it: letters and digits only, the first

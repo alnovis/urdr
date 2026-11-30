@@ -68,13 +68,13 @@ jobs:
         run: cargo xtask check-names
 
   msrv:
-    name: MSRV 1.85
+    name: MSRV 1.88
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.85
+        uses: dtolnay/rust-toolchain@1.88
 
       - name: Cache cargo
         uses: Swatinem/rust-cache@v2

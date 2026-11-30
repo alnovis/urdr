@@ -510,10 +510,10 @@ impl<'p> Engine<'p> {
     /// Missing `row.backfill` values taken from an entity mention bound to it.
     fn backfill(&self, row: &mut RowState, mention: &Groups) {
         for group in &self.profile.row.backfill {
-            if !row.values.contains_key(group) {
-                if let Some(value) = mention.get(group) {
-                    row.values.insert(group.clone(), value.clone());
-                }
+            if !row.values.contains_key(group)
+                && let Some(value) = mention.get(group)
+            {
+                row.values.insert(group.clone(), value.clone());
             }
         }
     }

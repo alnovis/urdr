@@ -3,6 +3,10 @@
 Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 `messages` and `message` drill down into the cached messages behind it.
 
+`urd mcp` serves over stdin and stdout for an MCP client to start, with the
+config directory of every `urd` command (`--config-dir`). stdout carries
+the protocol only; urdr's own logs go to stderr at the level of `URDR_LOG`.
+
 ## Tools
 
 | Tool | Parameters | Returns |

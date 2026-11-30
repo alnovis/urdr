@@ -486,16 +486,15 @@ impl Detectors {
                 })
                 .map(|m| (m.start(), m.end())),
         );
-        if let Some(region) = &self.region {
-            if let Some(prefix) = &region.prefix {
-                found.extend(checked(text, &DIGIT_RUN, |c| {
-                    let m = c.get(0)?;
-                    (m.as_str().starts_with(prefix.as_str())
-                        && phonenumber::parse(Some(region.id), m.as_str())
-                            .is_ok_and(|n| n.is_valid()))
-                    .then_some((m.start(), m.end()))
-                }));
-            }
+        if let Some(region) = &self.region
+            && let Some(prefix) = &region.prefix
+        {
+            found.extend(checked(text, &DIGIT_RUN, |c| {
+                let m = c.get(0)?;
+                (m.as_str().starts_with(prefix.as_str())
+                    && phonenumber::parse(Some(region.id), m.as_str()).is_ok_and(|n| n.is_valid()))
+                .then_some((m.start(), m.end()))
+            }));
         }
         found
     }

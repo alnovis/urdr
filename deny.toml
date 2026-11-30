@@ -4,9 +4,6 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    { id = "RUSTSEC-2026-0009", reason = "time comes only through rcgen in dev-dependencies of the TLS tests, RFC 2822 parsing is unused; the fix needs a rustc newer than MSRV 1.85. Remove when the MSRV is raised." },
-]
 
 [licenses]
 version = 2
