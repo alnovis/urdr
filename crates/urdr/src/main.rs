@@ -76,8 +76,10 @@ enum Command {
 struct RequestArgs {
     #[arg(long)]
     profile: String,
+    /// The key as written. A profile with a key_category takes none: it
+    /// asks at the terminal with echo off.
     #[arg(long)]
-    key: String,
+    key: Option<String>,
     #[arg(long)]
     source: String,
     /// ISO-8601; UTC when written without a zone.
@@ -289,6 +291,31 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
+/// A sensitive key read at the controlling terminal with echo off; None
+/// when the process has no terminal. Never from stdin: a value piped in
+/// would look taken while the prompt waits elsewhere.
+fn prompt_key(category: &str, profile: &str) -> Option<String> {
+    if !controlling_terminal() {
+        return None;
+    }
+    rpassword::prompt_password(format!("{category} for profile {profile}: ")).ok()
+}
+
+#[cfg(unix)]
+fn controlling_terminal() -> bool {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .is_ok()
+}
+
+#[cfg(not(unix))]
+fn controlling_terminal() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+}
+
 fn group_value(text: &str) -> Result<(String, String), String> {
     text.split_once('=')
         .map(|(group, value)| (group.to_string(), value.to_string()))
@@ -309,10 +336,15 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
         .map(|t| parse_time("to", t))
         .transpose()
         .map_err(|e| refused(&e))?;
+    let key = app
+        .command_line_key(&request.profile, request.key.as_deref(), |category| {
+            prompt_key(category, &request.profile)
+        })
+        .map_err(|e| refused(&e))?;
     let handle = block_on(
         app.open(&TimelineRequest {
             profile: &request.profile,
-            key: &request.key,
+            key: &key,
             source: &request.source,
             from,
             to,

@@ -504,6 +504,44 @@ impl App {
         }
     }
 
+    /// The key of a command: `--key` for a profile that takes its key as
+    /// written; for a sensitive one never `--key`, only what `prompt` reads
+    /// at the terminal (None: no terminal), turned into a token.
+    pub fn command_line_key(
+        &self,
+        profile: &str,
+        given: Option<&str>,
+        prompt: impl FnOnce(&str) -> Option<String>,
+    ) -> Result<String, AppError> {
+        let catalog = &self.shared.catalog;
+        let (name, config) =
+            catalog
+                .profiles
+                .get_key_value(profile)
+                .ok_or_else(|| AppError::UnknownProfile {
+                    known: catalog.profiles.keys().cloned().collect(),
+                })?;
+        if config.key_category.is_none() {
+            return given
+                .map(str::to_string)
+                .ok_or_else(|| AppError::KeyMissing {
+                    profile: name.clone(),
+                });
+        }
+        if given.is_some() {
+            return Err(AppError::KeyOnCommandLine {
+                profile: name.clone(),
+            });
+        }
+        let category = self
+            .asked_key(profile)?
+            .expect("a profile with a key_category");
+        let value = prompt(&category).ok_or_else(|| AppError::KeyNeedsTerminal {
+            profile: name.clone(),
+        })?;
+        self.key_token(profile, &value)
+    }
+
     /// The token of a key the user gave for `profile`: it must pass the
     /// category's detector, and its canonical form, the one tokens are made
     /// from, must match the profile's key. The value goes nowhere else; the
@@ -852,11 +890,16 @@ impl App {
                 )),
             ")"
         );
+        // A sensitive key is asked again by the next command: its token
+        // means nothing in another process.
+        let key_argument = match &profile.key_category {
+            None => safe_format!(" --key ", shown_key.clone()),
+            Some(_) => SafeText::default(),
+        };
         let arguments = safe_format!(
             "--profile ",
             profile_text.clone(),
-            " --key ",
-            shown_key.clone(),
+            key_argument,
             " --source ",
             source_text.clone(),
             " --from ",

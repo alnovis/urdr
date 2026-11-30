@@ -310,9 +310,15 @@ Every tool has a CLI subcommand with the same output (`urd timeline ...`,
 `urd messages ...`). The CLI adds what a model must never have: `urd reveal`,
 `urd token` on the team server (see obfuscation.md and threat-model.md), and
 the profile author tools (see profiles.md). For a profile with
-`key_category`, `urd timeline` asks for the key at a prompt with echo off and
-has no `--key` argument: a value on the command line stays in the shell
-history and shows in `ps`.
+`key_category`, `urd timeline`, `urd messages` and `urd message` ask for the
+key at the controlling terminal with echo off (`phone for profile
+customers: `) and refuse `--key`: a value on the command line stays in the
+shell history and shows in `ps`. The key is never read from stdin: without
+a controlling terminal (an agent's shell has none) the command refuses with
+`profile customers asks for its key at a terminal; run urd timeline in
+one`. The answer becomes a token as in MCP; the `rerun:` line has no
+`--key` for such a profile, and the next command asks again, since a token
+means nothing in another process.
 
 Every command reads the config directory given by `--config-dir` (by default
 `urdr` in `$XDG_CONFIG_HOME`, else in `~/.config`) and is its own process,

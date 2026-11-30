@@ -40,6 +40,19 @@ pub enum AppError {
     KeyNotLocal {
         profile: ConfigText,
     },
+    /// A sensitive key on the command line, where it stays in the shell
+    /// history and shows in `ps`.
+    KeyOnCommandLine {
+        profile: ConfigText,
+    },
+    /// A sensitive key to ask at a prompt, with no terminal to ask at.
+    KeyNeedsTerminal {
+        profile: ConfigText,
+    },
+    /// No `--key` for a profile that takes its key as written.
+    KeyMissing {
+        profile: ConfigText,
+    },
     /// A token this session issued and no longer holds.
     TokenGone,
     /// A token this session did not issue.
@@ -230,6 +243,19 @@ impl AppError {
                 SafeText::from(profile.clone()),
                 " takes its key through a page of the server, which comes in a later version; it is not available in local mode"
             ),
+            AppError::KeyOnCommandLine { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " takes its key at a prompt, never on the command line: a value there stays in the shell history and shows in ps"
+            ),
+            AppError::KeyNeedsTerminal { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " asks for its key at a terminal; run urd timeline in one"
+            ),
+            AppError::KeyMissing { profile } => {
+                safe_format!("profile ", SafeText::from(profile.clone()), " needs --key")
+            }
             AppError::TokenGone => SafeText::literal(
                 "the token is no longer held by this session; rerun the timeline that showed it",
             ),
