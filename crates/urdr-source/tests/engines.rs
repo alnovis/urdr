@@ -539,3 +539,87 @@ fn clickhouse_takes_the_key_as_a_parameter_across_pages() {
         assert_eq!(fetched.messages[0].fields["run"], run.as_str());
     });
 }
+
+const GRAFANA_ADMIN: &str = "admin";
+const GRAFANA_PASSWORD: &str = "test-only-grafana";
+
+fn grafana(request: reqwest::RequestBuilder, body: Option<Value>) -> reqwest::RequestBuilder {
+    let request = request.basic_auth(GRAFANA_ADMIN, Some(GRAFANA_PASSWORD));
+    match body {
+        Some(body) => request
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => request,
+    }
+}
+
+/// A Viewer service account named after the run, with one token: its id
+/// and the token.
+async fn grafana_token(url: &str, run: &str) -> (u64, String) {
+    let account = json!({"name": format!("urdr-test-{run}"), "role": "Viewer"});
+    let made = grafana(
+        http().post(format!("{url}/api/serviceaccounts")),
+        Some(account),
+    );
+    let id = sent(made, "service account").await["id"]
+        .as_u64()
+        .expect("an account id");
+    let token = grafana(
+        http().post(format!("{url}/api/serviceaccounts/{id}/tokens")),
+        Some(json!({"name": format!("urdr-test-{run}")})),
+    );
+    let key = sent(token, "token").await["key"]
+        .as_str()
+        .expect("a token")
+        .to_string();
+    (id, key)
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn grafana_loki_reads_data_frames_with_string_times() {
+    let loki = engine_url("LOKI");
+    let url = engine_url("GRAFANA");
+    let run = run_id();
+    let quoted = format!(r#"a"b\c 1042-{run}"#);
+    let lines = [
+        line("checkout", "info", format!("order {quoted} placed")),
+        line("payment", "error", format!("charge {quoted}_7 failed")),
+        line(
+            "checkout",
+            "info",
+            format!(r#"order a"b\c 1043-{run} placed"#),
+        ),
+        line("email", "warn", format!("sent {quoted} twice")),
+    ];
+    block_on(async {
+        let times = loki_push(&loki, &run, &lines).await;
+        let (account, token) = grafana_token(&url, &run).await;
+        let config = source(
+            "grafana-loki",
+            &url,
+            &format!(
+                "datasource = \"urdr-loki\"\nselector = '{{job=\"urdr-test\", run=\"{run}\"}}'\npage_size = 2"
+            ),
+        );
+        let source = with_secrets(&config, &[("TOKEN", &token)]);
+        let by_quoted = request(
+            vec![
+                Term::Contains(quoted.clone()),
+                Term::Prefix(format!("{quoted}_")),
+            ],
+            &quoted,
+        );
+        let fetched = settled(&source, &by_quoted, 3).await;
+        let removed = grafana(
+            http().delete(format!("{url}/api/serviceaccounts/{account}")),
+            None,
+        );
+        sent(removed, "remove the service account").await;
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &[0, 1, 3])
+        );
+        assert_eq!(fetched.messages[0].fields["run"], run.as_str());
+    });
+}

@@ -11,6 +11,7 @@ starts clean.
 | Loki | 31000 | `URDR_ENGINE_LOKI_URL` |
 | OpenSearch | 31001 | `URDR_ENGINE_OPENSEARCH_URL` |
 | ClickHouse | 31002 | `URDR_ENGINE_CLICKHOUSE_URL` |
+| Grafana, with the Loki above as data source `urdr-loki` | 31003 | `URDR_ENGINE_GRAFANA_URL` (its test also needs the Loki one) |
 
 OpenSearch, here and under Graylog, needs `vm.max_map_count` of at least
 262144 on the node.
@@ -23,6 +24,8 @@ differs between the CI runner and a local node. Image versions are pinned in
 limits: a shared node may have its requests nearly all promised while most
 of its memory is free. Under memory pressure the kernel then kills the
 engines first, not the node's other workloads. CI keeps the full requests.
+Every engine is a single replica updated with `Recreate`: the old pod goes
+before the new one comes, so an update never needs room for both.
 
 ## Local run
 

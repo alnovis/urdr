@@ -6,6 +6,7 @@ resources:
   - loki
   - opensearch
   - clickhouse
+  - grafana
 images:
   - name: grafana/loki
     newTag: 3.5.0
@@ -13,3 +14,5 @@ images:
     newTag: 2.19.1
   - name: clickhouse/clickhouse-server
     newTag: 25.8.33.6
+  - name: grafana/grafana
+    newTag: 13.3.1
