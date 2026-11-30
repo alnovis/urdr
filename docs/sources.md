@@ -371,9 +371,17 @@ source: the main fetch, its retries and the batches of expansion; by
 default twice the pages `max_messages` takes plus ten
 (`ceil(max_messages / page_size) * 2 + 10`, 12 without `page_size`).
 `max_fetch_time` (default `120s`, at least `timeout`) bounds the whole
-fetch, pauses included, so an MCP client's own timeout does not cut the
-call without a word; past it the fetch refuses with `fetch from source X
-exceeded 120s; narrow the window`. Requests go one at a time.
+call, from its start: the wait for the source, pauses and expansion
+batches included, so an MCP client's own timeout does not cut the call
+without a word; past it the fetch refuses with `fetch from source X
+exceeded 120s; narrow the window`. Requests go one at a time, and a
+source serves one call's fetch at a time (architecture.md,
+"Concurrency"). A call that waited for another one says so: with less
+than one `timeout` left after the wait it fetches nothing (`source qa was
+busy with another fetch for 1m 50s; 10s of max_fetch_time 2m left is less
+than one request; try again`), and when the rest runs out during its fetch,
+`source qa was busy with another fetch for 1m 50s, and max_fetch_time 2m
+ran out; try again`.
 
 Two optional jq expressions read counts from an answer. `total` gives the
 number of messages the query matches, from the first page: above

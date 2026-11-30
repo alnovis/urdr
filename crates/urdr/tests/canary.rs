@@ -464,8 +464,8 @@ fn a_handle_of_another_session_is_unknown_and_pages_leak_nothing() {
     let planted = planted();
     let dir = catalog();
     let presets = urdr_app::presets();
-    let mut one = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
-    let mut two = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
+    let one = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
+    let two = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
     let to = parse_time("to", TO).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

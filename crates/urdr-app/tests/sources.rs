@@ -319,7 +319,7 @@ fn a_timeline_without_credentials_names_where_they_were_looked_for() {
     let source = http_source(9, "auth = { kind = \"basic\" }")
         .replace("[source.remote]", "[source.nocreds-test]")
         .replace("[source.remote.request]", "[source.nocreds-test.request]");
-    let mut app = urdr_app::App::new(
+    let app = urdr_app::App::new(
         catalog_of(&source),
         urdr_sanitize::token::Tokenizer::new(b"master", [7; 8]),
     )

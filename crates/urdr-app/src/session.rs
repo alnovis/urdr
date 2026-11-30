@@ -3,9 +3,10 @@
 //! configured sources.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use jiff::{SignedDuration, Timestamp};
+use tokio::sync::Semaphore;
 use urdr_config::catalog::Catalog;
 use urdr_config::http::{HttpSource, QueryLanguage};
 use urdr_config::pattern;
@@ -62,12 +63,66 @@ pub struct MessagesRequest<'a> {
     pub limit: Option<usize>,
 }
 
+/// The source served another call for `waited`; `left` of `max` is less
+/// than one request (nothing fetched), or with None the rest ran out.
+fn busy_source(
+    source: &ConfigText,
+    waited: std::time::Duration,
+    left: Option<std::time::Duration>,
+    max: std::time::Duration,
+) -> AppError {
+    let span = |d: std::time::Duration| {
+        crate::error::span(SignedDuration::try_from(d).unwrap_or(SignedDuration::MAX))
+    };
+    let busy = safe_format!(
+        "source ",
+        SafeText::from(source.clone()),
+        " was busy with another fetch for ",
+        span(waited)
+    );
+    let reason = match left {
+        Some(left) => safe_format!(
+            busy,
+            "; ",
+            span(left),
+            " of max_fetch_time ",
+            span(max),
+            " left is less than one request; try again"
+        ),
+        None => safe_format!(
+            busy,
+            ", and max_fetch_time ",
+            span(max),
+            " ran out; try again"
+        ),
+    };
+    AppError::Refused { reason }
+}
+
+/// A short lock; a panic under it leaves data that is still consistent
+/// (each critical section is one insert or one lookup).
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// A session. Calls may run at once (an MCP client sends them in
+/// parallel): the cache and the ids sit under short locks never held
+/// across an await, and each source serves one fetch at a time.
 pub struct App {
     shared: Arc<Shared>,
-    cache: Cache,
-    ids: Ids,
-    /// The HTTP client of each source, made at its first fetch.
-    clients: BTreeMap<ConfigText, Arc<HttpFetch>>,
+    cache: Mutex<Cache>,
+    ids: Mutex<Ids>,
+    places: BTreeMap<ConfigText, SourceState>,
+}
+
+/// What a session keeps per source.
+struct SourceState {
+    /// The HTTP client, made at the source's first fetch.
+    client: OnceLock<Arc<HttpFetch>>,
+    /// One fetch at a time, held for the network part only.
+    busy: Arc<Semaphore>,
 }
 
 /// What does not change in a session, shared with the blocking analysis.
@@ -271,13 +326,13 @@ impl App {
         Self::new(catalog, tokens)
     }
 
-    pub(crate) fn counted_ids(mut self) -> Self {
-        self.ids = Ids::Counted(0);
+    pub(crate) fn counted_ids(self) -> Self {
+        *lock(&self.ids) = Ids::Counted(0);
         self
     }
 
-    fn next_id(&mut self) -> u64 {
-        match &mut self.ids {
+    fn next_id(&self) -> u64 {
+        match &mut *lock(&self.ids) {
             Ids::Random => random_id(),
             Ids::Counted(last) => {
                 *last += 1;
@@ -308,6 +363,17 @@ impl App {
         if !problems.is_empty() {
             return Err(problems.join("\n"));
         }
+        let places = catalog
+            .sources
+            .keys()
+            .map(|name| {
+                let state = SourceState {
+                    client: OnceLock::new(),
+                    busy: Arc::new(Semaphore::new(1)),
+                };
+                (name.clone(), state)
+            })
+            .collect();
         Ok(Self {
             shared: Arc::new(Shared {
                 catalog,
@@ -315,21 +381,25 @@ impl App {
                 tokens,
                 maps,
             }),
-            cache: Cache::new(max_handles, max_bytes),
-            ids: Ids::Random,
-            clients: BTreeMap::new(),
+            cache: Mutex::new(Cache::new(max_handles, max_bytes)),
+            ids: Mutex::new(Ids::Random),
+            places,
         })
+    }
+
+    fn place(&self, name: &ConfigText) -> &SourceState {
+        self.places
+            .get(name)
+            .expect("App::new keeps a state for every source")
     }
 
     /// The source's HTTP client in this session, made at its first fetch:
     /// its secrets are read from the environment then, and its connections
     /// stay open for the next pages and timelines. A failure is not kept.
-    fn client(
-        &mut self,
-        name: &ConfigText,
-        config: &HttpSource,
-    ) -> Result<Arc<HttpFetch>, AppError> {
-        if let Some(client) = self.clients.get(name) {
+    /// Two first fetches at once may both make one; the first kept wins.
+    fn client(&self, name: &ConfigText, config: &HttpSource) -> Result<Arc<HttpFetch>, AppError> {
+        let slot = &self.place(name).client;
+        if let Some(client) = slot.get() {
             return Ok(Arc::clone(client));
         }
         let jq = Arc::clone(
@@ -340,21 +410,20 @@ impl App {
         );
         let client = HttpFetch::new(name, config, jq, |var| std::env::var(var).ok())
             .map_err(|e| source_error(name, e.into()))?;
-        let client = Arc::new(client);
-        self.clients.insert(name.clone(), Arc::clone(&client));
-        Ok(client)
+        let _ = slot.set(Arc::new(client));
+        Ok(Arc::clone(slot.get().expect("set above")))
     }
 
-    pub async fn timeline(&mut self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
+    pub async fn timeline(&self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
         let handle = self.open(request).await?;
         self.timeline_page(&handle, 0)
     }
 
     /// The CLI's line to go on from a handle in another process: the same
     /// request with the window explicit and the number of messages to expect.
-    pub fn continuation(&mut self, handle: &str) -> Result<SafeText, AppError> {
+    pub fn continuation(&self, handle: &str) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
-        let handle = self.cache.get(id)?;
+        let handle = lock(&self.cache).get(id)?;
         Ok(safe_format!(
             "rerun: urd messages ",
             handle.arguments.clone(),
@@ -365,9 +434,9 @@ impl App {
 
     /// Refuses when the window of `handle` holds another number of messages
     /// than `expected`.
-    pub fn expect_messages(&mut self, handle: &str, expected: usize) -> Result<(), AppError> {
+    pub fn expect_messages(&self, handle: &str, expected: usize) -> Result<(), AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
-        let now = self.cache.get(id)?.messages.len();
+        let now = lock(&self.cache).get(id)?.messages.len();
         if now == expected {
             Ok(())
         } else {
@@ -378,7 +447,9 @@ impl App {
     /// Fetches, analyzes and sanitizes, keeps the result under a new handle
     /// and returns its name. The fetch is I/O; parsing, the engine and
     /// sanitizing run on a blocking thread (architecture.md, "Concurrency").
-    pub async fn open(&mut self, request: &TimelineRequest<'_>) -> Result<String, AppError> {
+    /// A caller that drops the future (a cancelled MCP request) leaves no
+    /// handle: it is kept only after the analysis is awaited.
+    pub async fn open(&self, request: &TimelineRequest<'_>) -> Result<String, AppError> {
         let started = std::time::Instant::now();
         let id = self.next_id();
         let shared = Arc::clone(&self.shared);
@@ -469,19 +540,61 @@ impl App {
             budget: &budget,
         };
         let filters = &profile.row.filters;
-        let fetched = fetch(&at, &search, &key)
-            .await
-            .map_err(|e| e.with_filters(filters))?;
-        let (fetched, first, expansion) = match &profile.expand {
-            Some(expand) => {
-                let (fetched, first, expansion) =
-                    expand_fetch(&shared, name, &at, &key, filter.clone(), expand, fetched)
-                        .await
-                        .map_err(|e| e.with_filters(filters))?;
-                (fetched, first, Some(expansion))
+        // The source is busy for the network part only: the analysis
+        // below runs without it.
+        let busy = Arc::clone(&self.place(source_name).busy);
+        let (permit, waited) = match Arc::clone(&busy).try_acquire_owned() {
+            Ok(permit) => (permit, None),
+            Err(_) => {
+                let queued = std::time::Instant::now();
+                let permit = busy.acquire_owned().await.expect("never closed");
+                (permit, Some(queued.elapsed()))
             }
-            None => (fetched, None, None),
         };
+        // The whole call keeps within max_fetch_time, the wait included:
+        // an MCP client gives up on a call that runs too long, and a fetch
+        // that cannot finish one request only loads the backend.
+        let limits = match source {
+            SourceConfig::Http(config) => Some((config.max_fetch_time.0, config.timeout.0)),
+            SourceConfig::File(_) => None,
+        };
+        let left = limits
+            .map(|(max, _)| (started + max).saturating_duration_since(std::time::Instant::now()));
+        if let (Some(waited), Some((max, timeout)), Some(left)) = (waited, limits, left) {
+            if left < timeout {
+                return Err(busy_source(source_name, waited, Some(left), max));
+            }
+        }
+        let network = async {
+            let fetched = fetch(&at, &search, &key)
+                .await
+                .map_err(|e| e.with_filters(filters))?;
+            match &profile.expand {
+                Some(expand) => {
+                    let (fetched, first, expansion) =
+                        expand_fetch(&shared, name, &at, &key, filter.clone(), expand, fetched)
+                            .await
+                            .map_err(|e| e.with_filters(filters))?;
+                    Ok((fetched, first, Some(expansion)))
+                }
+                None => Ok((fetched, None, None)),
+            }
+        };
+        let (fetched, first, expansion) = match (left, limits) {
+            (Some(left), Some((max, _))) => tokio::time::timeout(left, network)
+                .await
+                .unwrap_or_else(|_| {
+                    Err(match waited {
+                        Some(waited) => busy_source(source_name, waited, None, max),
+                        None => source_error(
+                            source_name,
+                            FetchError::Paging(PagingError::Deadline { after: max }),
+                        ),
+                    })
+                })?,
+            _ => network.await?,
+        };
+        drop(permit);
         let analysis = Analysis {
             id,
             name: name.clone(),
@@ -500,7 +613,7 @@ impl App {
         let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
             .await
             .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))?;
-        self.cache.insert(handle);
+        lock(&self.cache).insert(handle);
         Ok(format!("h-{id:016x}"))
     }
 
@@ -753,9 +866,9 @@ impl App {
     }
 
     /// The report of a handle again, rows from `offset`, without a fetch.
-    pub fn timeline_page(&mut self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
+    pub fn timeline_page(&self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
-        let handle = self.cache.get(id)?;
+        let handle = lock(&self.cache).get(id)?;
         let profile = profile(&self.shared.catalog, &handle.profile)?;
         if handle.messages.is_empty() {
             return Ok(handle.header.clone());
@@ -772,9 +885,9 @@ impl App {
         }))
     }
 
-    pub fn messages(&mut self, request: &MessagesRequest) -> Result<SafeText, AppError> {
+    pub fn messages(&self, request: &MessagesRequest) -> Result<SafeText, AppError> {
         let id = cache::parse(request.handle).ok_or(AppError::UnknownHandle)?;
-        let handle = self.cache.get(id)?;
+        let handle = lock(&self.cache).get(id)?;
         let level = request.level.map(level).transpose()?;
         let row: Option<&Vec<usize>> = match request.row {
             None => None,
@@ -827,9 +940,9 @@ impl App {
         ))
     }
 
-    pub fn message(&mut self, handle: &str, id: &str) -> Result<SafeText, AppError> {
+    pub fn message(&self, handle: &str, id: &str) -> Result<SafeText, AppError> {
         let handle_id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
-        let handle = self.cache.get(handle_id)?;
+        let handle = lock(&self.cache).get(handle_id)?;
         let position = id
             .strip_prefix('m')
             .and_then(|n| n.parse::<usize>().ok())

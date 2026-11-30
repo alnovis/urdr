@@ -84,7 +84,7 @@ pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenEr
         .next()
         .map(|p| p.example.as_str().to_string())
         .unwrap_or_default();
-    let mut app = App::new(catalog, Tokenizer::new(MASTER, EPOCH))
+    let app = App::new(catalog, Tokenizer::new(MASTER, EPOCH))
         .map_err(|e| GoldenError::Load(vec![e]))?
         .counted_ids();
     app.timeline(&TimelineRequest {

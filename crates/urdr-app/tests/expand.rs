@@ -101,7 +101,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 #[test]
 fn a_payment_on_the_orders_trace_joins_its_row() {
     run(async {
-        let mut app = file_app("", PROFILE);
+        let app = file_app("", PROFILE);
         let page = app.timeline(&request("logs")).await.unwrap();
         let page = page.as_str();
         assert!(
@@ -122,7 +122,7 @@ fn a_payment_on_the_orders_trace_joins_its_row() {
 #[test]
 fn too_many_values_stop_the_expansion() {
     run(async {
-        let mut app = file_app("", &PROFILE.replace("max_values = 2", "max_values = 1"));
+        let app = file_app("", &PROFILE.replace("max_values = 2", "max_values = 1"));
         let page = app.timeline(&request("logs")).await.unwrap();
         let page = page.as_str();
         assert!(
@@ -137,7 +137,7 @@ fn too_many_values_stop_the_expansion() {
 #[test]
 fn max_messages_counts_both_fetches() {
     run(async {
-        let mut app = file_app("max_messages = 3\n", PROFILE);
+        let app = file_app("max_messages = 3\n", PROFILE);
         let error = app.timeline(&request("logs")).await.unwrap_err().text();
         assert_eq!(
             error.as_str(),
@@ -192,7 +192,7 @@ fn a_source_without_query_skips_the_expansion() {
     run(async {
         let port = serve(vec![hits(&LINES[..3])]).await;
         let source = http_source(port, "sql", r#"param_key = "{key}""#, "");
-        let mut app = app(&source, PROFILE);
+        let app = app(&source, PROFILE);
         let page = app.timeline(&request("remote")).await.unwrap();
         assert!(
             page.as_str()
@@ -212,7 +212,7 @@ fn a_text_search_says_so_and_finds_what_it_finds() {
             r#"{"time":"2026-11-25T10:04:00Z","service":"payment","text":"Charged aaaa"}"#;
         let port = serve(vec![hits(&LINES[..3]), hits(&[text_only])]).await;
         let source = http_source(port, "logql", r#"query = "{query}""#, "");
-        let mut app = app(&source, PROFILE);
+        let app = app(&source, PROFILE);
         let page = app.timeline(&request("remote")).await.unwrap();
         let page = page.as_str();
         assert!(
@@ -230,7 +230,7 @@ fn expansion_batches_spend_the_timelines_budget() {
     run(async {
         let port = serve(vec![hits(&LINES[..3])]).await;
         let source = http_source(port, "lucene", r#"q = "{query}""#, "max_requests = 1");
-        let mut app = app(&source, PROFILE);
+        let app = app(&source, PROFILE);
         let error = app.timeline(&request("remote")).await.unwrap_err().text();
         assert_eq!(
             error.as_str(),

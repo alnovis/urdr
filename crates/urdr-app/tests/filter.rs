@@ -93,7 +93,7 @@ fn report(page: &str) -> String {
 #[test]
 fn the_core_keeps_a_tills_rows_and_those_without_a_till() {
     run(async {
-        let mut app = file_app(&store());
+        let app = file_app(&store());
         let seven = app
             .timeline(&request("app", Some(("till", "7"))))
             .await
@@ -129,7 +129,7 @@ fn the_core_keeps_a_tills_rows_and_those_without_a_till() {
 #[test]
 fn a_filter_is_one_of_the_profile_with_a_value_of_its_type() {
     run(async {
-        let mut app = file_app(&store());
+        let app = file_app(&store());
         let unknown = app
             .timeline(&request("app", Some(("seq", "418"))))
             .await
@@ -168,7 +168,7 @@ fn a_narrowed_fetch_asks_for_the_pattern_and_names_what_it_drops() {
         let source = format!(
             "[source.remote]\ntype = \"http\"\nurl = \"http://127.0.0.1:{port}\"\nquery = \"lucene\"\nmap = \".hits[]\"\n\n[source.remote.request]\npath = \"/search\"\nparams = {{ q = \"{{query}}\" }}\n"
         );
-        let mut app = app(&source, &narrowing_store());
+        let app = app(&source, &narrowing_store());
         let page = app
             .timeline(&request("remote", Some(("till", "7"))))
             .await

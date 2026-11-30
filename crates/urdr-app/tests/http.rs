@@ -111,8 +111,7 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 fn a_timeline_over_http_says_what_the_fetch_did() {
     run(async {
         let port = serve(answer()).await;
-        let mut app =
-            App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
+        let app = App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
         let page = app.timeline(&request("1042")).await.unwrap();
         let page = page.as_str();
         assert!(page.contains("| source remote |"), "{page}");
@@ -140,7 +139,7 @@ fn a_timeline_over_http_says_what_the_fetch_did() {
         let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
         let reference = Catalog::from_texts("", &file, &[("store", &store)]).unwrap();
         assert_eq!(reference.profiles.len(), profile.len());
-        let mut app = App::new(reference, Tokenizer::new(b"master", [7; 8])).unwrap();
+        let app = App::new(reference, Tokenizer::new(b"master", [7; 8])).unwrap();
         let expected = app.timeline(&request("1042")).await.unwrap();
         let report = |page: &str| {
             let handle = page["handle: ".len()..].split(' ').next().unwrap();
@@ -169,7 +168,7 @@ fn the_window_notice_blames_the_zone_only_for_a_long_way_off() {
             ),
         ] {
             let port = serve(answer_with(time)).await;
-            let mut app =
+            let app =
                 App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
             let page = app.timeline(&request("1042")).await.unwrap();
             assert!(page.as_str().contains(line), "{time}: {}", page.as_str());
@@ -186,8 +185,7 @@ fn backend_and_map_failures_name_the_step_only() {
             body.len()
         );
         let port = serve(response.into_bytes()).await;
-        let mut app =
-            App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
+        let app = App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
         let error = app.timeline(&request("1042")).await.unwrap_err().text();
         assert_eq!(
             error.as_str(),
@@ -195,7 +193,7 @@ fn backend_and_map_failures_name_the_step_only() {
         );
 
         let port = serve(answer()).await;
-        let mut app = App::new(
+        let app = App::new(
             catalog(port, ".hits[] | {time, service}"),
             Tokenizer::new(b"master", [7; 8]),
         )
@@ -234,8 +232,7 @@ fn a_session_keeps_its_client_and_its_connection() {
                 });
             }
         });
-        let mut app =
-            App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
+        let app = App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
         app.timeline(&request("1042")).await.unwrap();
         app.timeline(&request("1042")).await.unwrap();
         assert_eq!(connections.load(Ordering::SeqCst), 1);

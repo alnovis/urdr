@@ -278,6 +278,20 @@ the engine and sanitizing are synchronous and CPU-bound; a `timeline` call
 runs them in `spawn_blocking`. Each source has a request timeout; a cancelled
 MCP request drops its fetch.
 
+A session serves calls at once, as an MCP client sends them. Each source
+serves one fetch at a time: a call holds the source for its network part
+only (the pages and the expansion batches) and analyzes without it, so the
+next call to the source does not wait for someone else's processing.
+`max_fetch_time` counts from the start of the call, the wait included, and
+a call left less than one request after the wait fetches nothing and says
+the source was busy (sources.md). The handle cache and the session's other
+state sit under short locks never held across an await, so `messages` and
+`message` on a ready handle answer
+while a source fetches for another call. A dropped call (a cancelled
+request) frees its source at once and keeps no handle: the handle is
+stored only after the analysis is awaited. An analysis already running on
+its blocking thread finishes, and its result is thrown away.
+
 ## Configuration
 
 `~/.config/urdr/`: `config.toml` (categories, limits, epoch mode),

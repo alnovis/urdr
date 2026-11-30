@@ -3,6 +3,7 @@
 //! remembered with the call that rebuilds it.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use jiff::Timestamp;
 use urdr_config::text::ConfigText;
@@ -38,7 +39,7 @@ pub(crate) struct Handle {
 
 pub(crate) struct Cache {
     /// Most recent first.
-    handles: VecDeque<Handle>,
+    handles: VecDeque<Arc<Handle>>,
     expired: VecDeque<(u64, SafeText, SafeText)>,
     max_handles: usize,
     max_bytes: usize,
@@ -55,25 +56,26 @@ impl Cache {
     }
 
     pub fn insert(&mut self, handle: Handle) {
-        self.handles.push_front(handle);
+        self.handles.push_front(Arc::new(handle));
         while self.handles.len() > self.max_handles.max(1)
             || (self.handles.len() > 1
                 && self.handles.iter().map(|h| h.bytes).sum::<usize>() > self.max_bytes)
         {
             let old = self.handles.pop_back().expect("more than one handle");
             tracing::info!(handle = %old.name, bytes = old.bytes, "handle evicted");
-            self.expired.push_front((old.id, old.name, old.rerun));
+            self.expired
+                .push_front((old.id, old.name.clone(), old.rerun.clone()));
             self.expired.truncate(REMEMBERED);
         }
     }
 
     /// The handle, now the most recent; an evicted one gives the call that
-    /// rebuilds it.
-    pub fn get(&mut self, id: u64) -> Result<&Handle, AppError> {
+    /// rebuilds it. Shared, so the caller renders it without the lock.
+    pub fn get(&mut self, id: u64) -> Result<Arc<Handle>, AppError> {
         if let Some(i) = self.handles.iter().position(|h| h.id == id) {
             let handle = self.handles.remove(i).expect("found above");
-            self.handles.push_front(handle);
-            return Ok(&self.handles[0]);
+            self.handles.push_front(Arc::clone(&handle));
+            return Ok(handle);
         }
         match self.expired.iter().find(|(old, ..)| *old == id) {
             Some((_, name, rerun)) => Err(AppError::HandleExpired {

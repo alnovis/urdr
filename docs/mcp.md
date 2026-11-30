@@ -191,6 +191,10 @@ Returned as a result with `isError: true` and a text that says what to do next:
   is not echoed
 - `source graylog-dev failed at reading the file; check its configuration`
   -- the step, never the backend's own error text
+- `source graylog-dev was busy with another fetch for 1m 50s; 10s of
+  max_fetch_time 2m left is less than one request; try again` -- a source
+  serves one fetch at a time, and `max_fetch_time` counts the wait
+  (sources.md, "Declarative HTTP source")
 
 Zero messages is not an error: it is a normal result with a hint about the
 window (ingestion time, not data time). A window that starts before the
