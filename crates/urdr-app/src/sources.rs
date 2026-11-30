@@ -11,7 +11,7 @@ use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::http::{Auth, HttpSource, Paging, QueryLanguage, TlsVerify, Transport, private};
 use urdr_config::profile::Profile;
-use urdr_config::source::{FileFormat, FileSource as FileConfig, Source as SourceConfig};
+use urdr_config::source::{FileFormat, FileSource as FileConfig, Source as SourceConfig, Span};
 use urdr_config::text::ConfigText;
 use urdr_model::message::Level;
 use urdr_source::file::{FileSource, matches};
@@ -126,9 +126,10 @@ async fn http(
         language(config.query)
     ));
     lines.line(format!(
-        "  limits: max_messages {}, max_window {}, timeout {}, max_fetch_time {}, max_requests {}",
+        "  limits: max_messages {}, max_window {}, {}, timeout {}, max_fetch_time {}, max_requests {}",
         config.max_messages,
         config.max_window.map_or("none".into(), |s| length(s.0)),
+        retention(config.retention),
         length(config.timeout.0),
         length(config.max_fetch_time.0),
         config.max_requests()
@@ -268,9 +269,10 @@ async fn file(
         config.tz
     ));
     lines.line(format!(
-        "  limits: max_messages {}, max_window {}",
+        "  limits: max_messages {}, max_window {}, {}",
         config.max_messages,
-        config.max_window.map_or("none".into(), |s| length(s.0))
+        config.max_window.map_or("none".into(), |s| length(s.0)),
+        retention(config.retention)
     ));
     if matches!(probe, Probe::None) {
         return;
@@ -409,6 +411,13 @@ fn auth_kind(auth: &Auth) -> &'static str {
         Auth::Header { .. } => "header",
         Auth::Cookie { .. } => "cookie",
     }
+}
+
+/// Unset is said, so the administrator sees it can be filled in.
+fn retention(retention: Option<Span>) -> String {
+    retention.map_or("retention not set".into(), |s| {
+        format!("retention {}", length(s.0))
+    })
 }
 
 /// A length as the config writes it: `7d`, `30s`, `500ms`.

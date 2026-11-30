@@ -461,7 +461,8 @@ dependency); revisit when third parties write plugins.
 
 `urd sources [NAME]` prints what each source is and needs, without the
 network: type and preset, url, `tz`, query language, limits (`max_requests`
-as computed), paging and page size, the auth variables by name with `set`
+as computed; `retention 30d`, or `retention not set` as a nudge to fill it
+in), paging and page size, the auth variables by name with `set`
 or `missing`, the CA file and the number of pins, and whether each jq
 expression compiles -- every source on its own, so one broken `map` does
 not hide the others. It exits 1 when a source fails, 2 when the config or

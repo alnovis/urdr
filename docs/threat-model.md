@@ -180,4 +180,6 @@ call. It never holds original values.
 ## Retention
 
 `reveal` fetches the messages again, so a token can be revealed only while the
-backend still keeps them.
+backend still keeps them. When the token's window starts before the source's
+`retention` (sources.md, "Limits"), `urd reveal` says before fetching that
+the value may be gone, so an empty result does not look like an urdr error.

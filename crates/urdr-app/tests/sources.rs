@@ -111,6 +111,7 @@ fn a_description_names_secrets_by_name_and_each_jq_on_its_own() {
 [source.qa]
 preset = "search-api"
 url = "https://logs.example"
+retention = "30d"
 
 [source.broken]
 type = "http"
@@ -140,6 +141,14 @@ request = { path = "/search", params = { q = "{query}" } }
         "{text}"
     );
     assert!(text.contains("  paging: offset, page_size 500\n"), "{text}");
+    assert!(
+        text.contains("  limits: max_messages 10000, max_window 7d, retention 30d, timeout "),
+        "{text}"
+    );
+    assert!(
+        text.contains("  limits: max_messages 10000, max_window none, retention not set, timeout "),
+        "{text}"
+    );
     // An empty variable is missing; no value is ever printed.
     assert!(
         text.contains("  auth basic: URDR_SOURCE_QA_USER set, URDR_SOURCE_QA_PASSWORD missing\n"),
@@ -341,6 +350,13 @@ fn a_file_source_is_read_whole() {
     let shown = report(&catalog, Some("app"), Probe::Connection, &[]);
     assert!(shown.ok);
     assert!(shown.text.contains(", 22 messages\n"), "{}", shown.text);
+    assert!(
+        shown
+            .text
+            .contains("  limits: max_messages 10000, max_window none, retention not set\n"),
+        "{}",
+        shown.text
+    );
     let error = run(sources(&catalog, Some("nope"), Probe::None, |_| None))
         .err()
         .unwrap();
