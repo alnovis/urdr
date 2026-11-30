@@ -112,7 +112,18 @@ stops a determined agent.
   the `urd` binary; libsecret on desktop Linux. Without either (headless
   Linux): a file with mode 0600 plus a warning at start, or systemd
   credentials.
-- Backend credentials also in the key store, not in the client's environment.
+- Backend credentials also in the key store, not in the client's environment
+  (phase 5; until then, see below).
+- Until the key store, backend credentials come from environment variables,
+  and in stdio mode the MCP client starts urd: the variables come from the
+  server entry in the client's config (`env` in `.mcp.json` for Claude Code)
+  or are inherited from the environment the client itself runs in. Either
+  way the agent can read them: the config is a file of the same user, an
+  inherited variable is in the agent's own shell, and the server's
+  environment is readable by the same user (`/proc/<pid>/environ` on Linux,
+  `ps -E` on macOS). The server entry's `env` is still the better place: the
+  variables reach only urd, not every command the agent runs, so a command's
+  log or an error dump does not carry them by accident.
 - `urd reveal` refuses to run unless stdin is a terminal, and asks for
   confirmation. A pseudo-terminal defeats this; it guards against accidents.
 - A sensitive key (`key_category`) is asked from the person through MCP

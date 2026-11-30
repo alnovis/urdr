@@ -196,7 +196,8 @@ named in the error, never a value: `no credentials for source logs-qa
 (URDR_SOURCE_LOGS_QA_USER not set, URDR_SOURCE_LOGS_QA_PASSWORD not set):
 see urd sources --check`. The list says where the secrets were looked for,
 so the key store adds an item to it. Credentials over plain `http` are
-allowed only to localhost.
+allowed only to localhost, or with `transport = "private-network"` (see
+"Transport").
 
 Credentials never go into `url`, the path included; only into `auth`. The
 url takes no user, query or fragment (`url takes no user, query or
