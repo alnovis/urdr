@@ -1,0 +1,81 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: graylog
+  labels:
+    app.kubernetes.io/name: graylog
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: graylog
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: graylog
+    spec:
+      containers:
+        - name: graylog
+          image: graylog/graylog
+          env:
+            - name: GRAYLOG_PASSWORD_SECRET
+              value: test-only-graylog-password-secret
+            # sha256 of the root password test-only-graylog
+            - name: GRAYLOG_ROOT_PASSWORD_SHA2
+              value: 0bbdd4e91acb0039690a7261d515be75ecbb51e1cac57083dba0f05da8fc2d21
+            - name: GRAYLOG_HTTP_BIND_ADDRESS
+              value: 0.0.0.0:9000
+            - name: GRAYLOG_HTTP_EXTERNAL_URI
+              value: http://localhost:9000/
+            - name: GRAYLOG_ELASTICSEARCH_HOSTS
+              value: http://graylog-opensearch:9200
+            - name: GRAYLOG_MONGODB_URI
+              value: mongodb://graylog-mongodb:27017/graylog
+            - name: GRAYLOG_SERVER_JAVA_OPTS
+              value: -Xms1g -Xmx1g -XX:+UseG1GC -server -XX:-OmitStackTraceInFastThrow -Djdk.tls.acknowledgeCloseNotify=true -Dlog4j2.formatMsgNoLookups=true
+          ports:
+            - name: api
+              containerPort: 9000
+            - name: gelf
+              containerPort: 12201
+          readinessProbe:
+            httpGet:
+              path: /api/system/lbstatus
+              port: api
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 250m
+              memory: 1Gi
+            limits:
+              memory: 1536Mi
+          volumeMounts:
+            - name: data
+              mountPath: /usr/share/graylog/data/data
+            - name: journal
+              mountPath: /usr/share/graylog/data/journal
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: journal
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: graylog
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: graylog
+  ports:
+    - name: api
+      port: 9000
+      targetPort: api
+      nodePort: 31004
+    - name: gelf
+      port: 12201
+      targetPort: gelf
+      nodePort: 31005

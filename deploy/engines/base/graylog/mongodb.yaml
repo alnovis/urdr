@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: graylog-mongodb
+  labels:
+    app.kubernetes.io/name: graylog-mongodb
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: graylog-mongodb
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: graylog-mongodb
+    spec:
+      containers:
+        - name: mongodb
+          image: mongo
+          args:
+            - --wiredTigerCacheSizeGB=0.25
+          ports:
+            - name: mongodb
+              containerPort: 27017
+          readinessProbe:
+            tcpSocket:
+              port: mongodb
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+      volumes:
+        - name: data
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: graylog-mongodb
+spec:
+  selector:
+    app.kubernetes.io/name: graylog-mongodb
+  ports:
+    - name: mongodb
+      port: 27017
+      targetPort: mongodb

@@ -12,6 +12,8 @@ starts clean.
 | OpenSearch | 31001 | `URDR_ENGINE_OPENSEARCH_URL` |
 | ClickHouse | 31002 | `URDR_ENGINE_CLICKHOUSE_URL` |
 | Grafana, with the Loki above as data source `urdr-loki` | 31003 | `URDR_ENGINE_GRAFANA_URL` (its test also needs the Loki one) |
+| Graylog API, with its own MongoDB and OpenSearch | 31004 | `URDR_ENGINE_GRAYLOG_URL` |
+| Graylog GELF HTTP input (the test creates it) | 31005 | `URDR_ENGINE_GRAYLOG_GELF_URL` |
 
 OpenSearch, here and under Graylog, needs `vm.max_map_count` of at least
 262144 on the node.

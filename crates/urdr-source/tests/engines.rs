@@ -97,10 +97,10 @@ fn request(terms: Vec<Term>, key: &str) -> Request {
     }
 }
 
-/// The fetch once it holds `expected` messages, or after 15 seconds:
+/// The fetch once it holds `expected` messages, or after 30 seconds:
 /// engines index what they took in a little later.
 async fn settled(source: &HttpFetch, request: &Request, expected: usize) -> Fetched {
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let fetched = source
             .fetch(request)
@@ -621,5 +621,201 @@ fn grafana_loki_reads_data_frames_with_string_times() {
             expected(&lines, &times, &[0, 1, 3])
         );
         assert_eq!(fetched.messages[0].fields["run"], run.as_str());
+    });
+}
+
+const GRAYLOG_ADMIN: &str = "admin";
+const GRAYLOG_PASSWORD: &str = "test-only-graylog";
+const GRAYLOG_INPUT: &str = "urdr-test gelf";
+
+fn graylog(request: reqwest::RequestBuilder, body: Option<Value>) -> reqwest::RequestBuilder {
+    let request = request
+        .basic_auth(GRAYLOG_ADMIN, Some(GRAYLOG_PASSWORD))
+        .header("X-Requested-By", "urdr-test");
+    match body {
+        Some(body) => request
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => request,
+    }
+}
+
+/// The GELF HTTP input on port 12201, made unless it is there.
+async fn graylog_input(url: &str) {
+    let inputs = sent(
+        graylog(http().get(format!("{url}/api/system/inputs")), None),
+        "inputs",
+    )
+    .await;
+    let present = inputs["inputs"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|i| i["title"] == GRAYLOG_INPUT));
+    if present {
+        return;
+    }
+    let input = json!({
+        "title": GRAYLOG_INPUT,
+        "type": "org.graylog2.inputs.gelf.http.GELFHttpInput",
+        "global": true,
+        "configuration": {
+            "bind_address": "0.0.0.0",
+            "port": 12201,
+            "recv_buffer_size": 1048576,
+            "number_worker_threads": 2,
+            "enable_cors": true,
+            "max_chunk_size": 65536,
+            "idle_writer_timeout": 60,
+            "decompress_size_limit": 8388608,
+            "tls_enable": false,
+        },
+    });
+    let made = graylog(http().post(format!("{url}/api/system/inputs")), Some(input));
+    sent(made, "make the input").await;
+}
+
+/// The GELF level of a level name.
+fn syslog(level: &str) -> u8 {
+    match level {
+        "error" => 3,
+        "warn" => 4,
+        _ => 6,
+    }
+}
+
+/// `lines` sent to the GELF HTTP input with `host` as the service and
+/// `_run`; `extra` adds a field to the line at a position. The first send
+/// waits up to 30 seconds for the input to start. Their times.
+async fn graylog_send(
+    gelf: &str,
+    run: &str,
+    lines: &[Line],
+    extra: &[(usize, &str, &str)],
+) -> Vec<Timestamp> {
+    let times = times(lines.len());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for (i, (line, time)) in lines.iter().zip(&times).enumerate() {
+        let mut message = json!({
+            "version": "1.1",
+            "host": line.service,
+            "short_message": line.text,
+            "timestamp": time.as_millisecond() as f64 / 1000.0,
+            "level": syslog(line.level),
+            "_run": run,
+        });
+        for (_, field, value) in extra.iter().filter(|(at, ..)| *at == i) {
+            message[format!("_{field}")] = json!(value);
+        }
+        loop {
+            let send = http()
+                .post(format!("{gelf}/gelf"))
+                .header("Content-Type", "application/json")
+                .body(message.to_string())
+                .send()
+                .await;
+            match send {
+                Ok(response) if response.status().is_success() => break,
+                Ok(response) => panic!("gelf: {}", response.status()),
+                Err(_) if i == 0 && Instant::now() < deadline => {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                Err(e) => panic!("gelf: {e}"),
+            }
+        }
+    }
+    times
+}
+
+fn graylog_source(url: &str, extra: &str) -> HttpFetch {
+    with_secrets(
+        &source("graylog", url, extra),
+        &[("USER", GRAYLOG_ADMIN), ("PASSWORD", GRAYLOG_PASSWORD)],
+    )
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn graylog_finds_phrases_prefixes_and_fields_across_pages() {
+    let url = engine_url("GRAYLOG");
+    let gelf = engine_url("GRAYLOG_GELF");
+    let run = run_id();
+    let number = format!("1042{}", Timestamp::now().subsec_nanosecond());
+    let quoted = format!(r#"a"b\c 1042-{run}"#);
+    let trace = format!("{run}-0f8fad5b");
+    let lines = [
+        line("checkout", "info", format!("order {quoted} placed")),
+        line("payment", "error", format!("charge {number}_7_3 failed")),
+        line(
+            "checkout",
+            "info",
+            format!(r#"order a"b\c 1043-{run} placed"#),
+        ),
+        line("checkout", "info", format!("order {number}7 placed")),
+        line("email", "warn", format!("sent {number} once")),
+        line("checkout", "info", "span done".to_string()),
+        line("checkout", "info", format!("span {trace} mentioned")),
+    ];
+    block_on(async {
+        graylog_input(&url).await;
+        let times = graylog_send(&gelf, &run, &lines, &[(5, "trace_id", &trace)]).await;
+        let source = graylog_source(&url, "page_size = 1");
+
+        let by_key = request(
+            vec![
+                Term::Contains(quoted.clone()),
+                Term::Prefix(format!("{number}_")),
+            ],
+            &number,
+        );
+        let fetched = settled(&source, &by_key, 2).await;
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &[0, 1])
+        );
+        assert_eq!(fetched.messages[0].fields["run"], run.as_str());
+
+        let by_field = request(
+            vec![Term::Field {
+                path: "trace_id".into(),
+                value: trace.clone(),
+            }],
+            &trace,
+        );
+        let fetched = settled(&source, &by_field, 1).await;
+        assert_eq!(summary(&fetched.messages), expected(&lines, &times, &[5]));
+    });
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn graylog_takes_an_expansion_batch_of_50_values() {
+    let url = engine_url("GRAYLOG");
+    let gelf = engine_url("GRAYLOG_GELF");
+    let run = run_id();
+    let value = |i: usize| format!("{run}-{i:02}-0f8fad5b-d9cb-469f-a165-70867728950e");
+    let lines: Vec<Line> = (0..=50)
+        .map(|i| line("checkout", "info", format!("span {i} done")))
+        .collect();
+    let extra: Vec<(usize, String)> = (0..=50).map(|i| (i, value(i))).collect();
+    let extra: Vec<(usize, &str, &str)> = extra
+        .iter()
+        .map(|(i, v)| (*i, "trace_id", v.as_str()))
+        .collect();
+    block_on(async {
+        graylog_input(&url).await;
+        let times = graylog_send(&gelf, &run, &lines, &extra).await;
+        let source = graylog_source(&url, "");
+        let terms = (0..50)
+            .map(|i| Term::Field {
+                path: "trace_id".into(),
+                value: value(i),
+            })
+            .collect();
+        let batch = request(terms, &run);
+        let fetched = settled(&source, &batch, 50).await;
+        let picked: Vec<usize> = (0..50).collect();
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &picked)
+        );
     });
 }

@@ -7,6 +7,7 @@ resources:
   - opensearch
   - clickhouse
   - grafana
+  - graylog
 images:
   - name: grafana/loki
     newTag: 3.5.0
@@ -16,3 +17,7 @@ images:
     newTag: 25.8.33.6
   - name: grafana/grafana
     newTag: 13.3.1
+  - name: graylog/graylog
+    newTag: 7.0.15
+  - name: mongo
+    newTag: 7.0.45
