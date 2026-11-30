@@ -302,6 +302,12 @@ fn lock(memory: &Mutex<Memory>) -> std::sync::MutexGuard<'_, Memory> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Whether the whole text is token-shaped, `<category:hex>` with twelve or
+/// sixteen digits: it carries no value, whoever wrote it.
+pub fn is_token(text: &str) -> bool {
+    parse(text).is_some()
+}
+
 /// The category and the six or eight bytes of `<category:hex>`.
 fn parse(text: &str) -> Option<(&str, Vec<u8>)> {
     let (category, hex) = text.strip_prefix('<')?.strip_suffix('>')?.split_once(':')?;

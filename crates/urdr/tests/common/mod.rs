@@ -37,6 +37,17 @@ pub fn stderr(out: &Output) -> String {
         .collect()
 }
 
+/// The state directory of a test's home: the audit log goes there, never
+/// to the state directory of the machine the test runs on.
+pub fn state_home(home: &Path) -> PathBuf {
+    home.join(".local/state")
+}
+
+/// The audit log of a test's home.
+pub fn audit_log(home: &Path) -> PathBuf {
+    state_home(home).join("urdr/audit.jsonl")
+}
+
 /// Every `urd` a test starts gets this: no system key store.
 pub const KEY_STORE: (&str, &str) = ("URDR_KEY_STORE", "off");
 
@@ -52,6 +63,7 @@ pub fn urd_env(config_home: &Path, args: &[&str], env: &[(&str, &str)]) -> Outpu
         .args(args)
         .env("HOME", config_home)
         .env("XDG_CONFIG_HOME", config_home)
+        .env("XDG_STATE_HOME", state_home(config_home))
         .env(KEY_STORE.0, KEY_STORE.1)
         .envs(env.iter().copied())
         .output()

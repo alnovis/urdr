@@ -214,8 +214,25 @@ impl Detectors {
     /// Escapes forged tokens, finds values and replaces them; `key` is the
     /// requested key, written as `<key>` where a value equals it.
     pub fn scan(&self, text: &NormText, key: Option<&NormText>, tokens: &Tokenizer) -> Scan {
+        self.scan_kinds(text, key, tokens, self.kinds())
+    }
+
+    /// `scan` without the opaque detector: for a key in the audit log,
+    /// where an order's UUID must stay readable and a phone must not.
+    pub fn scan_personal(&self, text: &NormText, tokens: &Tokenizer) -> Scan {
+        let mut kinds = self.kinds();
+        kinds.retain(|kind| !matches!(kind, Kind::Opaque));
+        self.scan_kinds(text, None, tokens, kinds)
+    }
+
+    fn scan_kinds(
+        &self,
+        text: &NormText,
+        key: Option<&NormText>,
+        tokens: &Tokenizer,
+        kinds: Vec<Kind>,
+    ) -> Scan {
         let text = escape_forged(text);
-        let kinds = self.kinds();
         let mut hits = Vec::new();
         for (rank, &kind) in kinds.iter().enumerate() {
             for (start, end) in self.find(kind, &text) {

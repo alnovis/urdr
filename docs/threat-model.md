@@ -193,6 +193,50 @@ A local append-only log of tool calls, keys (as tokens for profiles with
 `key_category`), replacement counts per category, and every `reveal` and `token`
 call. It never holds original values.
 
+The file is `urdr/audit.jsonl` in `$XDG_STATE_HOME`, else in
+`~/.local/state`, or wherever `audit_log` in `config.toml` puts it (a
+relative path is taken from the config directory); the state directory,
+not the config one, since it is no setting. Mode 0600, opened for appends,
+one JSON object per line:
+
+```json
+{"time":"2026-11-25T10:31:02Z","pid":4711,"interface":"mcp","event":"timeline","epoch":"7c41a2d9e0b35f18","profile":"orders","source":"app","key":"1042","from":"2026-11-25T10:00:00Z","to":"2026-11-25T10:30:00Z","handle":"h-3fa91c0e7b2d4f18","messages":312,"tokens":{"email":14,"phone":3}}
+```
+
+Events: `timeline`, `timeline page`, `messages`, `message`, `sources` and
+`profiles` of either interface; `elicitation` with its outcome (`asked`,
+`accepted` with the key's token, `refused` with the text); `reveal` with
+the token, epoch, request, `--credential` and the outcome (`revealed` and
+how many values, `declined`, `refused`); `secret` with `set` or `remove`
+and the variable's name. A refused call carries the refusal text.
+
+What a caller wrote is never stored as written. A key, a profile or source
+name, a filter value passes through the detectors of personal and secret
+categories -- email, phone, card, IBAN, ip, credentials, config categories
+-- but not `opaque`: a phone sent by mistake to a profile without
+`key_category` becomes a token, while an order's UUID stays readable,
+since it is what the log is for. A text that is wholly a token stays as it
+is. `contains` is stored as its length (`17 chars`) unless it is wholly a
+token: a model may write anything there, names the detectors miss
+included.
+
+`urd mcp` and CLI commands append to one file at once. On a local file
+system (ext4, APFS) one write in append mode up to 4 KiB does not
+interleave with another, so a line is built whole and written in one call;
+a field of variable length is cut to 512 bytes, and a line still too long
+drops those fields and says `"truncated": true`. Network file systems
+such as NFS give no such promise: keep the log on a local disk.
+
+A log that cannot be opened or written is a warning on stderr, once per
+process, and a line in the `timeline` header, since an MCP client keeps
+stderr to itself: `notice: audit log unavailable (cannot be opened); this
+run is not recorded`. It never refuses a call: the log is friction here,
+and a refusal would stop the person, not the agent.
+
+There is no rotation yet. An event is a few hundred bytes; hundreds of MCP
+calls a day add up to tens of megabytes a year, fine for a local file.
+Rotation can come when someone asks for it.
+
 ## Retention
 
 `reveal` fetches the messages again, so a token can be revealed only while the

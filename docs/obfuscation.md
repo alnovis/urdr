@@ -645,6 +645,7 @@ mode.
 phone_region = "DE"          # for numbers written without a country code
 disable = ["iban"]           # built-in categories turned off
 text = "rules-only"          # the floor: a profile can be stricter, never looser
+audit_log = "/var/log/urdr/audit.jsonl"  # default: urdr/audit.jsonl in the state directory
 
 [categories]
 "shop.v1.Order.buyer.name" = "name"

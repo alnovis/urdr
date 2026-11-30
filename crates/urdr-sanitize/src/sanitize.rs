@@ -36,6 +36,50 @@ pub enum SafeNode {
     Key,
 }
 
+impl SafeMessage {
+    /// Adds the tokens of this message to `into`, by category.
+    pub fn count_tokens(&self, into: &mut BTreeMap<String, usize>) {
+        self.service.count_tokens(into);
+        for node in [&self.text, &self.fields].into_iter().flatten() {
+            node.count_tokens(into);
+        }
+    }
+}
+
+impl SafeNode {
+    /// Adds the tokens of this node to `into`, by category: what was
+    /// replaced, for the audit log.
+    pub fn count_tokens(&self, into: &mut BTreeMap<String, usize>) {
+        fn add(into: &mut BTreeMap<String, usize>, token: &Token) {
+            *into.entry(token.category().to_string()).or_default() += 1;
+        }
+        match self {
+            SafeNode::Object { entries, .. } => {
+                for (key, node) in entries {
+                    if let SafeKey::Token(token) = key {
+                        add(into, token);
+                    }
+                    node.count_tokens(into);
+                }
+            }
+            SafeNode::Array(nodes) | SafeNode::Join(nodes) => {
+                for node in nodes {
+                    node.count_tokens(into);
+                }
+            }
+            SafeNode::Text(pieces) => {
+                for piece in pieces {
+                    if let Piece::Token(token) = piece {
+                        add(into, token);
+                    }
+                }
+            }
+            SafeNode::Token(token) => add(into, token),
+            SafeNode::Number(_) | SafeNode::Bool(_) | SafeNode::Null | SafeNode::Key => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SafeKey {
     /// A name written in the config or the profile.

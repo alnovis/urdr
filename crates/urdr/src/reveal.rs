@@ -9,10 +9,13 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use jiff::Timestamp;
+use urdr_app::audit::Field;
 use urdr_app::{App, TOKEN_SCHEME, parse_time};
+use urdr_config::catalog::Catalog;
 use urdr_config::config::Class;
 
-use super::{RevealArgs, catalog, config_dir, note_master_file, open, store};
+use super::{RevealArgs, audit, catalog, config_dir, note_master_file, open, store};
 
 pub fn reveal(dir: Option<&Path>, args: &RevealArgs) -> ExitCode {
     match run(dir, args) {
@@ -61,10 +64,66 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
         return Err("urd reveal needs --from and --to of the output that showed the token; copy them from its rerun line".to_string().into());
     };
     let from = parse_time("from", from).map_err(|e| e.text().to_string())?;
-    parse_time("to", to).map_err(|e| e.text().to_string())?;
+    let to = parse_time("to", to).map_err(|e| e.text().to_string())?;
 
     let dir = config_dir(dir)?;
     let catalog = catalog(&dir)?;
+    // Every reveal from here on goes to the audit log, never its value.
+    let audit = audit(&dir, &catalog, "cli");
+    let known = |name: &str, found: bool| if found { name } else { "unknown" }.to_string();
+    let mut fields = vec![
+        ("token", Field::text(token)),
+        ("epoch", Field::text(args.epoch.as_str())),
+        (
+            "profile",
+            Field::long(known(
+                &args.request.profile,
+                catalog.profiles.contains_key(args.request.profile.as_str()),
+            )),
+        ),
+        (
+            "source",
+            Field::long(known(
+                &args.request.source,
+                catalog.sources.contains_key(args.request.source.as_str()),
+            )),
+        ),
+        ("from", Field::text(from.to_string())),
+        ("to", Field::text(to.to_string())),
+        ("credential", Field::flag(args.credential)),
+    ];
+    let result = reveal_with(&dir, catalog, args, category, epoch, from);
+    match &result {
+        Ok(values) => {
+            fields.push(("outcome", Field::text("revealed")));
+            fields.push(("values", Field::number(*values)));
+        }
+        Err(Refusal::Text(text)) if text == DECLINED => {
+            fields.push(("outcome", Field::text("declined")));
+        }
+        Err(Refusal::Text(text)) => {
+            fields.push(("outcome", Field::text("refused")));
+            fields.push(("refused", Field::long(text.as_str())));
+        }
+        Err(Refusal::Code(_)) => fields.push(("outcome", Field::text("refused"))),
+    }
+    audit.record("reveal", fields);
+    result.map(|_| ())
+}
+
+const DECLINED: &str = "nothing revealed";
+
+/// The reveal itself, after the config is loaded: the number of values
+/// shown.
+fn reveal_with(
+    dir: &Path,
+    catalog: Catalog,
+    args: &RevealArgs,
+    category: &str,
+    epoch: [u8; 8],
+    from: Timestamp,
+) -> Result<usize, Refusal> {
+    let token = args.token.as_str();
     let credential = match catalog.config.class_of(category) {
         Some(Class::Contact) => false,
         Some(Class::Credential) => true,
@@ -79,7 +138,7 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
         .ok_or_else(|| "urd reveal shows values only at a terminal; run it in one".to_string())?;
 
     let secrets = store::secrets();
-    let master = match secrets.master_place(&dir).map_err(|e| e.text())? {
+    let master = match secrets.master_place(dir).map_err(|e| e.text())? {
         None => {
             return Err(
                 "there is no master secret yet, so no token was made with it"
@@ -88,15 +147,14 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
             );
         }
         Some(_) => {
-            let (master, place) = secrets.master(&dir).map_err(|e| e.text())?;
-            note_master_file(&dir, place);
+            let (master, place) = secrets.master(dir).map_err(|e| e.text())?;
+            note_master_file(dir, place);
             master
         }
     };
     let mut app = App::for_reveal(catalog, &master, epoch, token)?.with_secrets(Arc::new(secrets));
 
-    if let Some(warning) = app.before_retention(&args.request.source, from, jiff::Timestamp::now())
-    {
+    if let Some(warning) = app.before_retention(&args.request.source, from, Timestamp::now()) {
         tty.say(&format!("warning: {warning}"));
     }
     let question = if credential {
@@ -107,7 +165,7 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
         format!("reveal {token} of epoch {}? [y/N] ", args.epoch)
     };
     if !tty.ask(&question) {
-        return Err("nothing revealed".to_string().into());
+        return Err(DECLINED.to_string().into());
     }
     open(&mut app, &args.request)?;
     let values = app.revealed();
@@ -119,7 +177,7 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
         .into()),
         [value] => {
             tty.say(&format!("{token} = {value}"));
-            Ok(())
+            Ok(1)
         }
         several => {
             tty.say(&format!(
@@ -129,7 +187,7 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
             for value in several {
                 tty.say(&format!("  {value}"));
             }
-            Ok(())
+            Ok(several.len())
         }
     }
 }

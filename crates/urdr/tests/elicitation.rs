@@ -8,7 +8,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::mcp::{Session, text};
-use common::scratch;
+use common::{audit_log, scratch};
 use serde_json::{Value, json};
 
 /// What the user types; its digits must show nowhere.
@@ -108,13 +108,31 @@ fn nothing_shows_the_value(session: Session) {
 
 #[test]
 fn an_accepted_form_becomes_a_token_key_and_the_value_shows_nowhere() {
-    let mut session = Session::start(&config("accept"), "trace", form());
+    let dir = config("accept");
+    let mut session = Session::start(&dir, "trace", form());
     let (page, failed) = asked(&mut session, "accept");
     assert!(!failed, "{page}");
     let header = page.lines().nth(1).unwrap();
     assert!(header.starts_with("key <phone:"), "{header}");
     assert!(page.contains(" | 2 messages"), "{page}");
     nothing_shows_the_value(session);
+    // The audit log has the outcome and the token, not the value.
+    let log = std::fs::read_to_string(audit_log(&dir)).unwrap();
+    assert!(!log.contains(DIGITS), "the value in the audit log: {log}");
+    let token = header
+        .strip_prefix("key ")
+        .unwrap()
+        .split(' ')
+        .next()
+        .unwrap();
+    let accepted = log
+        .lines()
+        .find(|line| line.contains("\"event\":\"elicitation\"") && line.contains("\"accepted\""))
+        .unwrap_or_else(|| panic!("{log}"));
+    assert!(
+        accepted.contains(&format!("\"key\":\"{token}\"")),
+        "{accepted}"
+    );
 }
 
 #[test]

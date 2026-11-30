@@ -5,7 +5,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::{KEY_STORE, root, scratch, text, urd_in};
+use common::{KEY_STORE, root, scratch, state_home, text, urd_in};
 
 /// What the user types; its digits must show nowhere.
 const TYPED: &str = "+49 30 1234567";
@@ -78,6 +78,7 @@ fn a_sensitive_key_is_read_at_the_terminal_without_echo() {
         .args(timeline(&dir, "customers"))
         .env("HOME", &dir)
         .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_STATE_HOME", state_home(&dir))
         .env(KEY_STORE.0, KEY_STORE.1);
     let mut session = rexpect::session::spawn_command(command, Some(10_000)).unwrap();
     session.exp_string("phone for profile customers: ").unwrap();
@@ -135,6 +136,7 @@ fn without_a_terminal_a_piped_key_is_not_taken() {
         .args(timeline(&dir, "customers"))
         .env("HOME", &dir)
         .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_STATE_HOME", state_home(&dir))
         .env(KEY_STORE.0, KEY_STORE.1)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

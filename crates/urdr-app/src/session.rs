@@ -20,16 +20,17 @@ use urdr_model::id::{ExternalId, InternalId, identify};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_render::{BUDGET, Timeline};
-use urdr_sanitize::detect::Detectors;
+use urdr_sanitize::detect::{Detectors, Piece};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
-use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer, Unresolved, Widths};
+use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer, Unresolved, Widths, is_token};
 use urdr_source::file::{FileError, FileSource, matches};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
 use urdr_source::map::MapError;
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 
+use crate::audit::{Audit, Field};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
 use crate::row_links::row_links;
@@ -118,6 +119,7 @@ pub struct App {
     ids: Mutex<Ids>,
     places: BTreeMap<ConfigText, SourceState>,
     secrets: Arc<Secrets>,
+    audit: Arc<Audit>,
 }
 
 /// What a session keeps per source.
@@ -159,6 +161,8 @@ struct Analysis {
     retention: Option<SignedDuration>,
     /// The retention, when the window starts before it.
     before_retention: Option<SignedDuration>,
+    /// Why the audit log records nothing, for a header notice.
+    audit_unavailable: Option<&'static str>,
 }
 
 /// A row filter of a request, checked against the profile: a group of
@@ -461,7 +465,56 @@ impl App {
             secrets: Arc::new(Secrets::environment(Box::new(|name| {
                 std::env::var(name).ok()
             }))),
+            audit: Arc::new(Audit::none()),
         })
+    }
+
+    /// Calls recorded in this audit log instead of none.
+    pub fn with_audit(mut self, audit: Arc<Audit>) -> Self {
+        self.audit = audit;
+        self
+    }
+
+    pub fn audit(&self) -> &Audit {
+        &self.audit
+    }
+
+    /// Text a caller gave, as the audit log may hold it: whole tokens as
+    /// they are; anything else through the detectors of personal and
+    /// secret categories, without opaque, so an order's UUID stays readable
+    /// and a phone becomes a token.
+    pub fn audit_text(&self, text: &str) -> String {
+        if is_token(text) {
+            return text.to_string();
+        }
+        let scan = self
+            .shared
+            .detectors
+            .scan_personal(&NormText::new(text), &self.shared.tokens);
+        let mut widths = Widths::with_long(self.shared.tokens.long_tokens());
+        for piece in &scan.pieces {
+            if let Piece::Token(token) = piece {
+                widths.add(token);
+            }
+        }
+        scan.pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Text(text) => text.as_str().to_string(),
+                Piece::Token(token) => widths.text(token).to_string(),
+                Piece::Key => "<key>".to_string(),
+            })
+            .collect()
+    }
+
+    /// `contains` as the audit log holds it: a whole token as it is, other
+    /// text by its length only, since a model may write anything there.
+    fn audit_contains(text: &str) -> String {
+        if is_token(text) {
+            text.to_string()
+        } else {
+            format!("{} chars", text.chars().count())
+        }
     }
 
     /// Source secrets from these places instead of the environment alone.
@@ -667,7 +720,7 @@ impl App {
 
     pub async fn timeline(&self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
         let handle = self.open(request).await?;
-        self.timeline_page(&handle, 0)
+        self.opened_page(&handle)
     }
 
     /// The CLI's line to go on from a handle in another process: the same
@@ -701,6 +754,49 @@ impl App {
     /// A caller that drops the future (a cancelled MCP request) leaves no
     /// handle: it is kept only after the analysis is awaited.
     pub async fn open(&self, request: &TimelineRequest<'_>) -> Result<String, AppError> {
+        let result = self.open_unaudited(request).await;
+        let mut fields = vec![
+            ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
+            ("profile", Field::long(self.audit_text(request.profile))),
+            ("source", Field::long(self.audit_text(request.source))),
+            ("key", Field::long(self.audit_text(request.key))),
+        ];
+        fields.extend(request.from.map(|t| ("from", Field::text(t.to_string()))));
+        fields.extend(request.to.map(|t| ("to", Field::text(t.to_string()))));
+        if let Some((group, value)) = request.filter {
+            fields.push((
+                "filter",
+                Field::long(format!(
+                    "{}={}",
+                    self.audit_text(group),
+                    self.audit_text(value)
+                )),
+            ));
+        }
+        match &result {
+            Ok(name) => {
+                fields.push(("handle", Field::text(name.as_str())));
+                let handle = cache::parse(name).and_then(|id| lock(&self.cache).get(id).ok());
+                if let Some(handle) = handle {
+                    fields.push(("messages", Field::number(handle.messages.len())));
+                    let mut tokens = BTreeMap::new();
+                    for message in &handle.messages {
+                        message.count_tokens(&mut tokens);
+                    }
+                    let tokens = tokens
+                        .into_iter()
+                        .map(|(category, count)| (category, serde_json::Value::from(count)))
+                        .collect();
+                    fields.push(("tokens", Field::Short(serde_json::Value::Object(tokens))));
+                }
+            }
+            Err(error) => fields.push(("refused", Field::long(error.text().as_str()))),
+        }
+        self.audit.record("timeline", fields);
+        result
+    }
+
+    async fn open_unaudited(&self, request: &TimelineRequest<'_>) -> Result<String, AppError> {
         let started = std::time::Instant::now();
         let id = self.next_id();
         let shared = Arc::clone(&self.shared);
@@ -843,6 +939,7 @@ impl App {
             narrowed: narrowed.is_some(),
             retention,
             before_retention,
+            audit_unavailable: self.audit.unavailable(),
         };
         let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
             .await
@@ -873,6 +970,7 @@ impl App {
             narrowed,
             retention,
             before_retention,
+            audit_unavailable,
         } = analysis;
         let profile = shared
             .catalog
@@ -1056,6 +1154,14 @@ impl App {
                 " may be missing"
             );
         }
+        if let Some(reason) = audit_unavailable {
+            header = safe_format!(
+                header,
+                "\nnotice: audit log unavailable (",
+                SafeText::literal(reason),
+                "); this run is not recorded"
+            );
+        }
         if safe.is_empty() {
             header = safe_format!(
                 header,
@@ -1105,6 +1211,25 @@ impl App {
 
     /// The report of a handle again, rows from `offset`, without a fetch.
     pub fn timeline_page(&self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
+        let result = self.timeline_page_unaudited(handle, offset);
+        let mut fields = vec![
+            ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
+            ("handle", Field::long(self.audit_text(handle))),
+            ("offset", Field::number(offset)),
+        ];
+        if let Err(error) = &result {
+            fields.push(("refused", Field::long(error.text().as_str())));
+        }
+        self.audit.record("timeline page", fields);
+        result
+    }
+
+    /// The first page of a handle `open` just made and recorded.
+    pub fn opened_page(&self, handle: &str) -> Result<SafeText, AppError> {
+        self.timeline_page_unaudited(handle, 0)
+    }
+
+    fn timeline_page_unaudited(&self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(id)?;
         let profile = profile(&self.shared.catalog, &handle.profile)?;
@@ -1125,6 +1250,33 @@ impl App {
     }
 
     pub fn messages(&self, request: &MessagesRequest) -> Result<SafeText, AppError> {
+        let result = self.messages_unaudited(request);
+        let mut fields = vec![
+            ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
+            ("handle", Field::long(self.audit_text(request.handle))),
+            ("offset", Field::number(request.offset)),
+        ];
+        fields.extend(request.limit.map(|n| ("limit", Field::number(n))));
+        for (name, value) in [
+            ("row", request.row),
+            ("service", request.service),
+            ("level", request.level),
+        ] {
+            fields.extend(value.map(|v| (name, Field::long(self.audit_text(v)))));
+        }
+        fields.extend(
+            request
+                .contains
+                .map(|c| ("contains", Field::long(Self::audit_contains(c)))),
+        );
+        if let Err(error) = &result {
+            fields.push(("refused", Field::long(error.text().as_str())));
+        }
+        self.audit.record("messages", fields);
+        result
+    }
+
+    fn messages_unaudited(&self, request: &MessagesRequest) -> Result<SafeText, AppError> {
         let id = cache::parse(request.handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(id)?;
         let long = self.shared.tokens.long_tokens();
@@ -1182,6 +1334,20 @@ impl App {
     }
 
     pub fn message(&self, handle: &str, id: &str) -> Result<SafeText, AppError> {
+        let result = self.message_unaudited(handle, id);
+        let mut fields = vec![
+            ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
+            ("handle", Field::long(self.audit_text(handle))),
+            ("id", Field::long(self.audit_text(id))),
+        ];
+        if let Err(error) = &result {
+            fields.push(("refused", Field::long(error.text().as_str())));
+        }
+        self.audit.record("message", fields);
+        result
+    }
+
+    fn message_unaudited(&self, handle: &str, id: &str) -> Result<SafeText, AppError> {
         let handle_id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(handle_id)?;
         let position = id

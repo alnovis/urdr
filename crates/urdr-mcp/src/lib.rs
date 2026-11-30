@@ -22,6 +22,7 @@ use rmcp::transport::stdio;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use urdr_app::audit::Field;
 use urdr_app::{App, AppError, MessagesRequest, SafeText, TimelineRequest, parse_time};
 
 use crate::ask::{Asked, Pending};
@@ -138,6 +139,7 @@ impl Server {
         )
     )]
     async fn sources(&self) -> Answer {
+        self.app.audit().record("sources", Vec::new());
         answer(Ok(self.app.sources()))
     }
 
@@ -151,6 +153,7 @@ impl Server {
         )
     )]
     async fn profiles(&self) -> Answer {
+        self.app.audit().record("profiles", Vec::new());
         answer(Ok(self.app.profiles()))
     }
 
@@ -274,15 +277,35 @@ impl Server {
                 Ok(Some(category)) => {
                     let asked =
                         ask::ask(&self.pending, profile, &category, context, state, responses);
+                    // The audit log gets the outcome and the token, never
+                    // the value.
+                    let record = |outcome: &str, detail: Option<(&str, String)>| {
+                        let mut fields = vec![
+                            ("profile", Field::long(self.app.audit_text(profile))),
+                            ("outcome", Field::text(outcome)),
+                        ];
+                        fields.extend(detail.map(|(name, text)| (name, Field::long(text))));
+                        self.app.audit().record("elicitation", fields);
+                    };
                     match asked.await {
-                        Err(e) => return refuse(e),
-                        Ok(Asked::Input(input)) => return input.into(),
+                        Err(e) => {
+                            record("refused", Some(("refused", e.text().to_string())));
+                            return refuse(e);
+                        }
+                        Ok(Asked::Input(input)) => {
+                            record("asked", None);
+                            return input.into();
+                        }
                         Ok(Asked::Value(value)) => match self.app.key_token(profile, &value) {
                             Ok(issued) => {
+                                record("accepted", Some(("key", issued.clone())));
                                 token = issued;
                                 token.as_str()
                             }
-                            Err(e) => return refuse(e),
+                            Err(e) => {
+                                record("refused", Some(("refused", e.text().to_string())));
+                                return refuse(e);
+                            }
                         },
                     }
                 }

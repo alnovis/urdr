@@ -14,7 +14,7 @@ use urdr_app::{App, MessagesRequest, TimelineRequest, parse_time};
 use urdr_config::catalog::Catalog;
 
 use common::forms::forms;
-use common::{root, scratch, text, urd_env};
+use common::{audit_log, root, scratch, text, urd_env};
 
 const FROM: &str = "2026-11-25T09:00:00Z";
 const TO: &str = "2026-11-25T09:01:00Z";
@@ -433,6 +433,19 @@ fn no_planted_value_reaches_any_output() {
     if !token_after(&listing, &opaque).is_some_and(|t| t.starts_with("<opaque:")) {
         found.push(format!("{}: not an opaque token", planted.opaque.case));
     }
+
+    // The audit log of every run above: whole lines, nothing planted, not
+    // even what the --contains runs searched for.
+    let log = std::fs::read_to_string(audit_log(&scratch().join("canary-home"))).unwrap();
+    for line in log.lines() {
+        if serde_json::from_str::<serde_json::Value>(line).is_err() {
+            found.push(format!("audit log: not one JSON line: {line}"));
+        }
+    }
+    if !log.contains("\"event\":\"messages\"") {
+        found.push("audit log: no messages event".into());
+    }
+    found.extend(leaks("audit log", &log, &planted));
 
     assert!(found.is_empty(), "{}", found.join("\n"));
 }

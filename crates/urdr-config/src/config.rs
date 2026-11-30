@@ -43,6 +43,9 @@ pub struct Config {
     pub categories: BTreeMap<Path, String>,
     #[serde(default, rename = "category")]
     pub custom: Vec<Category>,
+    /// The audit log; by default `urdr/audit.jsonl` in the state directory.
+    /// A relative path is taken from the config directory.
+    pub audit_log: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]

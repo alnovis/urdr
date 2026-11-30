@@ -5,6 +5,7 @@
 //! Depends on every library crate above it. Must not depend on `rmcp` or
 //! `clap`.
 
+pub mod audit;
 mod cache;
 pub mod check;
 pub mod error;

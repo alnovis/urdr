@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::{KEY_STORE, scratch, stderr, text, urd_env};
+use common::{KEY_STORE, audit_log, scratch, state_home, stderr, text, urd_env};
 
 const EMAIL: &str = "alice@example.com";
 const SECRET: &str = "Hunter2Hunter2x";
@@ -106,6 +106,7 @@ fn at_terminal(dir: &Path, args: &[String], stdout_file: &Path) -> rexpect::sess
         .args(args)
         .env("HOME", dir)
         .env("XDG_CONFIG_HOME", dir)
+        .env("XDG_STATE_HOME", state_home(dir))
         .env(KEY_STORE.0, KEY_STORE.1)
         .env("URDR_TEST_STDOUT", stdout_file);
     rexpect::session::spawn_command(command, Some(20_000)).unwrap()
@@ -127,6 +128,21 @@ fn a_token_from_messages_is_revealed_at_the_terminal_and_not_on_stdout() {
     let shown = session.exp_eof().unwrap();
     assert!(shown.contains(&format!("{token} = {EMAIL}")), "{shown}");
     assert_eq!(std::fs::read_to_string(&stdout_file).unwrap(), "");
+    // The reveal is in the audit log, its value is not.
+    let log = std::fs::read_to_string(audit_log(&dir)).unwrap();
+    assert!(!log.contains(EMAIL), "{log}");
+    let event = log
+        .lines()
+        .find(|line| line.contains("\"event\":\"reveal\""))
+        .unwrap_or_else(|| panic!("{log}"));
+    for part in [
+        format!("\"token\":\"{token}\""),
+        format!("\"epoch\":\"{epoch}\""),
+        "\"outcome\":\"revealed\"".to_string(),
+        "\"values\":1".to_string(),
+    ] {
+        assert!(event.contains(&part), "{part} in {event}");
+    }
 }
 
 #[cfg(unix)]
@@ -277,6 +293,7 @@ fn without_a_terminal_nothing_is_revealed() {
         ))
         .env("HOME", &dir)
         .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_STATE_HOME", state_home(&dir))
         .env(KEY_STORE.0, KEY_STORE.1)
         .stdin(Stdio::null())
         .output()

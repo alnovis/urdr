@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
+use urdr_app::audit::{Audit, Field};
 use urdr_app::golden::{self, GoldenError, Layout};
 use urdr_app::secrets::{self, MasterSource};
 use urdr_app::sources::Probe;
@@ -254,63 +255,89 @@ fn main() -> ExitCode {
     }
 }
 
+/// `urd secret set`: the value asked at the terminal into the key store;
+/// the text to print, with the places it now shadows.
+fn secret_set(
+    catalog: &Catalog,
+    secrets: &secrets::Secrets,
+    source: &str,
+    what: SecretKind,
+) -> Result<String, String> {
+    let name = secrets::source_secret(catalog, source, what.as_str())?;
+    secrets.store_state().map_err(|e| {
+        format!(
+            "the key store is unavailable ({}); give {name} as a systemd credential or in the environment",
+            e.reason()
+        )
+    })?;
+    let value = prompt_hidden(&format!("{} for source {source}: ", what.as_str()))
+        .ok_or_else(|| "urd secret set reads the value at a terminal; run it in one".to_string())?;
+    if value.is_empty() {
+        return Err(format!("nothing entered; {name} is unchanged"));
+    }
+    secrets
+        .store()
+        .set(name.as_str(), &value)
+        .map_err(|e| format!("the key store did not take {name} ({})", e.reason()))?;
+    let mut text = format!("{name} is in the key store");
+    for place in secrets.find(name.as_str()).shadowed {
+        text.push_str(&format!(
+            "\nnote: {name} in the {} is now shadowed",
+            place.text()
+        ));
+    }
+    Ok(text)
+}
+
 /// `urd secret`: 0 when done, 1 when refused, 2 when the config is wrong.
 fn secret(dir: Option<&Path>, command: &SecretCommand) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
         let dir = config_dir(dir)?;
+        let catalog = catalog(&dir)?;
         let secrets = store::secrets();
-        let fail = |text: String| {
-            eprintln!("error: {text}");
-            ExitCode::FAILURE
-        };
-        match command {
+        // Set and remove go to the audit log by the variable's name, never
+        // the value.
+        let (action, done) = match command {
             SecretCommand::List => {
-                let catalog = catalog(&dir)?;
                 print!("{}", secrets::list(&catalog, &secrets, &dir));
+                return Ok(());
             }
-            SecretCommand::Set { source, what } => {
-                let catalog = catalog(&dir)?;
-                let name = secrets::source_secret(&catalog, source, what.as_str()).map_err(fail)?;
-                secrets.store_state().map_err(|e| {
-                    fail(format!(
-                        "the key store is unavailable ({}); give {name} as a systemd credential or in the environment",
-                        e.reason()
-                    ))
-                })?;
-                let value = prompt_hidden(&format!("{} for source {source}: ", what.as_str()))
-                    .ok_or_else(|| {
-                        fail("urd secret set reads the value at a terminal; run it in one".into())
-                    })?;
-                if value.is_empty() {
-                    return Err(fail(format!("nothing entered; {name} is unchanged")));
-                }
-                secrets.store().set(name.as_str(), &value).map_err(|e| {
-                    fail(format!(
-                        "the key store did not take {name} ({})",
-                        e.reason()
-                    ))
-                })?;
-                println!("{name} is in the key store");
-                let found = secrets.find(name.as_str());
-                for place in found.shadowed {
-                    println!("note: {name} in the {} is now shadowed", place.text());
-                }
-            }
+            SecretCommand::Set { source, what } => (
+                ("set", secrets::any_source_secret(source, what.as_str())),
+                secret_set(&catalog, &secrets, source, *what),
+            ),
             SecretCommand::Remove { source, what } => {
                 let name = secrets::any_source_secret(source, what.as_str());
-                match secrets.store().delete(name.as_str()) {
-                    Ok(true) => println!("{name} is removed from the key store"),
-                    Ok(false) => return Err(fail(format!("the key store holds no {name}"))),
-                    Err(e) => {
-                        return Err(fail(format!(
-                            "the key store did not remove {name} ({})",
-                            e.reason()
-                        )));
-                    }
-                }
+                let done = match secrets.store().delete(name.as_str()) {
+                    Ok(true) => Ok(format!("{name} is removed from the key store")),
+                    Ok(false) => Err(format!("the key store holds no {name}")),
+                    Err(e) => Err(format!(
+                        "the key store did not remove {name} ({})",
+                        e.reason()
+                    )),
+                };
+                (("remove", name), done)
+            }
+        };
+        let (verb, name) = action;
+        let mut fields = vec![
+            ("action", Field::text(verb)),
+            ("name", Field::text(name.as_str())),
+        ];
+        if let Err(text) = &done {
+            fields.push(("refused", Field::long(text.as_str())));
+        }
+        audit(&dir, &catalog, "cli").record("secret", fields);
+        match done {
+            Ok(text) => {
+                println!("{text}");
+                Ok(())
+            }
+            Err(text) => {
+                eprintln!("error: {text}");
+                Err(ExitCode::FAILURE)
             }
         }
-        Ok(())
     };
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -321,7 +348,7 @@ fn secret(dir: Option<&Path>, command: &SecretCommand) -> ExitCode {
 /// Serves until the client disconnects; 1 when the transport fails, 2 when
 /// the config cannot be loaded.
 fn mcp(dir: Option<&Path>) -> ExitCode {
-    let app = match app(dir) {
+    let app = match app(dir, "mcp") {
         Ok(app) => app,
         Err(code) => return code,
     };
@@ -368,9 +395,32 @@ fn catalog(dir: &Path) -> Result<Catalog, ExitCode> {
     })
 }
 
-fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
+/// The audit log of the config in `dir` (threat-model.md, "Audit log"):
+/// `audit_log` of config.toml, else `urdr/audit.jsonl` in
+/// `$XDG_STATE_HOME`, else in `~/.local/state`.
+fn audit(dir: &Path, catalog: &Catalog, interface: &'static str) -> Arc<Audit> {
+    let path = match &catalog.config.audit_log {
+        Some(path) => Some(dir.join(path)),
+        None => std::env::var_os("XDG_STATE_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".local/state"))
+            })
+            .map(|state| state.join("urdr/audit.jsonl")),
+    };
+    Arc::new(match path {
+        Some(path) => Audit::open(&path, interface),
+        None => Audit::missing(interface, "no state directory"),
+    })
+}
+
+fn app(explicit: Option<&Path>, interface: &'static str) -> Result<App, ExitCode> {
     let dir = config_dir(explicit)?;
     let catalog = catalog(&dir)?;
+    let audit = audit(&dir, &catalog, interface);
     let secrets = store::secrets();
     let master = match secrets.master(&dir) {
         Ok((master, from)) => {
@@ -389,7 +439,7 @@ fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
         eprintln!("{e}");
         ExitCode::from(2)
     })?;
-    Ok(app.with_secrets(Arc::new(secrets)))
+    Ok(app.with_secrets(Arc::new(secrets)).with_audit(audit))
 }
 
 /// A master in a file is the fallback of a host without a key store.
@@ -526,9 +576,9 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
 
 fn timeline(dir: Option<&Path>, request: &RequestArgs) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
-        let mut app = app(dir)?;
+        let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
-        let page = app.timeline_page(&handle, 0).map_err(|e| refused(&e))?;
+        let page = app.opened_page(&handle).map_err(|e| refused(&e))?;
         let next = app.continuation(&handle).map_err(|e| refused(&e))?;
         println!("{page}\n\n{next}");
         Ok(())
@@ -549,7 +599,7 @@ fn fixed_window(request: &RequestArgs) -> Result<(), ExitCode> {
 fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
         fixed_window(request)?;
-        let mut app = app(dir)?;
+        let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
         let cards = app
             .messages(&MessagesRequest {
@@ -571,7 +621,7 @@ fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> Exi
 fn message(dir: Option<&Path>, request: &RequestArgs, id: &str) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
         fixed_window(request)?;
-        let mut app = app(dir)?;
+        let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
         let card = app.message(&handle, id).map_err(|e| refused(&e))?;
         println!("{}\n{card}", app.epoch_line());
