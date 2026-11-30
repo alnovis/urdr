@@ -159,8 +159,8 @@ Most log backends speak JSON over HTTP. A source is described by:
   written as a TOML table;
 - the query language of `{query}`: `lucene`, `logql` or `sql`;
 - auth, from a built-in set: `basic`, `bearer`, `header`, `cookie`; secrets
-  come from the key store (threat-model.md), environment variables only as a
-  fallback; TLS with a private CA and key pins;
+  come from the key store, systemd credentials, or the environment as a
+  fallback (see "Secrets"); TLS with a private CA and key pins;
 - paging, from a built-in set: `offset` (Graylog, ClickHouse), `cursor`
   (OpenSearch `search_after`), `time` (Loki: move the window start to the
   last timestamp, drop duplicates at the boundary);
@@ -217,6 +217,52 @@ is refused, not a list of secret names, which always misses one (`sig`,
 `code`, `X-Amz-Signature`). A secret in the path (`/api/<token>/search`) is
 not seen by any check; it is a configuration error all the same, and
 `urd sources` prints the url whole.
+
+#### Secrets
+
+A secret goes by one name in every place it can live:
+`URDR_SOURCE_QA_TOKEN` is the key store entry, the systemd credential and
+the environment variable alike. The first place that holds a non-empty
+value wins:
+
+1. The system key store, through `keyring`: Keychain on macOS, the Secret
+   Service (GNOME Keyring, KWallet) on Linux, Credential Manager on
+   Windows; entries under the service `urdr`.
+2. systemd credentials: a file of that name in `$CREDENTIALS_DIRECTORY`,
+   from `LoadCredential=URDR_SOURCE_QA_TOKEN:/etc/urdr/qa-token` or
+   `SetCredentialEncrypted=` in the unit; a trailing newline is dropped.
+3. The environment, as a fallback.
+
+`urd secret set qa token` asks for the value at the terminal with echo off
+and puts it in the key store; it takes only the secrets the configured
+source needs, and never reads stdin. `urd secret remove qa token` takes one
+out, also of a source no longer configured. `urd secret list` shows where
+each secret comes from, and what it shadows, never a value:
+
+```text
+key store: available
+qa      user      URDR_SOURCE_QA_USER      key store, shadows environment
+qa      password  URDR_SOURCE_QA_PASSWORD  systemd credential
+logs    token     URDR_SOURCE_LOGS_TOKEN   missing
+master  -         URDR_MASTER              key store
+```
+
+A value in the environment that the store shadows stays unused, so
+changing it changes nothing; `urd sources --check` warns of it, and of a
+secret taken from the environment while a store is there to hold it.
+
+A key store that cannot be opened -- no Secret Service session on a headless
+host, or `URDR_KEY_STORE=off` -- is skipped, and `urd sources` and `urd
+secret list` say why: `key store: unavailable (no Secret Service session)`.
+A store that opens but does not answer -- a denied keychain prompt, a
+locked keyring -- is skipped for source secrets too, but no master secret
+is made while it refuses (see "Master secret" in obfuscation.md).
+
+On macOS, access to a keychain item is bound to the code signature of the
+binary that made it. A `urd` built by `cargo install` is unsigned, so after
+every rebuild or update macOS asks again whether `urd` may read its items.
+That is expected, not a broken install: allow it, or deny it and urd goes
+on to the next place.
 
 #### Transport
 
@@ -401,8 +447,8 @@ an HTTP date is not read and gets the default pauses. Other statuses are
 not repeated.
 
 A source has one client per session, made at its first fetch: its secrets
-are read from the environment then, so a changed variable needs a restart,
-and its connections stay open for the next pages and timelines.
+are looked up then (see "Secrets"), so a changed secret needs a restart of
+`urd mcp`, and its connections stay open for the next pages and timelines.
 
 Example (Loki):
 
@@ -472,10 +518,11 @@ dependency); revisit when third parties write plugins.
 ## Checking sources
 
 `urd sources [NAME]` prints what each source is and needs, without the
-network: type and preset, url, `tz`, query language, limits (`max_requests`
+network: first whether the key store is available, then per source type
+and preset, url, `tz`, query language, limits (`max_requests`
 as computed; `retention 30d`, or `retention not set` as a nudge to fill it
-in), paging and page size, the auth variables by name with `set`
-or `missing`, the CA file and the number of pins, and whether each jq
+in), paging and page size, the auth secrets by name with the place each
+comes from or `missing`, the CA file and the number of pins, and whether each jq
 expression compiles -- every source on its own, so one broken `map` does
 not hide the others. It exits 1 when a source fails, 2 when the config or
 a name is wrong. It never prints a secret's value, what a backend said, or
@@ -487,7 +534,8 @@ retries. It proves the connection, TLS and pins, auth, the status and the
 shape of the answer, and says so honestly: `check: ok in 312 ms
 (connection, auth, response shape); map not exercised on messages`. A file
 source is read whole: `check: ok in 1 ms, 22 messages`. A failure prints
-the same fixed template as a timeline: the step and the status.
+the same fixed template as a timeline: the step and the status. Before the
+request it warns of secrets in the wrong place (see "Secrets").
 
 `--check NAME --profile P` sends the profile's example key and search over
 the last hour, one page, and counts what the map made of the messages:

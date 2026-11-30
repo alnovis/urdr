@@ -190,9 +190,10 @@ its engine in a container.
   and `message` at a prompt, so handles, message numbers and tokens live
   through the commands (phase 3 CLI commands each fetch again, with
   `--expect-messages` as the only check).
-- `urd reveal` with the TTY check and confirmation; the key
-  store for the master secret and backend credentials, with the file and
-  systemd fallbacks.
+- `urd reveal` with the TTY check and confirmation.
+- The key store (`keyring`) for the master secret and backend credentials,
+  with systemd credentials and a 0600 file as fallbacks; `urd secret list`,
+  `set` and `remove`; `urd sources` names where each secret comes from.
 - Audit log.
 - Deny rules for Claude Code and Cursor in `clients/`.
 - Snapshot test of tool descriptions and instructions.

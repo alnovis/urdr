@@ -122,10 +122,23 @@ epoch_key = HMAC-SHA256(master, epoch_id)
 
 ## Master secret
 
-Stored per [threat-model.md](threat-model.md): system key store (Keychain with
-an ACL on the `urd` binary, libsecret), else a 0600 file with a warning or
-systemd credentials; on a team server, its secret manager. Generated on first
-run.
+Stored per [threat-model.md](threat-model.md) as `URDR_MASTER`, 32 random
+bytes in 64 hex digits; on a team server, its secret manager. Looked up in
+the system key store, then among systemd credentials, then in the file
+`master` of the config directory. The file must be readable by its owner
+only: one open to the group or others is refused on every read, not only
+when made, with the fix (`chmod 600 <path>`), as ssh does with keys.
+
+Made when first needed, under a lock on `.master.lock` in the config
+directory: the process takes the lock, looks again, and makes one only if
+no place holds one yet, so two processes started together (the MCP server
+and a CLI command) agree on it. It goes into the key store, or into the
+file with mode 0600 when there is no store. A store that is there but
+refuses (a denied keychain prompt, a locked keyring) may hold the master,
+so none is made elsewhere: urd refuses until the store answers, since a
+second master would leave every earlier token unrevealable. For the same
+reason `urd secret remove` takes no master; replacing it would be a
+command of its own, with a warning.
 
 ## Revealing
 

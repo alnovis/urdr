@@ -156,9 +156,9 @@ its own. Everything else is a module.
 | `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |
 | `urdr-engine` | Rules, rows and their messages, binding, expansion values, trace, checks, follow-up links | model, config, decode | sanitize, source, render, network crates |
 | `urdr-render` | Section order, column templates and check titles from the profile, budget, truncation lines, data blocks, message cards; builds no `SafeText` from text of its own | model, sanitize, config (reads the profile) | engine, source, network crates |
-| `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; key store | all of the above | `rmcp`, `clap` |
+| `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; secret lookup and the master secret over a `Store` trait | all of the above | `rmcp`, `clap` |
 | `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
-| `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off | app, mcp, config | -- |
+| `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off, the system key store (`keyring`) and `urd secret` | app, mcp, config | -- |
 
 v1.x adds `urdr-server`: Streamable HTTP, passkey pages, invites and rate
 limits for the team server, on top of `urdr-app` and `urdr-mcp`.

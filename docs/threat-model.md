@@ -108,14 +108,16 @@ gets the value.
 For a single user on a laptop. Each item raises the cost of a mistake; none
 stops a determined agent.
 
-- Master secret in the system key store: macOS Keychain with an ACL limited to
-  the `urd` binary; libsecret on desktop Linux. Without either (headless
-  Linux): a file with mode 0600 plus a warning at start, or systemd
-  credentials.
-- Backend credentials also in the key store, not in the client's environment
-  (phase 5; until then, see below).
-- Until the key store, backend credentials come from environment variables,
-  and in stdio mode the MCP client starts urd: the variables come from the
+- Master secret in the system key store: macOS Keychain, where access to the
+  item is bound to the `urd` binary that made it; the Secret Service on
+  desktop Linux. Without either (headless Linux): systemd credentials, or a
+  file with mode 0600 that is refused once its mode lets others read it
+  (obfuscation.md, "Master secret").
+- Backend credentials in the key store too (`urd secret set`), not in the
+  client's environment; systemd credentials on a host without a store
+  (sources.md, "Secrets").
+- A backend credential still taken from the environment is the weak case.
+  In stdio mode the MCP client starts urd: the variables come from the
   server entry in the client's config (`env` in `.mcp.json` for Claude Code)
   or are inherited from the environment the client itself runs in. Either
   way the agent can read them: the config is a file of the same user, an
@@ -123,7 +125,8 @@ stops a determined agent.
   environment is readable by the same user (`/proc/<pid>/environ` on Linux,
   `ps -E` on macOS). The server entry's `env` is still the better place: the
   variables reach only urd, not every command the agent runs, so a command's
-  log or an error dump does not carry them by accident.
+  log or an error dump does not carry them by accident. `urd sources
+  --check` warns of such a variable while a key store is there to hold it.
 - `urd reveal` refuses to run unless stdin is a terminal, and asks for
   confirmation. A pseudo-terminal defeats this; it guards against accidents.
 - A sensitive key (`key_category`) is asked from the person through MCP
