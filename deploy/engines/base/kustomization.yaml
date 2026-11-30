@@ -4,6 +4,9 @@ namespace: urdr-engines
 resources:
   - namespace.yaml
   - loki
+  - opensearch
 images:
   - name: grafana/loki
     newTag: 3.5.0
+  - name: opensearchproject/opensearch
+    newTag: 2.19.1

@@ -9,6 +9,10 @@ starts clean.
 | Engine | NodePort | Test variable |
 |---|---|---|
 | Loki | 31000 | `URDR_ENGINE_LOKI_URL` |
+| OpenSearch | 31001 | `URDR_ENGINE_OPENSEARCH_URL` |
+
+OpenSearch, here and under Graylog, needs `vm.max_map_count` of at least
+262144 on the node.
 
 `overlays/ci` and `overlays/local` are the entry points; they hold what
 differs between the CI runner and a local node, nothing yet. Image versions

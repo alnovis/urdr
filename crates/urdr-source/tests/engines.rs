@@ -131,24 +131,55 @@ fn summary(messages: &[Message]) -> Vec<(Timestamp, String, Level, String)> {
     out
 }
 
+/// What `summary` gives for the lines at `picked`.
+fn expected(
+    lines: &[Line],
+    times: &[Timestamp],
+    picked: &[usize],
+) -> Vec<(Timestamp, String, Level, String)> {
+    let mut out: Vec<_> = picked
+        .iter()
+        .map(|&i| {
+            (
+                times[i],
+                lines[i].service.to_string(),
+                Level::from_source(lines[i].level),
+                lines[i].text.clone(),
+            )
+        })
+        .collect();
+    out.sort_by_key(|m| m.0);
+    out
+}
+
+/// One time per message, a millisecond apart, ending a minute ago, in
+/// whole milliseconds: the precision every engine keeps.
+fn times(count: usize) -> Vec<Timestamp> {
+    let end = Timestamp::now().as_millisecond() - 60_000;
+    (0..count)
+        .map(|i| Timestamp::from_millisecond(end - (count - i) as i64).unwrap())
+        .collect()
+}
+
 fn http() -> reqwest::Client {
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::new()
 }
 
+/// The answer's JSON (null when it is not JSON); fails on any status but
+/// success, with the engine's words.
+async fn sent(request: reqwest::RequestBuilder, what: &str) -> Value {
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let body = response.text().await.unwrap();
+    assert!(status.is_success(), "{what}: {status}: {body}");
+    serde_json::from_str(&body).unwrap_or(Value::Null)
+}
+
 /// `lines` pushed to Loki in streams labelled `job`, `run`, `service_name`
-/// and `level`, a millisecond apart, ending a minute ago; their times.
+/// and `level`; their times.
 async fn loki_push(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
-    let start = Timestamp::now()
-        .checked_sub(SignedDuration::from_mins(1))
-        .unwrap();
-    let times: Vec<Timestamp> = (0..lines.len())
-        .map(|i| {
-            start
-                .checked_sub(SignedDuration::from_millis((lines.len() - i) as i64))
-                .unwrap()
-        })
-        .collect();
+    let times = times(lines.len());
     let streams: Vec<Value> = lines
         .iter()
         .zip(&times)
@@ -159,18 +190,11 @@ async fn loki_push(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
             })
         })
         .collect();
-    let response = http()
+    let push = http()
         .post(format!("{url}/loki/api/v1/push"))
         .header("Content-Type", "application/json")
-        .body(json!({ "streams": streams }).to_string())
-        .send()
-        .await
-        .unwrap();
-    assert!(
-        response.status().is_success(),
-        "push: {}",
-        response.status()
-    );
+        .body(json!({ "streams": streams }).to_string());
+    sent(push, "push").await;
     times
 }
 
@@ -201,21 +225,6 @@ fn loki_finds_keys_through_three_layers_of_escaping() {
         line("checkout", "info", format!("order 2-{run} placed")),
         line("email", "warn", format!("sent {regex}")),
     ];
-    let expected = |times: &[Timestamp], picked: &[usize]| {
-        let mut out: Vec<_> = picked
-            .iter()
-            .map(|&i| {
-                (
-                    times[i],
-                    lines[i].service.to_string(),
-                    Level::from_source(lines[i].level),
-                    lines[i].text.clone(),
-                )
-            })
-            .collect();
-        out.sort_by_key(|m| m.0);
-        out
-    };
     block_on(async {
         let times = loki_push(&url, &run, &lines).await;
         let source = fetch(&loki_source(&url, &run));
@@ -228,12 +237,15 @@ fn loki_finds_keys_through_three_layers_of_escaping() {
             &quoted,
         );
         let fetched = settled(&source, &by_quoted, 2).await;
-        assert_eq!(summary(&fetched.messages), expected(&times, &[0, 1]));
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &[0, 1])
+        );
         assert_eq!(fetched.messages[0].fields["run"], run.as_str());
 
         let by_regex = request(vec![Term::Contains(regex.clone())], &regex);
         let fetched = settled(&source, &by_regex, 1).await;
-        assert_eq!(summary(&fetched.messages), expected(&times, &[5]));
+        assert_eq!(summary(&fetched.messages), expected(&lines, &times, &[5]));
     });
 }
 
@@ -298,4 +310,103 @@ fn loki_plain_http_off_localhost_needs_a_private_network() {
         ),
         "{error}"
     );
+}
+
+/// `lines` indexed into `index` through `_bulk`, searchable on return, with
+/// `service.name`, `log.level`, `message` and `run`; `extra` adds a field
+/// to the line at a position. Their times.
+async fn opensearch_index(
+    url: &str,
+    index: &str,
+    run: &str,
+    lines: &[Line],
+    extra: &[(usize, &str, &str)],
+) -> Vec<Timestamp> {
+    let times = times(lines.len());
+    let mut body = String::new();
+    for (i, (line, time)) in lines.iter().zip(&times).enumerate() {
+        let mut document = json!({
+            "@timestamp": time.to_string(),
+            "service": {"name": line.service},
+            "log": {"level": line.level},
+            "message": line.text,
+            "run": run,
+        });
+        for (_, field, value) in extra.iter().filter(|(at, ..)| *at == i) {
+            document[*field] = json!(value);
+        }
+        body.push_str("{\"index\":{}}\n");
+        body.push_str(&document.to_string());
+        body.push('\n');
+    }
+    let bulk = http()
+        .post(format!("{url}/{index}/_bulk?refresh=wait_for"))
+        .header("Content-Type", "application/x-ndjson")
+        .body(body);
+    let answer = sent(bulk, "bulk").await;
+    assert_eq!(answer["errors"], false, "bulk: {answer}");
+    times
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn opensearch_finds_phrases_prefixes_and_fields_across_pages() {
+    let url = engine_url("OPENSEARCH");
+    let run = run_id();
+    let number = format!("1042{}", Timestamp::now().subsec_nanosecond());
+    let quoted = format!(r#"a"b\c 1042-{run}"#);
+    let trace = format!("{run}-0f8fad5b");
+    let lines = [
+        line("checkout", "info", format!("order {quoted} placed")),
+        line("payment", "error", format!("charge {number}_7_3 failed")),
+        line(
+            "checkout",
+            "info",
+            format!(r#"order a"b\c 1043-{run} placed"#),
+        ),
+        line("checkout", "info", format!("order {number}7 placed")),
+        line("email", "warn", format!("sent {number} once")),
+        line("checkout", "info", "span done".to_string()),
+        line("checkout", "info", format!("span {trace} mentioned")),
+    ];
+    let index = format!("urdr-test-{run}");
+    block_on(async {
+        let times = opensearch_index(&url, &index, &run, &lines, &[(5, "trace_id", &trace)]).await;
+        let source = fetch(&source(
+            "opensearch",
+            &url,
+            &format!("index = \"{index}\"\npage_size = 1"),
+        ));
+
+        let by_key = request(
+            vec![
+                Term::Contains(quoted.clone()),
+                Term::Prefix(format!("{number}_")),
+            ],
+            &number,
+        );
+        let fetched = settled(&source, &by_key, 2).await;
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &[0, 1])
+        );
+        assert_eq!(fetched.messages[0].fields["run"], run.as_str());
+
+        let by_field = request(
+            vec![Term::Field {
+                path: "trace_id".into(),
+                value: trace.clone(),
+            }],
+            &trace,
+        );
+        let fetched = settled(&source, &by_field, 1).await;
+        assert_eq!(summary(&fetched.messages), expected(&lines, &times, &[5]));
+        assert!(
+            !fetched
+                .notices
+                .iter()
+                .any(|n| matches!(n, Notice::FieldAsText { .. })),
+            "lucene searches fields itself"
+        );
+    });
 }
