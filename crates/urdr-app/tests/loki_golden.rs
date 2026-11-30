@@ -181,8 +181,40 @@ fn the_store_profile_over_loki_matches_its_file_golden() {
          selector = '{{job=\"urdr-golden\", urdr_seed=\"{run}\"}}'\n"
     );
     let page = page(&runtime, &sources, &lines);
-    assert_eq!(
-        without_times(page.trim_end()),
-        without_times(expected().trim_end())
-    );
+    let expected = expected();
+    let (page, sanitized) = without_sanitized(page.trim_end());
+    let (expected, golden) = without_sanitized(expected.trim_end());
+    assert_eq!(without_times(&page), without_times(&expected));
+
+    // The stream labels arrive as fields and are hidden: the two this test
+    // pushes, on every message, and whatever Loki adds. A count that is not
+    // a multiple of the messages means some message kept a label.
+    let golden = golden.strip_prefix("sanitized: ").unwrap();
+    let hidden = sanitized
+        .strip_prefix("sanitized: hidden ")
+        .and_then(|rest| rest.strip_suffix(&format!(", {golden}")))
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or_else(|| panic!("{sanitized}"));
+    let messages = MESSAGES;
+    assert_eq!(hidden % messages, 0, "{sanitized}");
+    assert!(hidden >= messages * SEED_LABELS, "{sanitized}");
+}
+
+/// Messages of the store golden, and labels each line gets from the push.
+const MESSAGES: usize = 19;
+const SEED_LABELS: usize = 2;
+
+/// The page without its `sanitized:` line, and that line.
+fn without_sanitized(page: &str) -> (String, String) {
+    let mut rest = String::new();
+    let mut line = String::new();
+    for l in page.lines() {
+        if l.starts_with("sanitized: ") {
+            line = l.to_string();
+        } else {
+            rest.push_str(l);
+            rest.push('\n');
+        }
+    }
+    (rest, line)
 }

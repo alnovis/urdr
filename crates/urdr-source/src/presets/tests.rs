@@ -179,7 +179,7 @@ fn graylog_takes_the_service_from_a_configured_field() {
 fn loki_pages_forward_by_time_with_its_selector() {
     run(async {
         let streams = answer(json!({ "data": { "result": [
-            { "stream": { "service_name": "orders", "level": "warn" },
+            { "stream": { "service_name": "orders", "level": "warn", "detected_level": "warn", "pod": "orders-1" },
               "values": [["1795600801000000000", "order 1042 slow"]] }
         ] } }));
         let (port, seen) = serve_all(vec![streams]).await;
@@ -187,6 +187,13 @@ fn loki_pages_forward_by_time_with_its_selector() {
         let fetched = fetch(&config).fetch(&nasty()).await.unwrap();
         assert_eq!(texts(&fetched), ["order 1042 slow"]);
         assert_eq!(fetched.messages[0].level, Level::Warn);
+        // Labels read as service and level are not fields again.
+        let fields: Vec<&str> = fetched.messages[0]
+            .fields
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["pod"]);
         let seen = seen.await.unwrap();
         assert!(seen[0].line.starts_with("GET /loki/api/v1/query_range?"));
         assert_eq!(
