@@ -51,6 +51,18 @@ name = "email in octal escapes"
 value = "qu\u0456ll.canary6@example.org"
 
 [[planted]]
+name = "email in octal escapes next to a binary field"
+value = "qu\u0456ll.canary7@example.org"
+
+[[planted]]
+name = "tail of an unquoted person name"
+value = "Ottilie Brandvogt"
+
+[[planted]]
+name = "personal id under a key with the ending mid-name"
+value = "500100732267"
+
+[[planted]]
 name = "phone"
 value = "+49 30 90182736"
 

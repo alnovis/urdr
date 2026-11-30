@@ -247,8 +247,9 @@ other categories (`postgres://u:p@host` holds something like an email):
   form a detector could see; only the key in front of it tells. A key,
   lower-cased and without `_` and `-`, is personal when it is one of
   `operator`, `cashier`, `address`, `buyer` (whole only: inside a longer
-  name they mean something else, `ipAddress`, `systemOperator`), or ends
-  with `inn`, `snils`, `passport`, `passportnumber`, `documentdata`,
+  name they mean something else, `ipAddress`, `systemOperator`), or when
+  the key up to the end of one of its words (parted by `_`, `-` and camel
+  case) ends with `inn`, `snils`, `passport`, `passportnumber`, `documentdata`,
   `citizenship`, `lastname`, `firstname`, `middlename`, `fullname`,
   `surname`, `patronymic`, `givenname`, `familyname`, `fio`, `birthdate`,
   `dateofbirth`, `birthday`, `customername`, `buyername`, `clientname`,
@@ -256,16 +257,18 @@ other categories (`postgres://u:p@host` holds something like an email):
   `holdername`, `payername`, `recipientname`, `person`, `postaladdress`,
   `deliveryaddress`, `shippingaddress`, `billingaddress`, `homeaddress`,
   `buyeraddress` or `street` (`operatorInn`, `customerLastName`,
-  `orderDeliveryAddress`). Bare `name` and `user` are not: they are as
-  often a product or an organization. `person_keys` and
-  `person_key_endings` in `config.toml` add more. A value in quotes is
-  taken whole, so a name of several words is one token; an unquoted one
-  ends at a space. In a tree, a scalar under such a key is a `person`
-  token even on an allowed path, as with secret keys. The lists come from
-  real logs and err toward hiding: `userInn` is often an organization's
-  id, and goes too. A name in the middle of a key (`operatorInnToTransfer`)
-  is not caught. The category is `contact`: `urd reveal` shows it without
-  `--credential`.
+  `orderDeliveryAddress`, `operatorInnToTransfer`; not `innerValue`).
+  Bare `name` and `user` are not: they are as often a product or an
+  organization. `person_keys` and `person_key_endings` in `config.toml`
+  add more. A value in quotes is taken whole, so a name of several words
+  is one token; an unquoted one runs to `,`, `;`, `&`, the next
+  `key:` or `key=`, or the end of the line, so `headPerson: Petrov Ivan
+  Ilyich` goes whole too, and an unquoted address with commas goes only
+  up to its first comma. In a tree, a scalar under such a key is a
+  `person` token even on an allowed path, as with secret keys. The lists
+  come from real logs and err toward hiding: `userInn` is often an
+  organization's id, and goes too. The category is `contact`: `urd
+  reveal` shows it without `--credential`.
 - **Unset values** are no secrets: a whole value of `null`, `none`,
   `undefined`, `nil`, the empty string, `<redacted>`, or only `*`, `x` or
   U+2022, in any case, stays as it is. Tokens for them would only join every
@@ -296,8 +299,10 @@ other categories (`postgres://u:p@host` holds something like an email):
 - **Escaped bytes.** Bytes written as `\320\234` (protobuf text) or
   `\xd0\x9c` (C) are decoded before detection when they spell non-ASCII
   UTF-8, so an address or a phone written that way is found, and the model
-  reads the text instead of escapes. ASCII bytes alone (`C:\123`) and
-  bytes that are not UTF-8 stay as written.
+  reads the text instead of escapes. Each run of adjacent escapes is
+  judged apart, so a binary field such as a signature does not keep the
+  name next to it escaped. A run of ASCII bytes alone (`C:\123`) and a run
+  that is not UTF-8 stay as written.
 - **IP.** Internal addresses become tokens too, and so do version numbers
   of four parts up to 255; both cost readability only, and the links stay.
 - **Overlaps.** A match inside one of higher priority is dropped. A match

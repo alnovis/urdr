@@ -139,10 +139,31 @@ mod categories {
                 token("person", "500100732259")
             )
         );
+        // Unquoted: to a separator or the next key, all words of the name.
         assert_eq!(
-            plain("cashier=Sidorov shift 5"),
-            format!("cashier={} shift 5", token("person", "sidorov"))
+            plain("cashier=Sidorov Ivan shift=5"),
+            format!("cashier={} shift=5", token("person", "sidorov ivan"))
         );
+        assert_eq!(
+            plain("headPerson: Petrov Ivan Ilyich, kpp: 7"),
+            format!(
+                "headPerson: {}, kpp: 7",
+                token("person", "petrov ivan ilyich")
+            )
+        );
+        // An ending counts at the end of any word of the key.
+        assert_eq!(
+            plain(r#"operatorInnToTransfer: "500100732259""#),
+            format!(
+                r#"operatorInnToTransfer: "{}""#,
+                token("person", "500100732259")
+            )
+        );
+        let d = detectors("");
+        assert!(d.is_person_key("operator_inn_to_transfer"));
+        assert!(d.is_person_key("buyerINNCode"));
+        assert!(!d.is_person_key("innerValue"));
+        assert!(!d.is_person_key("pinnedAt"));
         // Whole only: these mean something else inside a longer name.
         assert_eq!(
             plain(r#"ipAddress: "lab" operatorMessage: "2" buyerId: "7""#),

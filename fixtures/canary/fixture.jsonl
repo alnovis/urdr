@@ -35,3 +35,6 @@
 {"time": "2026-11-25T09:00:34Z", "service": "api", "level": "info", "text": "case pii-id: operatorInn: \"500100732259\""}
 {"time": "2026-11-25T09:00:35Z", "service": "api", "level": "info", "text": "case hex-dump: Data: 71 75 69 6C 6C 2E 63 61 6E 61 72 79 35 40 65 78 61 6D 70 6C 65 2E 6F 72 67"}
 {"time": "2026-11-25T09:00:36Z", "service": "api", "level": "info", "text": "case octal-escapes: contact \"qu\\321\\226ll.canary6@example.org\""}
+{"time": "2026-11-25T09:00:37Z", "service": "api", "level": "info", "text": "case octal-binary: sign: \"\\377\\376\\001\" contact: \"qu\\321\\226ll.canary7@example.org\""}
+{"time": "2026-11-25T09:00:38Z", "service": "api", "level": "info", "text": "case pii-unquoted: headPerson: Hedwig Ottilie Brandvogt, kpp: 7"}
+{"time": "2026-11-25T09:00:39Z", "service": "api", "level": "info", "text": "case pii-mid: operatorInnToTransfer: \"500100732267\""}

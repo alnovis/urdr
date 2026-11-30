@@ -509,9 +509,11 @@ fn unescape(text: &str) -> Option<String> {
     unescape_bytes(after_json).or(json)
 }
 
-/// Bytes written as `\NNN` (three octal digits) or `\xNN`, resolved when
-/// one of them is above 0x7F and all of them make UTF-8; an ASCII path
-/// such as `C:\123` stays as it is.
+/// Bytes written as `\NNN` (three octal digits) or `\xNN`, resolved run by
+/// run: a run of adjacent escapes is resolved when one of its bytes is
+/// above 0x7F and the run makes UTF-8, so a binary field next to a name
+/// does not keep the name escaped; an ASCII path such as `C:\123` stays as
+/// it is.
 fn unescape_bytes(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let escape_at = |i: usize| -> Option<(u8, usize)> {
@@ -534,26 +536,33 @@ fn unescape_bytes(text: &str) -> Option<String> {
             _ => None,
         }
     };
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut high = false;
+    let mut out = String::with_capacity(text.len());
+    let mut plain = 0;
     let mut i = 0;
     while i < bytes.len() {
-        match escape_at(i) {
-            Some((byte, len)) => {
-                high |= byte > 0x7F;
-                out.push(byte);
-                i += len;
-            }
-            None => {
-                out.push(bytes[i]);
-                i += 1;
-            }
+        let start = i;
+        let mut run = Vec::new();
+        while let Some((byte, len)) = escape_at(i) {
+            run.push(byte);
+            i += len;
+        }
+        if run.is_empty() {
+            i += 1;
+            continue;
+        }
+        if run.iter().any(|&b| b > 0x7F)
+            && let Ok(decoded) = std::str::from_utf8(&run)
+        {
+            out.push_str(&text[plain..start]);
+            out.push_str(decoded);
+            plain = i;
         }
     }
-    if !high {
+    if plain == 0 {
         return None;
     }
-    String::from_utf8(out).ok()
+    out.push_str(&text[plain..]);
+    Some(out)
 }
 
 /// The text with JSON string escapes resolved, when it holds an escaped

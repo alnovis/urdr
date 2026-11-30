@@ -178,9 +178,10 @@ static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b([a-z0-9][a-z0-9_-]*)["']?\s*[:=]"#).unwrap());
 static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*["']?([^\s"',;&]+)"#).unwrap());
 /// A person's value: inside its quotes when quoted, a name of several words
-/// included; else one word.
+/// included; else to a separator or the end of the line, cut later at the
+/// next key.
 static PERSON_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',;&]+))"#).unwrap()
+    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^"'\r\n,;&]*[^\s"',;&]))"#).unwrap()
 });
 /// A dump of bytes as hex pairs apart, 16 bytes or more: what it holds no
 /// detector can see, so it goes whole.
@@ -292,25 +293,37 @@ impl Detectors {
     /// Whether values under `key` are a person's, in text or in a tree; never
     /// when the person category is turned off.
     pub fn is_person_key(&self, key: &str) -> bool {
-        !self.disabled.contains("person") && self.person_name(&normal_key(key))
+        !self.disabled.contains("person") && self.person_name(key)
     }
 
+    /// A whole key from the list, or an ending at the end of any word of the
+    /// key, so `operatorInnToTransfer` is caught by `inn`.
     fn person_name(&self, key: &str) -> bool {
-        self.person_keys.contains(key) || self.person_key_endings.iter().any(|e| key.ends_with(e))
+        self.person_keys.contains(&normal_key(key))
+            || word_prefixes(key)
+                .iter()
+                .any(|p| self.person_key_endings.iter().any(|e| p.ends_with(e)))
     }
 
     /// Values after person keys in free text: a quoted value whole, an
-    /// unquoted one to the next space or separator.
+    /// unquoted one to a separator, the next key or the end of the line.
     fn persons(&self, text: &str) -> Vec<(usize, usize)> {
         KEY.captures_iter(text)
             .filter_map(|c| {
-                if !self.person_name(&normal_key(c.get(1)?.as_str())) {
+                if !self.person_name(c.get(1)?.as_str()) {
                     return None;
                 }
                 let after = c.get(0)?.end();
                 let captures = PERSON_VALUE.captures(&text[after..])?;
                 let m = (1..captures.len()).find_map(|i| captures.get(i))?;
-                (!is_unset(m.as_str())).then_some((after + m.start(), after + m.end()))
+                let mut value = m.as_str();
+                if captures.get(3).is_some()
+                    && let Some(next) = KEY.find_iter(value).find(|k| k.start() > 0)
+                {
+                    value = value[..next.start()].trim_end();
+                }
+                let start = after + m.start();
+                (!is_unset(value)).then_some((start, start + value.len()))
             })
             .collect()
     }
@@ -931,6 +944,35 @@ fn normal_key(key: &str) -> String {
         .filter(|&c| c != '_' && c != '-')
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// The normal key up to the end of each of its words, the whole key last;
+/// words are parted by `_`, `-` and camel case: `operatorInnToTransfer`
+/// gives `operator`, `operatorinn`, `operatorinnto`, `operatorinntotransfer`.
+fn word_prefixes(key: &str) -> Vec<String> {
+    let chars: Vec<char> = key.chars().collect();
+    let mut out = Vec::new();
+    let mut normal = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c != '_' && c != '-' {
+            normal.extend(c.to_lowercase());
+        }
+        let word_ends = match chars.get(i + 1) {
+            None => true,
+            Some(&next) => {
+                next == '_'
+                    || next == '-'
+                    || (next.is_uppercase() && (c.is_lowercase() || c.is_ascii_digit()))
+                    || (c.is_uppercase()
+                        && next.is_uppercase()
+                        && chars.get(i + 2).is_some_and(|after| after.is_lowercase()))
+            }
+        };
+        if word_ends && !normal.is_empty() && out.last() != Some(&normal) {
+            out.push(normal.clone());
+        }
+    }
+    out
 }
 
 /// A value that holds no secret: unset or already masked, as a whole.

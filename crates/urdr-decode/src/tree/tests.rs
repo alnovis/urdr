@@ -131,6 +131,12 @@ mod algorithms {
         // ASCII bytes alone change nothing; bytes that are not UTF-8 stay.
         assert_eq!(unescape(r"C:\123\x41"), None);
         assert_eq!(unescape(r"\377\376"), None);
+        // Each run of escapes is judged apart: a binary field does not
+        // keep the name next to it escaped.
+        assert_eq!(
+            unescape(r#"sign: "\377\376\001" name: "\320\234\320\221""#).as_deref(),
+            Some("sign: \"\\377\\376\\001\" name: \"\u{41c}\u{411}\"")
+        );
     }
 
     #[test]
