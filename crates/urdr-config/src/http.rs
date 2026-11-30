@@ -489,6 +489,11 @@ impl HttpSource {
                 "{at}: paging kind \"time\" moves {{from}}, so the request needs it"
             ));
         }
+        if matches!(paging, Some(Paging::Time)) && self.page_size == Some(1) {
+            problems.push(format!(
+                "{at}: paging kind \"time\" needs page_size of at least 2: every page repeats the last timestamp of the page before"
+            ));
+        }
         if self.max_fetch_time.0 < self.timeout.0 {
             problems.push(format!("{at}: max_fetch_time must be at least timeout"));
         }

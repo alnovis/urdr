@@ -275,6 +275,17 @@ fn paging_kinds_need_their_placeholders() {
         problems(&no_from),
         ["source logs-qa: paging kind \"time\" moves {from}, so the request needs it"]
     );
+    let one = paged(time, r#"limit = "{limit}", start = "{from}""#)
+        .replace("page_size = 100", "page_size = 1");
+    assert_eq!(
+        problems(&one),
+        [
+            "source logs-qa: paging kind \"time\" needs page_size of at least 2: every page repeats the last timestamp of the page before"
+        ]
+    );
+    let offset_one = paged(offset, r#"limit = "{limit}", offset = "{offset}""#)
+        .replace("page_size = 100", "page_size = 1");
+    assert!(problems(&offset_one).is_empty());
 }
 
 #[test]

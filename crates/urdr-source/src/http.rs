@@ -76,7 +76,7 @@ pub enum HttpError {
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PagingError {
     #[error(
-        "more than page_size {page_size} messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+        "page_size {page_size} messages or more share one timestamp; raise page_size (up to the server limit) or narrow the window"
     )]
     Stall { page_size: usize },
     #[error("a page brought no new messages; the source's paging does not advance")]

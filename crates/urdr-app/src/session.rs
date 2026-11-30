@@ -1273,9 +1273,9 @@ pub fn source_error(name: &ConfigText, error: FetchError) -> AppError {
             }
         },
         FetchError::Paging(PagingError::Stall { page_size }) => refused(safe_format!(
-            "more than page_size ",
+            "page_size ",
             number(page_size),
-            " messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+            " messages or more share one timestamp; raise page_size (up to the server limit) or narrow the window"
         )),
         FetchError::Paging(PagingError::NoProgress) => failed(SafeText::literal(
             "paging: a page brought no new messages, the paging does not advance",

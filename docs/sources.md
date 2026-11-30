@@ -342,10 +342,13 @@ only with it:
 
 Paging ends at a page with fewer than `page_size` messages, an empty page,
 or no cursor (nothing, or `null`). It never loops: a full page that lies
-entirely at the current time refuses with `more than page_size N messages
+entirely at the current time refuses with `page_size N messages or more
 share one timestamp; raise page_size (up to the server limit) or narrow the
 window` (Loki caps a response with `max_entries_limit_per_query`), and with
 offset or cursor paging a page that repeats the page before refuses too.
+Time paging needs `page_size` of at least 2: every page after the first
+starts with the last timestamp of the page before, so a page of one could
+hold only that.
 
 Cursor paging is stable only when the sort breaks ties: the time and then
 `_doc`, or better a point in time with `_shard_doc` in OpenSearch. Without

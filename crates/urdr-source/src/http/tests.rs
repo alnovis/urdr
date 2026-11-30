@@ -616,7 +616,7 @@ fn paging_that_does_not_advance_is_refused() {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "more than page_size 2 messages share one timestamp; raise page_size (up to the server limit) or narrow the window"
+            "page_size 2 messages or more share one timestamp; raise page_size (up to the server limit) or narrow the window"
         );
 
         let same = hits(&[("10:01:00", "a"), ("10:02:00", "b")]);
