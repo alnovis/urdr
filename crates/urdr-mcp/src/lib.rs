@@ -5,6 +5,7 @@
 //! Depends on `urdr-app`. Must not depend on `urdr-engine`, `urdr-source` or
 //! `urdr-sanitize` directly.
 
+mod args;
 mod ask;
 
 use std::sync::{Arc, Mutex};
@@ -73,49 +74,68 @@ pub struct Server {
     tool_router: ToolRouter<Self>,
 }
 
+// Every field goes through `args`: a wrong type is refused by name, never
+// by echoing the value.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TimelineParams {
     /// A profile from the profiles tool; with key and source.
+    #[serde(default, deserialize_with = "args::profile")]
     pub profile: Option<String>,
     /// The key in the profile's format, or a token from earlier output.
+    #[serde(default, deserialize_with = "args::key")]
     pub key: Option<String>,
     /// A source from the sources tool.
+    #[serde(default, deserialize_with = "args::source")]
     pub source: Option<String>,
     /// Start of the window, ISO-8601; UTC when written without a zone. Default: 24 hours before `to`.
+    #[serde(default, deserialize_with = "args::from")]
     pub from: Option<String>,
     /// End of the window, ISO-8601. Default: now.
+    #[serde(default, deserialize_with = "args::to")]
     pub to: Option<String>,
     /// A row filter of the profile, GROUP=VALUE, such as till=7.
+    #[serde(default, deserialize_with = "args::filter")]
     pub filter: Option<String>,
     /// A handle from an earlier timeline: the same report again, without a fetch. Not with profile, key or source.
+    #[serde(default, deserialize_with = "args::handle")]
     pub handle: Option<String>,
     /// With handle: the first row to show.
+    #[serde(default, deserialize_with = "args::offset")]
     pub offset: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MessagesParams {
     /// A handle from timeline.
+    #[serde(deserialize_with = "args::handle_required")]
     pub handle: String,
     /// Messages of one row, r<N>.
+    #[serde(default, deserialize_with = "args::row")]
     pub row: Option<String>,
     /// Messages of one service.
+    #[serde(default, deserialize_with = "args::service")]
     pub service: Option<String>,
     /// error, warn, info, debug or unknown.
+    #[serde(default, deserialize_with = "args::level")]
     pub level: Option<String>,
     /// Text the sanitized message holds; tokens are accepted.
+    #[serde(default, deserialize_with = "args::contains")]
     pub contains: Option<String>,
     /// The first card to show.
+    #[serde(default, deserialize_with = "args::offset")]
     pub offset: Option<usize>,
     /// Cards per page: 50 by default, at most 200.
+    #[serde(default, deserialize_with = "args::limit")]
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct MessageParams {
     /// A handle from timeline.
+    #[serde(deserialize_with = "args::handle_required")]
     pub handle: String,
     /// A message id from messages, m<N>.
+    #[serde(deserialize_with = "args::id")]
     pub id: String,
 }
 

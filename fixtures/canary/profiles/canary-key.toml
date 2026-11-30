@@ -1,0 +1,5 @@
+description = "the canary, keyed by a phone asked from the user"
+key = '^[+0-9 ]{10,20}$'
+example = "+49301234567"
+key_category = "phone"
+search = [{ contains = "{key}" }]

@@ -220,7 +220,8 @@ capped at 80 characters, service names capped. The renderer accepts only
 Returned as a result with `isError: true` and a text that says what to do next:
 
 - `no credentials for source graylog-dev (URDR_SOURCE_GRAYLOG_DEV_TOKEN not
-  set): see urd sources --check` -- each place looked, by name
+  in the key store, systemd credentials or the environment): see urd secret
+  list` -- each secret looked for, by name
 - `key does not match the format of profile orders: ^\d{1,20}$ (example: 1042)`
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
 - `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
@@ -232,6 +233,10 @@ Returned as a result with `isError: true` and a text that says what to do next:
   integer`
 - `unknown profile; profiles: orders, payments` -- a name nobody configured
   is not echoed
+- `failed to deserialize parameters: argument offset: expected a
+  non-negative integer`, `... argument key: expected a string` -- an
+  argument of the wrong type, named but never echoed: serde's own text would
+  repeat the value, and a model may have put anything there
 - `source graylog-dev failed at reading the file; check its configuration`
   -- the step, never the backend's own error text
 - `source graylog-dev was busy with another fetch for 1m 50s; 10s of

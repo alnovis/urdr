@@ -16,12 +16,12 @@ jiff.workspace = true
 rmcp.workspace = true
 schemars.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 urdr-app.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-serde_json.workspace = true
 
 [lints]
 workspace = true

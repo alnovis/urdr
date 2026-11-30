@@ -20,6 +20,8 @@ const FROM: &str = "2026-11-25T09:00:00Z";
 const TO: &str = "2026-11-25T09:01:00Z";
 const MESSAGES: usize = 33;
 const PROFILES: [&str; 2] = ["canary", "canary-rules"];
+/// Keyed by a phone the user gives through elicitation: the MCP run only.
+const KEY_PROFILE: &str = "canary-key";
 
 #[derive(Deserialize)]
 struct Planted {
@@ -96,7 +98,7 @@ fn catalog() -> PathBuf {
             ),
         )
         .unwrap();
-        for profile in PROFILES {
+        for profile in PROFILES.iter().chain([&KEY_PROFILE]) {
             let name = format!("{profile}.toml");
             std::fs::copy(
                 root().join("fixtures/canary/profiles").join(&name),
@@ -512,5 +514,193 @@ fn a_handle_of_another_session_is_unknown_and_pages_leak_nothing() {
         let page = one.timeline_page(&handle, offset).unwrap().to_string();
         found.extend(leaks(&format!("page offset {offset}"), &page, &planted));
     }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// Every string anywhere in a JSON value, one per line.
+fn strings(value: &serde_json::Value, out: &mut String) {
+    match value {
+        serde_json::Value::String(text) => {
+            out.push_str(text);
+            out.push('\n');
+        }
+        serde_json::Value::Array(items) => items.iter().for_each(|v| strings(v, out)),
+        serde_json::Value::Object(map) => {
+            for (key, v) in map {
+                out.push_str(key);
+                out.push('\n');
+                strings(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The handle a timeline page starts with.
+fn handle_of(page: &str) -> String {
+    page.strip_prefix("handle: ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_else(|| panic!("no handle: {page}"))
+        .to_string()
+}
+
+/// The canary through the MCP channel (plan.md, phase 5): one `urd mcp`
+/// session takes every tool over both profiles, the planted values as
+/// `contains`, refused requests, arguments of the wrong type, and a phone
+/// given through elicitation. No planted value may be in any string of any
+/// protocol message the server writes, in its logs at debug, or in its
+/// audit log.
+#[test]
+fn nothing_planted_reaches_the_mcp_channel() {
+    use common::mcp::{Session, text as result};
+    use serde_json::json;
+
+    let planted = planted();
+    let dir = catalog();
+    let form = json!({ "elicitation": { "form": {} } });
+    let mut session = Session::start(&dir, "debug", form);
+    let mut found = Vec::new();
+    let window = |profile: &str| json!({ "profile": profile, "key": "7300", "source": "app", "from": FROM, "to": TO });
+
+    session.call("sources", json!({}));
+    session.call("profiles", json!({}));
+    let mut handles = Vec::new();
+    for profile in PROFILES {
+        let (page, failed) = session.call("timeline", window(profile));
+        assert!(!failed, "{page}");
+        let handle = handle_of(&page);
+        for offset in [1, 2, 5] {
+            session.call("timeline", json!({ "handle": handle, "offset": offset }));
+        }
+        session.call("messages", json!({ "handle": handle, "limit": 200 }));
+        for level in ["error", "warn", "info", "debug", "unknown"] {
+            session.call("messages", json!({ "handle": handle, "level": level }));
+        }
+        for service in ["api", "auth"] {
+            session.call(
+                "messages",
+                json!({ "handle": handle, "service": service, "limit": 200 }),
+            );
+        }
+        for row in ["r1", "r2"] {
+            session.call("messages", json!({ "handle": handle, "row": row }));
+        }
+        session.call(
+            "messages",
+            json!({ "handle": handle, "offset": 30, "limit": 5 }),
+        );
+        for i in 1..=MESSAGES {
+            session.call(
+                "message",
+                json!({ "handle": handle, "id": format!("m{i}") }),
+            );
+        }
+        handles.push(handle);
+    }
+    let canary = &handles[0];
+
+    // The filter is no oracle for raw values.
+    for value in &planted.planted {
+        let (cards, _) = session.call(
+            "messages",
+            json!({ "handle": canary, "contains": value.value }),
+        );
+        if cards != "no messages match" {
+            found.push(format!("contains {}: a raw value matched", value.name));
+        }
+    }
+
+    // Refused requests with a planted value where a model could put one.
+    let email = planted.planted[0].value.as_str();
+    for field in ["key", "profile", "source", "from"] {
+        let mut arguments = window("canary");
+        arguments[field] = json!(email);
+        let (_, failed) = session.call("timeline", arguments);
+        if !failed {
+            found.push(format!("timeline with {field} planted: not refused"));
+        }
+    }
+    for field in ["level", "row"] {
+        session.call("messages", json!({ "handle": canary, field: email }));
+    }
+    session.call("message", json!({ "handle": canary, "id": email }));
+    session.call("messages", json!({ "handle": email }));
+
+    // Arguments of the wrong type: the refusal names the argument only.
+    let wrong: [(&str, serde_json::Value); 4] = [
+        ("timeline", json!({ "offset": email, "handle": canary })),
+        ("messages", json!({ "handle": canary, "limit": email })),
+        (
+            "messages",
+            json!({ "handle": canary, "contains": { "text": email } }),
+        ),
+        ("message", json!({ "handle": [email], "id": "m1" })),
+    ];
+    for (tool, arguments) in wrong {
+        let response = session.request(
+            "tools/call",
+            json!({ "name": tool, "arguments": arguments }),
+        );
+        let (message, failed) = result(&response);
+        if !failed || !message.contains("argument ") || !message.contains(": expected ") {
+            found.push(format!("{tool} with a wrong type: {response}"));
+        }
+    }
+    for field in ["profile", "key", "source", "from", "to", "filter", "handle"] {
+        session.request(
+            "tools/call",
+            json!({ "name": "timeline", "arguments": { field: 4_111_111_111_111_111u64 } }),
+        );
+    }
+
+    // A phone given through elicitation, then its token as the key.
+    let phone = planted
+        .planted
+        .iter()
+        .find(|v| v.name == "phone")
+        .unwrap()
+        .value
+        .clone();
+    let mut asked = window(KEY_PROFILE);
+    asked.as_object_mut().unwrap().remove("key");
+    let id = session.ask(
+        "tools/call",
+        json!({ "name": "timeline", "arguments": asked }),
+    );
+    let response = session.answer_with(id, |method, _| {
+        assert_eq!(method, "elicitation/create");
+        json!({ "action": "accept", "content": { "key": phone } })
+    });
+    let (page, failed) = result(&response);
+    assert!(!failed, "{page}");
+    let token = page
+        .lines()
+        .nth(1)
+        .and_then(|line| line.strip_prefix("key "))
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap()
+        .to_string();
+    assert!(token.starts_with("<phone:"), "{page}");
+    session.call("messages", json!({ "handle": handle_of(&page) }));
+    let mut again = window(KEY_PROFILE);
+    again["key"] = json!(token);
+    let (page, failed) = session.call("timeline", again);
+    assert!(!failed, "{page}");
+
+    let (lines, stderr) = session.finish();
+    let mut all = String::new();
+    for line in &lines {
+        match serde_json::from_str::<serde_json::Value>(line) {
+            Ok(value) => strings(&value, &mut all),
+            Err(_) => found.push(format!("stdout: not one JSON message: {line}")),
+        }
+    }
+    // The walk saw the protocol, not nothing.
+    assert!(all.contains(&token), "the phone's token is not in stdout");
+    assert!(all.contains("argument offset: expected a non-negative integer"));
+    found.extend(leaks("mcp stdout", &all, &planted));
+    found.extend(leaks("mcp stderr", &stderr, &planted));
+    let log = std::fs::read_to_string(audit_log(&dir)).unwrap();
+    found.extend(leaks("mcp audit log", &log, &planted));
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
