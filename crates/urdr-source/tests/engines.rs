@@ -65,8 +65,23 @@ fn source(preset: &str, url: &str, extra: &str) -> HttpSource {
 }
 
 fn fetch(config: &HttpSource) -> HttpFetch {
+    with_secrets(config, &[])
+}
+
+/// A fetch whose secrets (`URDR_SOURCE_ENGINE_<NAME>`) are `secrets`.
+fn with_secrets(config: &HttpSource, secrets: &[(&str, &str)]) -> HttpFetch {
     let jq = Arc::new(Compiled::new(config).unwrap());
-    HttpFetch::new("engine", config, jq, |_| None).unwrap()
+    let secrets: Vec<(String, String)> = secrets
+        .iter()
+        .map(|(name, value)| (format!("URDR_SOURCE_ENGINE_{name}"), value.to_string()))
+        .collect();
+    HttpFetch::new("engine", config, jq, |name| {
+        secrets
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.clone())
+    })
+    .unwrap()
 }
 
 /// The last hour and the next minute.
@@ -408,5 +423,119 @@ fn opensearch_finds_phrases_prefixes_and_fields_across_pages() {
                 .any(|n| matches!(n, Notice::FieldAsText { .. })),
             "lucene searches fields itself"
         );
+    });
+}
+
+const CLICKHOUSE_USER: &str = "urdr";
+const CLICKHOUSE_PASSWORD: &str = "test-only-clickhouse";
+
+/// The OpenTelemetry exporter's `otel_logs` columns, without its indexes
+/// and TTL.
+const OTEL_LOGS: &str = "CREATE TABLE IF NOT EXISTS otel_logs (
+    Timestamp DateTime64(9),
+    TimestampTime DateTime DEFAULT toDateTime(Timestamp),
+    TraceId String,
+    SpanId String,
+    TraceFlags UInt8,
+    SeverityText LowCardinality(String),
+    SeverityNumber UInt8,
+    ServiceName LowCardinality(String),
+    Body String,
+    ResourceSchemaUrl LowCardinality(String),
+    ResourceAttributes Map(LowCardinality(String), String),
+    ScopeSchemaUrl LowCardinality(String),
+    ScopeName String,
+    ScopeVersion LowCardinality(String),
+    ScopeAttributes Map(LowCardinality(String), String),
+    LogAttributes Map(LowCardinality(String), String)
+) ENGINE = MergeTree
+PARTITION BY toDate(TimestampTime)
+ORDER BY (ServiceName, TimestampTime, Timestamp)";
+
+/// `query` with `data` for it, or alone in the body: ClickHouse refuses a
+/// POST without a body length, which an empty body does not get.
+async fn clickhouse(url: &str, query: &str, data: Option<String>, what: &str) {
+    let request = http()
+        .post(format!("{url}/"))
+        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD));
+    let request = match data {
+        Some(data) => request.query(&[("query", query)]).body(data),
+        None => request.body(query.to_string()),
+    };
+    sent(request, what).await;
+}
+
+/// `lines` inserted into `otel_logs` (created when missing) with `run` in
+/// `LogAttributes`; their times.
+async fn clickhouse_insert(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
+    clickhouse(url, OTEL_LOGS, None, "create").await;
+    let times = times(lines.len());
+    let rows: String = lines
+        .iter()
+        .zip(&times)
+        .map(|(line, time)| {
+            json!({
+                "Timestamp": time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+                "ServiceName": line.service,
+                "SeverityText": line.level,
+                "Body": line.text,
+                "LogAttributes": {"run": run},
+            })
+            .to_string()
+                + "\n"
+        })
+        .collect();
+    clickhouse(
+        url,
+        "INSERT INTO otel_logs (Timestamp, ServiceName, SeverityText, Body, LogAttributes) FORMAT JSONEachRow",
+        Some(rows),
+        "insert",
+    )
+    .await;
+    times
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn clickhouse_takes_the_key_as_a_parameter_across_pages() {
+    let url = engine_url("CLICKHOUSE");
+    let run = run_id();
+    let key = format!(r#"a"b\c 1042'%_-{run}"#);
+    let lines = [
+        line("checkout", "INFO", format!("order {key} placed")),
+        line("payment", "ERROR", format!("charge {key}_7 failed")),
+        line(
+            "checkout",
+            "INFO",
+            format!(r#"order a"b\c 1043'%_-{run} placed"#),
+        ),
+        line(
+            "checkout",
+            "INFO",
+            format!(r#"order a"b\\c 1042'%_-{run} placed"#),
+        ),
+        line(
+            "checkout",
+            "INFO",
+            format!(r#"order a"b\c 1042'xy-{run} placed"#),
+        ),
+    ];
+    block_on(async {
+        let times = clickhouse_insert(&url, &run, &lines).await;
+        let config = source("clickhouse", &url, "page_size = 1");
+        let source = with_secrets(
+            &config,
+            &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
+        );
+        let by_key = request(
+            vec![Term::Contains(key.clone()), Term::Prefix(format!("{key}_"))],
+            &key,
+        );
+        let fetched = settled(&source, &by_key, 2).await;
+        assert_eq!(
+            summary(&fetched.messages),
+            expected(&lines, &times, &[0, 1])
+        );
+        assert_eq!(fetched.messages[0].fields["run"], run.as_str());
     });
 }

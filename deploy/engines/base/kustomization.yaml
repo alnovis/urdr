@@ -5,8 +5,11 @@ resources:
   - namespace.yaml
   - loki
   - opensearch
+  - clickhouse
 images:
   - name: grafana/loki
     newTag: 3.5.0
   - name: opensearchproject/opensearch
     newTag: 2.19.1
+  - name: clickhouse/clickhouse-server
+    newTag: 25.8.33.6

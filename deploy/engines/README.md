@@ -10,13 +10,19 @@ starts clean.
 |---|---|---|
 | Loki | 31000 | `URDR_ENGINE_LOKI_URL` |
 | OpenSearch | 31001 | `URDR_ENGINE_OPENSEARCH_URL` |
+| ClickHouse | 31002 | `URDR_ENGINE_CLICKHOUSE_URL` |
 
 OpenSearch, here and under Graylog, needs `vm.max_map_count` of at least
 262144 on the node.
 
 `overlays/ci` and `overlays/local` are the entry points; they hold what
-differs between the CI runner and a local node, nothing yet. Image versions
-are pinned in `base/kustomization.yaml` (`images:`).
+differs between the CI runner and a local node. Image versions are pinned in
+`base/kustomization.yaml` (`images:`).
+
+`overlays/local` lowers every engine's memory request to 128Mi and keeps the
+limits: a shared node may have its requests nearly all promised while most
+of its memory is free. Under memory pressure the kernel then kills the
+engines first, not the node's other workloads. CI keeps the full requests.
 
 ## Local run
 
@@ -35,5 +41,9 @@ its keys and labels, and data of earlier runs never meets the expectations.
 The tests reach the engines over plain http on a private address, so their
 sources set `transport = "private-network"`. Run with `--ignored` but
 without the variable, a test fails and points here.
+
+Passwords in these manifests (`test-only-...`) are not secrets: the engines
+hold only test data and are reached on a private address or the runner's
+localhost. The tests use the same values.
 
 `kubectl delete namespace urdr-engines` removes everything.
