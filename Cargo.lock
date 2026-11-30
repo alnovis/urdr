@@ -2576,10 +2576,12 @@ dependencies = [
 name = "urdr-mcp"
 version = "0.1.0"
 dependencies = [
+ "insta",
  "jiff 1.0.3",
  "rmcp",
  "schemars",
  "serde",
+ "serde_json",
  "tokio",
  "urdr-app",
 ]

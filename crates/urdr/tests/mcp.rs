@@ -86,6 +86,8 @@ impl Session {
             }),
         );
         assert_eq!(init["result"]["serverInfo"]["name"], "urdr", "{init}");
+        let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
+        assert!(instructions.starts_with("urdr prepares logs"), "{init}");
         session.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
         session
     }

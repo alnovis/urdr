@@ -18,5 +18,9 @@ serde.workspace = true
 tokio = { workspace = true, features = ["macros"] }
 urdr-app.workspace = true
 
+[dev-dependencies]
+insta.workspace = true
+serde_json.workspace = true
+
 [lints]
 workspace = true
