@@ -51,14 +51,20 @@ const LINES: &[&str] = &[
     r#"{"time":"2026-11-25T10:05:00Z","service":"payment","text":"Charged","fields":{"trace":"bbbb"}}"#,
 ];
 
+/// Written once per process: tests run in parallel, and a rewrite would
+/// leave the file empty for a test reading it at that moment.
 fn fixture() -> PathBuf {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/urdr-app-expand")
-        .join(std::process::id().to_string());
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("logs.jsonl");
-    std::fs::write(&path, LINES.join("\n")).unwrap();
-    path
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/urdr-app-expand")
+            .join(std::process::id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("logs.jsonl");
+        std::fs::write(&path, LINES.join("\n")).unwrap();
+        path
+    })
+    .clone()
 }
 
 fn app(source: &str, profile: &str) -> App {

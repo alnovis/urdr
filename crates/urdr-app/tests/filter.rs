@@ -34,17 +34,24 @@ fn narrowing_store() -> String {
     store.replacen(filters, &format!("{filters}\n{NARROWING}"), 1)
 }
 
-/// The store fixture and one more order whose till was not logged.
+/// The store fixture and one more order whose till was not logged. Written
+/// once per process: tests run in parallel, and a rewrite would leave the
+/// file empty for a test reading it at that moment.
 fn fixture() -> PathBuf {
-    let fixture = std::fs::read_to_string(root().join("profiles/store/fixture.jsonl")).unwrap();
-    let no_till = r#"{"time":"2026-11-25T10:07:00Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\nstoreId: \"1042\"\nreceiptNumber: \"430\"\npaymentType: 1\ntotal: 100\n}"}"#;
-    let dir = root()
-        .join("target/urdr-app-filter")
-        .join(std::process::id().to_string());
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("store.jsonl");
-    std::fs::write(&path, format!("{}\n{no_till}\n", fixture.trim_end())).unwrap();
-    path
+    static PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    PATH.get_or_init(|| {
+        let fixture =
+            std::fs::read_to_string(root().join("profiles/store/fixture.jsonl")).unwrap();
+        let no_till = r#"{"time":"2026-11-25T10:07:00Z","service":"order-api","level":"info","text":"Order parsed. Order: SALE {\nstoreId: \"1042\"\nreceiptNumber: \"430\"\npaymentType: 1\ntotal: 100\n}"}"#;
+        let dir = root()
+            .join("target/urdr-app-filter")
+            .join(std::process::id().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("store.jsonl");
+        std::fs::write(&path, format!("{}\n{no_till}\n", fixture.trim_end())).unwrap();
+        path
+    })
+    .clone()
 }
 
 fn app(source: &str, profile: &str) -> App {
