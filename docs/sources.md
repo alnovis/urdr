@@ -195,16 +195,18 @@ system's own placeholders pass through: `{{key:String}}` sends ClickHouse
 `{key:String}`, while `{key}` is urdr's. A request that uses neither
 `{query}` nor `{key}` is refused: it would fetch every message.
 
-Auth secrets come from environment variables named after the source:
+Auth secrets go by names made of the source's name:
 `URDR_SOURCE_<NAME>_TOKEN` for `bearer`, `header` and `cookie`,
 `..._USER` and `..._PASSWORD` for `basic`, the name upper-cased with `-`
-as `_`. Two sources whose names give the same variables (`graylog-qa` and
+as `_`. Each is looked up under that name in the system key store, then
+among systemd credentials, then in the environment (see "Secrets"). Two
+sources whose names give the same variables (`graylog-qa` and
 `graylog_qa`) are refused at load: credentials of one environment must never
-reach another. An empty variable counts as missing; every missing one is
+reach another. An empty value counts as missing; every missing one is
 named in the error, never a value: `no credentials for source logs-qa
-(URDR_SOURCE_LOGS_QA_USER not set, URDR_SOURCE_LOGS_QA_PASSWORD not set):
-see urd sources --check`. The list says where the secrets were looked for,
-so the key store adds an item to it. Credentials over plain `http` are
+(URDR_SOURCE_LOGS_QA_USER, URDR_SOURCE_LOGS_QA_PASSWORD not in the key
+store, systemd credentials or the environment): see urd secret list`.
+Credentials over plain `http` are
 allowed only to localhost, or with `transport = "private-network"` (see
 "Transport").
 

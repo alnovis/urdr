@@ -33,6 +33,7 @@ jaq-core = "3.1.2"
 jaq-json = { version = "2.0.3", features = ["serde"] }
 jaq-std = "3.0.4"
 jiff = { version = "1.0.3", features = ["serde"] }
+keyring = "4.2.0"
 log = { version = "0.4.35", features = ["std"] }
 percent-encoding = "2.3.2"
 # Pinned: its metadata decides phone tokens (obfuscation.md, "Token scheme version").

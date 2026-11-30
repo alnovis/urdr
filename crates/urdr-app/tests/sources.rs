@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use jiff::{SignedDuration, Timestamp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use urdr_app::secrets::{Secrets, Store, StoreError};
 use urdr_app::sources::{Probe, Report, sources};
 use urdr_config::catalog::Catalog;
 use urdr_config::preset::Presets;
@@ -43,12 +44,19 @@ fn run<T>(future: impl Future<Output = T>) -> T {
 }
 
 fn report(catalog: &Catalog, only: Option<&str>, probe: Probe<'_>, env: &[(&str, &str)]) -> Report {
-    run(sources(catalog, only, probe, |name| {
-        env.iter()
-            .find(|(n, _)| *n == name)
-            .map(|(_, v)| v.to_string())
-    }))
-    .unwrap()
+    let env: Vec<(String, String)> = env
+        .iter()
+        .map(|(n, v)| (n.to_string(), v.to_string()))
+        .collect();
+    let secrets = Secrets::environment(Box::new(move |name| {
+        env.iter().find(|(n, _)| n == name).map(|(_, v)| v.clone())
+    }));
+    run(sources(catalog, only, probe, &secrets)).unwrap()
+}
+
+/// No secret anywhere.
+fn none() -> Secrets {
+    Secrets::environment(Box::new(|_| None))
 }
 
 /// A server for one request; yields the request's first line.
@@ -151,7 +159,9 @@ request = { path = "/search", params = { q = "{query}" } }
     );
     // An empty variable is missing; no value is ever printed.
     assert!(
-        text.contains("  auth basic: URDR_SOURCE_QA_USER set, URDR_SOURCE_QA_PASSWORD missing\n"),
+        text.contains(
+            "  auth basic: URDR_SOURCE_QA_USER environment, URDR_SOURCE_QA_PASSWORD missing\n"
+        ),
         "{text}"
     );
     assert!(
@@ -174,7 +184,7 @@ fn a_connection_probe_asks_for_nothing_and_says_what_it_proved() {
     run(async {
         let (port, seen) = serve("200 OK", r#"{"hits": []}"#.into()).await;
         let catalog = catalog_of(&http_source(port, ""));
-        let shown = sources(&catalog, Some("remote"), Probe::Connection, |_| None)
+        let shown = sources(&catalog, Some("remote"), Probe::Connection, &none())
             .await
             .unwrap();
         assert!(shown.ok, "{}", shown.text);
@@ -249,7 +259,7 @@ fn a_failing_probe_names_the_step_and_the_status_only() {
     run(async {
         let (port, _seen) = serve("401 Unauthorized", "token xyz expired".into()).await;
         let catalog = catalog_of(&http_source(port, ""));
-        let shown = sources(&catalog, Some("remote"), Probe::Connection, |_| None)
+        let shown = sources(&catalog, Some("remote"), Probe::Connection, &none())
             .await
             .unwrap();
         assert!(!shown.ok);
@@ -282,7 +292,7 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
             &catalog,
             Some("remote"),
             Probe::Data { profile: "orders" },
-            |_| None,
+            &none(),
         )
         .await
         .unwrap();
@@ -300,7 +310,7 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
             &empty,
             Some("remote"),
             Probe::Data { profile: "orders" },
-            |_| None,
+            &none(),
         )
         .await
         .unwrap();
@@ -312,6 +322,68 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
             shown.text
         );
     });
+}
+
+/// A key store holding one value for every name it is asked about.
+struct Holding(&'static str);
+
+impl Store for Holding {
+    fn state(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn get(&self, name: &str) -> Result<Option<String>, StoreError> {
+        Ok(name.ends_with("_USER").then(|| self.0.to_string()))
+    }
+
+    fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<bool, StoreError> {
+        Ok(false)
+    }
+}
+
+#[test]
+fn a_check_warns_of_a_shadowed_variable_and_one_the_store_could_hold() {
+    let catalog = catalog_of(&http_source(9, "auth = { kind = \"basic\" }"));
+    let secrets = Secrets::new(
+        Box::new(Holding("store-value")),
+        None,
+        Box::new(|name| Some(format!("env-value-{name}"))),
+    );
+    let shown = run(sources(
+        &catalog,
+        Some("remote"),
+        Probe::Connection,
+        &secrets,
+    ))
+    .unwrap();
+    let text = &shown.text;
+    assert!(text.starts_with("key store: available\n"), "{text}");
+    assert!(
+        text.contains(
+            "  auth basic: URDR_SOURCE_REMOTE_USER key store, URDR_SOURCE_REMOTE_PASSWORD environment\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  warning: URDR_SOURCE_REMOTE_USER in the environment is shadowed by the key store; unset it\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  warning: URDR_SOURCE_REMOTE_PASSWORD comes from the environment; put it in the key store: urd secret set remote password\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("value"), "{text}");
+    // Without a probe the places show, the warnings do not.
+    let listed = run(sources(&catalog, Some("remote"), Probe::None, &secrets)).unwrap();
+    assert!(!listed.text.contains("warning"), "{}", listed.text);
 }
 
 #[test]
@@ -336,7 +408,7 @@ fn a_timeline_without_credentials_names_where_they_were_looked_for() {
     let error = run(app.timeline(&request)).unwrap_err().text();
     assert_eq!(
         error.as_str(),
-        "no credentials for source nocreds-test (URDR_SOURCE_NOCREDS_TEST_USER not set, URDR_SOURCE_NOCREDS_TEST_PASSWORD not set): see urd sources --check"
+        "no credentials for source nocreds-test (URDR_SOURCE_NOCREDS_TEST_USER, URDR_SOURCE_NOCREDS_TEST_PASSWORD not in the key store, systemd credentials or the environment): see urd secret list"
     );
 }
 
@@ -357,7 +429,7 @@ fn a_file_source_is_read_whole() {
         "{}",
         shown.text
     );
-    let error = run(sources(&catalog, Some("nope"), Probe::None, |_| None))
+    let error = run(sources(&catalog, Some("nope"), Probe::None, &none()))
         .err()
         .unwrap();
     assert_eq!(error.text().as_str(), "unknown source; sources: app");

@@ -3,25 +3,49 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
-/// A key store in memory; `down` makes it answer like a system without one.
+const ABSENT: StoreError = StoreError::Absent("no Secret Service session");
+const REFUSED: StoreError = StoreError::Refused("access denied, locked or failed");
+
+/// A key store in memory; `down` makes it answer like a system without
+/// one, or like one that refuses.
 #[derive(Clone, Default)]
 struct Memory {
     held: Arc<Mutex<BTreeMap<String, String>>>,
-    down: bool,
+    down: Option<StoreError>,
+}
+
+impl Memory {
+    fn down(error: StoreError) -> Self {
+        Self {
+            down: Some(error),
+            ..Self::default()
+        }
+    }
+
+    fn up(&self) -> Result<(), StoreError> {
+        match self.down {
+            Some(StoreError::Absent(reason)) => Err(StoreError::Absent(reason)),
+            _ => Ok(()),
+        }
+    }
+
+    fn answer(&self) -> Result<(), StoreError> {
+        self.down.map_or(Ok(()), Err)
+    }
 }
 
 impl Store for Memory {
-    fn get(&self, name: &str) -> Result<Option<String>, Unavailable> {
-        if self.down {
-            return Err(Unavailable("no Secret Service session"));
-        }
+    fn state(&self) -> Result<(), StoreError> {
+        self.up()
+    }
+
+    fn get(&self, name: &str) -> Result<Option<String>, StoreError> {
+        self.answer()?;
         Ok(self.held.lock().unwrap().get(name).cloned())
     }
 
-    fn set(&self, name: &str, value: &str) -> Result<(), Unavailable> {
-        if self.down {
-            return Err(Unavailable("no Secret Service session"));
-        }
+    fn set(&self, name: &str, value: &str) -> Result<(), StoreError> {
+        self.answer()?;
         self.held
             .lock()
             .unwrap()
@@ -29,10 +53,8 @@ impl Store for Memory {
         Ok(())
     }
 
-    fn delete(&self, name: &str) -> Result<bool, Unavailable> {
-        if self.down {
-            return Err(Unavailable("no Secret Service session"));
-        }
+    fn delete(&self, name: &str) -> Result<bool, StoreError> {
+        self.answer()?;
         Ok(self.held.lock().unwrap().remove(name).is_some())
     }
 }
@@ -74,19 +96,14 @@ fn the_store_wins_and_the_places_below_it_are_shadowed() {
 }
 
 #[test]
-fn an_unavailable_store_is_skipped_and_an_empty_value_is_none() {
-    let store = Memory {
-        down: true,
-        ..Memory::default()
-    };
-    let all = secrets(&store, None, &[(TOKEN, "from-env")]);
-    assert_eq!(
-        all.store_state(),
-        Err(Unavailable("no Secret Service session"))
-    );
-    let found = all.find(TOKEN);
-    assert_eq!(found.value.as_deref(), Some("from-env"));
-    assert_eq!(found.from, Some(Place::Environment));
+fn an_absent_or_refusing_store_is_skipped_and_an_empty_value_is_none() {
+    for (error, state) in [(ABSENT, Err(ABSENT)), (REFUSED, Ok(()))] {
+        let all = secrets(&Memory::down(error), None, &[(TOKEN, "from-env")]);
+        assert_eq!(all.store_state(), state);
+        let found = all.find(TOKEN);
+        assert_eq!(found.value.as_deref(), Some("from-env"));
+        assert_eq!(found.from, Some(Place::Environment));
+    }
     let empty = secrets(&Memory::default(), None, &[(TOKEN, "")]).find(TOKEN);
     assert_eq!(empty, Found::default());
 }
@@ -104,10 +121,7 @@ fn a_master_is_made_once_in_the_store_and_found_again() {
 
 #[test]
 fn without_a_store_the_master_is_a_private_file_checked_on_reading() {
-    let store = Memory {
-        down: true,
-        ..Memory::default()
-    };
+    let store = Memory::down(ABSENT);
     let config = dir("master-file");
     let all = secrets(&store, None, &[]);
     let (first, from) = all.master(&config).unwrap();
@@ -128,11 +142,32 @@ fn without_a_store_the_master_is_a_private_file_checked_on_reading() {
 }
 
 #[test]
+fn a_refusing_store_keeps_a_new_master_from_being_made() {
+    let config = dir("master-refused");
+    let all = secrets(&Memory::down(REFUSED), None, &[]);
+    assert_eq!(
+        all.master(&config),
+        Err(MasterError::StoreRefused("access denied, locked or failed"))
+    );
+    assert_eq!(
+        all.master_place(&config),
+        Err(MasterError::StoreRefused("access denied, locked or failed"))
+    );
+    assert!(!config.join(MASTER_FILE).exists());
+    // A master the file already holds is still the one.
+    let first = secrets(&Memory::down(ABSENT), None, &[])
+        .master(&config)
+        .unwrap()
+        .0;
+    assert_eq!(
+        all.master(&config).unwrap(),
+        (first, MasterSource::File { created: false })
+    );
+}
+
+#[test]
 fn a_systemd_credential_gives_the_master() {
-    let store = Memory {
-        down: true,
-        ..Memory::default()
-    };
+    let store = Memory::down(ABSENT);
     let systemd = dir("master-systemd");
     std::fs::write(systemd.join(MASTER), format!("{}\n", "ab".repeat(32))).unwrap();
     let (master, from) = secrets(&store, Some(systemd), &[])
@@ -144,10 +179,7 @@ fn a_systemd_credential_gives_the_master() {
 
 #[test]
 fn processes_starting_together_agree_on_one_master() {
-    let store = Memory {
-        down: true,
-        ..Memory::default()
-    };
+    let store = Memory::down(ABSENT);
     let config = dir("master-race");
     let masters: Vec<[u8; 32]> = std::thread::scope(|scope| {
         let runs: Vec<_> = (0..8)

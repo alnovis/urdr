@@ -63,6 +63,7 @@ impl Session {
             .args(["--config-dir", config.to_str().unwrap(), "mcp"])
             .env("HOME", config)
             .env("XDG_CONFIG_HOME", config)
+            .env(super::KEY_STORE.0, super::KEY_STORE.1)
             .env("URDR_LOG", log)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

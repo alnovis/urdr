@@ -27,12 +27,22 @@ pub fn urd_in(config_home: &Path, args: &[&str]) -> Output {
     urd_env(config_home, args, &[])
 }
 
-/// `urd_in` with extra environment variables, such as `URDR_LOG`.
+/// Every `urd` a test starts gets this: no system key store.
+pub const KEY_STORE: (&str, &str) = ("URDR_KEY_STORE", "off");
+
+/// `urd_in` with extra environment variables, such as `URDR_LOG`. The
+/// system key store is always off: a test must never read or write the
+/// keychain of the machine it runs on.
 pub fn urd_env(config_home: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    assert!(
+        env.iter().all(|(name, _)| *name != KEY_STORE.0),
+        "tests run with the key store off"
+    );
     Command::new(env!("CARGO_BIN_EXE_urd"))
         .args(args)
         .env("HOME", config_home)
         .env("XDG_CONFIG_HOME", config_home)
+        .env(KEY_STORE.0, KEY_STORE.1)
         .envs(env.iter().copied())
         .output()
         .unwrap()

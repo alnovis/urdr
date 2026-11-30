@@ -15,10 +15,11 @@ use urdr_config::source::{FileFormat, FileSource as FileConfig, Source as Source
 use urdr_config::text::ConfigText;
 use urdr_model::message::Level;
 use urdr_source::file::{FileSource, matches};
-use urdr_source::http::{Compiled, HttpError, HttpFetch, ca_certificates, secrets};
+use urdr_source::http::{Compiled, HttpError, HttpFetch, ca_certificates};
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, terms};
 
 use crate::error::AppError;
+use crate::secrets::{Place, Secrets, taken};
 use crate::session::{random_id, source_error};
 
 /// What to send to each source besides describing it.
@@ -45,7 +46,7 @@ pub async fn sources(
     catalog: &Catalog,
     only: Option<&str>,
     probe: Probe<'_>,
-    env: impl Fn(&str) -> Option<String>,
+    secrets: &Secrets,
 ) -> Result<Report, AppError> {
     let chosen: Vec<(&ConfigText, &SourceConfig)> = match only {
         Some(name) => {
@@ -74,14 +75,17 @@ pub async fn sources(
         _ => None,
     };
     let mut report = Report {
-        text: String::new(),
+        text: match secrets.store_state() {
+            Ok(()) => "key store: available\n".to_string(),
+            Err(e) => format!("key store: unavailable ({})\n", e.reason()),
+        },
         ok: true,
     };
     for (name, source) in chosen {
         let mut lines = Lines::default();
         match source {
             SourceConfig::Http(config) => {
-                http(name, config, &probe, profile, &env, &mut lines).await;
+                http(name, config, &probe, profile, secrets, &mut lines).await;
             }
             SourceConfig::File(config) => file(name, config, &probe, profile, &mut lines).await,
         }
@@ -114,7 +118,7 @@ async fn http(
     config: &HttpSource,
     probe: &Probe<'_>,
     profile: Option<&Profile>,
-    env: &impl Fn(&str) -> Option<String>,
+    secrets: &Secrets,
     lines: &mut Lines,
 ) {
     lines.ok = true;
@@ -144,18 +148,32 @@ async fn http(
         "  paging: {paging}, page_size {}",
         config.page_size.map_or("none".into(), |n| n.to_string())
     ));
+    let mut warnings = Vec::new();
     match &config.auth {
         None => lines.line("  auth: none"),
         Some(auth) => {
-            let states: Vec<String> = secrets(name, auth)
-                .into_iter()
-                .map(|variable| {
-                    let set = env(&variable).is_some_and(|value| !value.is_empty());
-                    format!("{variable} {}", if set { "set" } else { "missing" })
-                })
-                .collect();
+            let mut missing = false;
+            let mut states = Vec::new();
+            for (kind, variable) in taken(name, Some(auth)) {
+                let found = secrets.find(variable.as_str());
+                missing |= found.from.is_none();
+                states.push(format!(
+                    "{variable} {}",
+                    found.from.map_or("missing", Place::text)
+                ));
+                if found.shadowed.contains(&Place::Environment) {
+                    warnings.push(format!(
+                        "  warning: {variable} in the environment is shadowed by the {}; unset it",
+                        found.from.map_or("missing", Place::text)
+                    ));
+                } else if found.from == Some(Place::Environment) && secrets.store_state().is_ok() {
+                    warnings.push(format!(
+                        "  warning: {variable} comes from the environment; put it in the key store: urd secret set {name} {kind}"
+                    ));
+                }
+            }
             let text = format!("  auth {}: {}", auth_kind(auth), states.join(", "));
-            if states.iter().any(|s| s.ends_with(" missing")) {
+            if missing {
                 lines.problem(text);
             } else {
                 lines.line(text);
@@ -205,11 +223,14 @@ async fn http(
     if matches!(probe, Probe::None) {
         return;
     }
+    for warning in warnings {
+        lines.line(warning);
+    }
     let Some(compiled) = compiled else {
         lines.problem("  check: skipped, the jq does not compile");
         return;
     };
-    let fetch = match HttpFetch::new(name, config, compiled, |var| env(var)) {
+    let fetch = match HttpFetch::new(name, config, compiled, |var| secrets.find(var).value) {
         Ok(fetch) => fetch,
         // The auth line above names them already.
         Err(HttpError::Variables { .. }) => {

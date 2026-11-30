@@ -33,6 +33,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
 use crate::row_links::row_links;
+use crate::secrets::Secrets;
 
 /// The most messages one fetch may return unless the source sets its own
 /// (mcp.md, "Cache and handles").
@@ -116,6 +117,7 @@ pub struct App {
     cache: Mutex<Cache>,
     ids: Mutex<Ids>,
     places: BTreeMap<ConfigText, SourceState>,
+    secrets: Arc<Secrets>,
 }
 
 /// What a session keeps per source.
@@ -394,7 +396,16 @@ impl App {
             cache: Mutex::new(Cache::new(max_handles, max_bytes)),
             ids: Mutex::new(Ids::Random),
             places,
+            secrets: Arc::new(Secrets::environment(Box::new(|name| {
+                std::env::var(name).ok()
+            }))),
         })
+    }
+
+    /// Source secrets from these places instead of the environment alone.
+    pub fn with_secrets(mut self, secrets: Arc<Secrets>) -> Self {
+        self.secrets = secrets;
+        self
     }
 
     fn place(&self, name: &ConfigText) -> &SourceState {
@@ -404,7 +415,7 @@ impl App {
     }
 
     /// The source's HTTP client in this session, made at its first fetch:
-    /// its secrets are read from the environment then, and its connections
+    /// its secrets are looked up then, and its connections
     /// stay open for the next pages and timelines. A failure is not kept.
     /// Two first fetches at once may both make one; the first kept wins.
     fn client(&self, name: &ConfigText, config: &HttpSource) -> Result<Arc<HttpFetch>, AppError> {
@@ -418,7 +429,7 @@ impl App {
                 .get(name)
                 .expect("App::new compiles every HTTP source's jq"),
         );
-        let client = HttpFetch::new(name, config, jq, |var| std::env::var(var).ok())
+        let client = HttpFetch::new(name, config, jq, |var| self.secrets.find(var).value)
             .map_err(|e| source_error(name, e.into()))?;
         let _ = slot.set(Arc::new(client));
         Ok(Arc::clone(slot.get().expect("set above")))

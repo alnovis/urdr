@@ -2,11 +2,18 @@
 //! mode"): the key store first, then systemd credentials, then the
 //! environment. A key store that cannot answer is skipped, not fatal. The
 //! master secret behind tokens comes from the store or a systemd
-//! credential, else from a file of mode 0600, made once under a lock.
+//! credential, else from a file of mode 0600, made once under a lock; a
+//! store that is there but refuses keeps it from being made anew.
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+
+use urdr_config::catalog::Catalog;
+use urdr_config::http::{Auth, env_name};
+use urdr_config::source::Source as SourceConfig;
+use urdr_config::text::ConfigText;
+use urdr_source::http::secrets;
 
 /// The name of the master secret in the key store and among systemd
 /// credentials; source secrets go by their environment variable names.
@@ -17,14 +24,51 @@ const MASTER_LOCK: &str = ".master.lock";
 
 /// Why the key store cannot answer, as a fixed text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Unavailable(pub &'static str);
+pub enum StoreError {
+    /// There is no store to ask: no Secret Service session, turned off.
+    Absent(&'static str),
+    /// The store is there and did not answer: access denied, locked, a
+    /// failure. What it holds is unknown.
+    Refused(&'static str),
+}
+
+impl StoreError {
+    pub fn reason(self) -> &'static str {
+        match self {
+            StoreError::Absent(reason) | StoreError::Refused(reason) => reason,
+        }
+    }
+}
 
 /// A key store: the system's, or one a test brings.
 pub trait Store: Send + Sync {
-    fn get(&self, name: &str) -> Result<Option<String>, Unavailable>;
-    fn set(&self, name: &str, value: &str) -> Result<(), Unavailable>;
+    /// Ok when there is a store to ask; asks nothing of it.
+    fn state(&self) -> Result<(), StoreError>;
+    fn get(&self, name: &str) -> Result<Option<String>, StoreError>;
+    fn set(&self, name: &str, value: &str) -> Result<(), StoreError>;
     /// Whether there was one to delete.
-    fn delete(&self, name: &str) -> Result<bool, Unavailable>;
+    fn delete(&self, name: &str) -> Result<bool, StoreError>;
+}
+
+/// No key store, for the reason given.
+pub struct NoStore(pub &'static str);
+
+impl Store for NoStore {
+    fn state(&self) -> Result<(), StoreError> {
+        Err(StoreError::Absent(self.0))
+    }
+
+    fn get(&self, _: &str) -> Result<Option<String>, StoreError> {
+        Err(StoreError::Absent(self.0))
+    }
+
+    fn set(&self, _: &str, _: &str) -> Result<(), StoreError> {
+        Err(StoreError::Absent(self.0))
+    }
+
+    fn delete(&self, _: &str) -> Result<bool, StoreError> {
+        Err(StoreError::Absent(self.0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +86,17 @@ pub struct Found {
     pub shadowed: Vec<Place>,
 }
 
-type Env = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
+impl Place {
+    pub fn text(self) -> &'static str {
+        match self {
+            Place::Store => "key store",
+            Place::Systemd => "systemd credential",
+            Place::Environment => "environment",
+        }
+    }
+}
+
+pub type Env = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 pub struct Secrets {
     store: Box<dyn Store>,
@@ -61,6 +115,9 @@ pub enum MasterSource {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MasterError {
+    /// The store is there but did not answer: it may hold the master, so
+    /// none is made elsewhere, or earlier tokens could not be revealed.
+    StoreRefused(&'static str),
     /// The file is readable or writable by others than its owner.
     Permissions(PathBuf),
     /// What a place holds is not 64 hex digits.
@@ -72,6 +129,9 @@ pub enum MasterError {
 impl MasterError {
     pub fn text(&self) -> String {
         match self {
+            MasterError::StoreRefused(reason) => format!(
+                "the key store did not give the master secret ({reason}); allow urd at the keychain prompt or unlock the keyring"
+            ),
             MasterError::Permissions(path) => format!(
                 "{} is open to others than its owner; run chmod 600 {}",
                 path.display(),
@@ -94,9 +154,15 @@ impl Secrets {
         }
     }
 
-    /// The key store's state: Ok when it answers.
-    pub fn store_state(&self) -> Result<(), Unavailable> {
-        self.store.get(MASTER).map(|_| ())
+    /// Secrets from the environment only, with no store and no systemd
+    /// credentials: tests and embedding.
+    pub fn environment(env: Env) -> Self {
+        Self::new(Box::new(NoStore("none given")), None, env)
+    }
+
+    /// Whether there is a key store to ask.
+    pub fn store_state(&self) -> Result<(), StoreError> {
+        self.store.state()
     }
 
     pub fn store(&self) -> &dyn Store {
@@ -154,19 +220,42 @@ impl Secrets {
         let mut master = [0u8; 32];
         getrandom::fill(&mut master).map_err(|_| MasterError::Io(lock_path.clone()))?;
         let text = hex(&master);
-        if self.store.set(MASTER, &text).is_ok() {
-            return Ok((master, MasterSource::Store));
+        match self.store.set(MASTER, &text) {
+            Ok(()) => return Ok((master, MasterSource::Store)),
+            Err(StoreError::Refused(reason)) => return Err(MasterError::StoreRefused(reason)),
+            Err(StoreError::Absent(_)) => {}
         }
         let path = dir.join(MASTER_FILE);
         write_private(&path, &text).map_err(|_| MasterError::Io(path.clone()))?;
         Ok((master, MasterSource::File { created: true }))
     }
 
+    /// Where the master secret is now, without making one.
+    pub fn master_place(&self, dir: &Path) -> Result<Option<MasterSource>, MasterError> {
+        Ok(self.held_master(dir)?.map(|(_, from)| from))
+    }
+
     fn held_master(&self, dir: &Path) -> Result<Option<([u8; 32], MasterSource)>, MasterError> {
-        if let Ok(Some(text)) = self.store.get(MASTER) {
-            let master = unhex(&text).ok_or(MasterError::Corrupt("the key store"))?;
-            return Ok(Some((master, MasterSource::Store)));
+        let refused = match self.store.get(MASTER) {
+            Ok(Some(text)) => {
+                let master = unhex(&text).ok_or(MasterError::Corrupt("the key store"))?;
+                return Ok(Some((master, MasterSource::Store)));
+            }
+            Ok(None) | Err(StoreError::Absent(_)) => None,
+            Err(StoreError::Refused(reason)) => Some(reason),
+        };
+        let found = self.master_elsewhere(dir)?;
+        match (found, refused) {
+            (Some(found), _) => Ok(Some(found)),
+            (None, Some(reason)) => Err(MasterError::StoreRefused(reason)),
+            (None, None) => Ok(None),
         }
+    }
+
+    fn master_elsewhere(
+        &self,
+        dir: &Path,
+    ) -> Result<Option<([u8; 32], MasterSource)>, MasterError> {
         if let Some(text) = self.credential(MASTER) {
             let master = unhex(&text).ok_or(MasterError::Corrupt("systemd credentials"))?;
             return Ok(Some((master, MasterSource::Systemd)));
@@ -184,6 +273,106 @@ impl Secrets {
         let master = unhex(text.trim_end()).ok_or(MasterError::Corrupt("the master file"))?;
         Ok(Some((master, MasterSource::File { created: false })))
     }
+}
+
+/// Secrets a source takes, by what `urd secret` calls them.
+const KINDS: [&str; 3] = ["user", "password", "token"];
+
+/// The variable of secret `what` of `source` for `urd secret set`: the
+/// source must be configured and take it.
+pub fn source_secret(catalog: &Catalog, source: &str, what: &str) -> Result<ConfigText, String> {
+    let Some(config) = catalog.sources.get(source) else {
+        let known: Vec<&str> = catalog.sources.keys().map(ConfigText::as_str).collect();
+        return Err(format!(
+            "unknown source {source}; sources: {}",
+            known.join(", ")
+        ));
+    };
+    let taken = taken(source, auth(config));
+    if taken.is_empty() {
+        return Err(format!("source {source} takes no secrets"));
+    }
+    let name = env_name(source, &what.to_ascii_uppercase());
+    if !taken.iter().any(|(_, n)| *n == name) {
+        let kinds: Vec<&str> = taken.iter().map(|(kind, _)| *kind).collect();
+        return Err(format!(
+            "source {source} takes no {what}; it takes: {}",
+            kinds.join(", ")
+        ));
+    }
+    Ok(name)
+}
+
+/// The variable of secret `what` of `source` for `urd secret remove`: a
+/// source no longer configured may still have one in the store.
+pub fn any_source_secret(source: &str, what: &str) -> ConfigText {
+    env_name(source, &what.to_ascii_uppercase())
+}
+
+fn auth(config: &SourceConfig) -> Option<&Auth> {
+    match config {
+        SourceConfig::Http(http) => http.auth.as_ref(),
+        SourceConfig::File(_) => None,
+    }
+}
+
+/// The secrets a source takes, as (kind, variable).
+pub(crate) fn taken(source: &str, auth: Option<&Auth>) -> Vec<(&'static str, ConfigText)> {
+    let Some(auth) = auth else {
+        return Vec::new();
+    };
+    let names = secrets(source, auth);
+    KINDS
+        .into_iter()
+        .map(|kind| (kind, env_name(source, &kind.to_ascii_uppercase())))
+        .filter(|(_, name)| names.contains(name))
+        .collect()
+}
+
+/// `urd secret list`: where each secret of every source comes from, and
+/// the master secret; never a value.
+pub fn list(catalog: &Catalog, secrets: &Secrets, dir: &Path) -> String {
+    let mut text = match secrets.store_state() {
+        Ok(()) => "key store: available\n".to_string(),
+        Err(e) => format!("key store: unavailable ({})\n", e.reason()),
+    };
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for (source, config) in &catalog.sources {
+        for (kind, name) in taken(source, auth(config)) {
+            let found = secrets.find(name.as_str());
+            let mut from = found.from.map_or("missing", Place::text).to_string();
+            if !found.shadowed.is_empty() {
+                let shadowed: Vec<&str> = found.shadowed.iter().map(|p| p.text()).collect();
+                from.push_str(&format!(", shadows {}", shadowed.join(", ")));
+            }
+            rows.push([source.to_string(), kind.to_string(), name.to_string(), from]);
+        }
+    }
+    let master = match secrets.master_place(dir) {
+        Ok(Some(MasterSource::Store)) => Place::Store.text().to_string(),
+        Ok(Some(MasterSource::Systemd)) => Place::Systemd.text().to_string(),
+        Ok(Some(MasterSource::File { .. })) => {
+            format!("file {}", dir.join(MASTER_FILE).display())
+        }
+        Ok(None) => "not made yet".to_string(),
+        Err(e) => e.text(),
+    };
+    rows.push(["master".into(), "-".into(), MASTER.into(), master]);
+    let width = |column: usize| rows.iter().map(|row| row[column].len()).max().unwrap_or(0);
+    let widths = [width(0), width(1), width(2)];
+    for row in &rows {
+        text.push_str(&format!(
+            "{:w0$}  {:w1$}  {:w2$}  {}\n",
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2]
+        ));
+    }
+    text
 }
 
 #[cfg(unix)]

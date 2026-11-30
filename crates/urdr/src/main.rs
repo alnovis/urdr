@@ -3,12 +3,16 @@
 //!
 //! Depends on `urdr-app`, `urdr-mcp` and `urdr-config`.
 
+mod store;
+
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use urdr_app::golden::{self, GoldenError, Layout};
+use urdr_app::secrets;
 use urdr_app::sources::Probe;
 use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_time};
 use urdr_config::catalog::Catalog;
@@ -66,8 +70,44 @@ enum Command {
         #[arg(long, requires = "name", requires = "check")]
         profile: Option<String>,
     },
+    /// Source secrets in the system key store; values are read at the
+    /// terminal and never printed.
+    Secret {
+        #[command(subcommand)]
+        command: SecretCommand,
+    },
     /// The MCP server over stdin and stdout, for an MCP client to start.
     Mcp,
+}
+
+#[derive(Subcommand)]
+enum SecretCommand {
+    /// Where each secret comes from: key store, systemd credential,
+    /// environment, or missing; and the master secret.
+    List,
+    /// Put a secret of a configured source in the key store, asked at the
+    /// terminal with echo off.
+    Set { source: String, what: SecretKind },
+    /// Take a secret out of the key store; the source need not be
+    /// configured any more.
+    Remove { source: String, what: SecretKind },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum SecretKind {
+    Token,
+    User,
+    Password,
+}
+
+impl SecretKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            SecretKind::Token => "token",
+            SecretKind::User => "user",
+            SecretKind::Password => "password",
+        }
+    }
 }
 
 /// The request of `timeline`, repeated by `messages` and `message`: each
@@ -184,7 +224,72 @@ fn main() -> ExitCode {
             check,
             profile,
         } => sources(dir, name.as_deref(), check, profile.as_deref()),
+        Command::Secret { command } => secret(dir, &command),
         Command::Mcp => mcp(dir),
+    }
+}
+
+/// `urd secret`: 0 when done, 1 when refused, 2 when the config is wrong.
+fn secret(dir: Option<&Path>, command: &SecretCommand) -> ExitCode {
+    let run = || -> Result<(), ExitCode> {
+        let dir = config_dir(dir)?;
+        let secrets = store::secrets();
+        let fail = |text: String| {
+            eprintln!("error: {text}");
+            ExitCode::FAILURE
+        };
+        match command {
+            SecretCommand::List => {
+                let catalog = catalog(&dir)?;
+                print!("{}", secrets::list(&catalog, &secrets, &dir));
+            }
+            SecretCommand::Set { source, what } => {
+                let catalog = catalog(&dir)?;
+                let name = secrets::source_secret(&catalog, source, what.as_str()).map_err(fail)?;
+                secrets.store_state().map_err(|e| {
+                    fail(format!(
+                        "the key store is unavailable ({}); give {name} as a systemd credential or in the environment",
+                        e.reason()
+                    ))
+                })?;
+                let value = prompt_hidden(&format!("{} for source {source}: ", what.as_str()))
+                    .ok_or_else(|| {
+                        fail("urd secret set reads the value at a terminal; run it in one".into())
+                    })?;
+                if value.is_empty() {
+                    return Err(fail(format!("nothing entered; {name} is unchanged")));
+                }
+                secrets.store().set(name.as_str(), &value).map_err(|e| {
+                    fail(format!(
+                        "the key store did not take {name} ({})",
+                        e.reason()
+                    ))
+                })?;
+                println!("{name} is in the key store");
+                let found = secrets.find(name.as_str());
+                for place in found.shadowed {
+                    println!("note: {name} in the {} is now shadowed", place.text());
+                }
+            }
+            SecretCommand::Remove { source, what } => {
+                let name = secrets::any_source_secret(source, what.as_str());
+                match secrets.store().delete(name.as_str()) {
+                    Ok(true) => println!("{name} is removed from the key store"),
+                    Ok(false) => return Err(fail(format!("the key store holds no {name}"))),
+                    Err(e) => {
+                        return Err(fail(format!(
+                            "the key store did not remove {name} ({})",
+                            e.reason()
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(code) => code,
     }
 }
 
@@ -229,39 +334,40 @@ fn config_dir(explicit: Option<&Path>) -> Result<PathBuf, ExitCode> {
     Ok(dir)
 }
 
-fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
-    let dir = config_dir(explicit)?;
-    let catalog = Catalog::load(&dir, &urdr_app::presets()).map_err(|problems| {
+fn catalog(dir: &Path) -> Result<Catalog, ExitCode> {
+    Catalog::load(dir, &urdr_app::presets()).map_err(|problems| {
         for problem in problems {
             eprintln!("{problem}");
         }
         ExitCode::from(2)
-    })?;
-    App::for_process(catalog).map_err(|e| {
+    })
+}
+
+fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
+    let dir = config_dir(explicit)?;
+    let app = App::for_process(catalog(&dir)?).map_err(|e| {
         eprintln!("{e}");
         ExitCode::from(2)
-    })
+    })?;
+    Ok(app.with_secrets(Arc::new(store::secrets())))
 }
 
 /// 0 when every source passes, 1 when one fails, 2 when the config or a
 /// name is wrong.
 fn sources(dir: Option<&Path>, name: Option<&str>, check: bool, profile: Option<&str>) -> ExitCode {
     let run = || -> Result<ExitCode, ExitCode> {
-        let dir = config_dir(dir)?;
-        let catalog = Catalog::load(&dir, &urdr_app::presets()).map_err(|problems| {
-            for problem in problems {
-                eprintln!("{problem}");
-            }
-            ExitCode::from(2)
-        })?;
+        let catalog = catalog(&config_dir(dir)?)?;
         let probe = match (check, profile) {
             (_, Some(profile)) => Probe::Data { profile },
             (true, None) => Probe::Connection,
             (false, None) => Probe::None,
         };
-        let report = block_on(urdr_app::sources::sources(&catalog, name, probe, |var| {
-            std::env::var(var).ok()
-        }))
+        let report = block_on(urdr_app::sources::sources(
+            &catalog,
+            name,
+            probe,
+            &store::secrets(),
+        ))
         .map_err(|e| {
             eprintln!("error: {}", e.text());
             ExitCode::from(2)
@@ -295,10 +401,15 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 /// when the process has no terminal. Never from stdin: a value piped in
 /// would look taken while the prompt waits elsewhere.
 fn prompt_key(category: &str, profile: &str) -> Option<String> {
+    prompt_hidden(&format!("{category} for profile {profile}: "))
+}
+
+/// A value read at the controlling terminal with echo off, never stdin.
+fn prompt_hidden(prompt: &str) -> Option<String> {
     if !controlling_terminal() {
         return None;
     }
-    rpassword::prompt_password(format!("{category} for profile {profile}: ")).ok()
+    rpassword::prompt_password(prompt).ok()
 }
 
 #[cfg(unix)]

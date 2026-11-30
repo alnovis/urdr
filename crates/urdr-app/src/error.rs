@@ -343,14 +343,14 @@ impl AppError {
                     if i > 0 {
                         looked.push_literal(", ");
                     }
-                    looked.push(&safe_format!(SafeText::from(place.clone()), " not set"));
+                    looked.push(&SafeText::from(place.clone()));
                 }
                 safe_format!(
                     "no credentials for source ",
                     SafeText::from(source.clone()),
                     " (",
                     looked,
-                    "): see urd sources --check"
+                    " not in the key store, systemd credentials or the environment): see urd secret list"
                 )
             }
             AppError::FilterValue { group, kind } => safe_format!(

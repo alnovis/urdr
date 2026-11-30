@@ -179,7 +179,10 @@ fn sources_exit_with_0_when_all_pass_1_when_one_fails_2_on_a_name() {
     let dir = dir.to_str().unwrap();
     let listed = urd(&["--config-dir", dir, "sources"]);
     assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
-    assert!(text(&listed.stdout).starts_with("app: file\n"));
+    assert!(
+        text(&listed.stdout)
+            .starts_with("key store: unavailable (turned off by URDR_KEY_STORE=off)\napp: file\n")
+    );
     let checked = urd(&["--config-dir", dir, "sources", "app", "--check"]);
     assert_eq!(checked.status.code(), Some(0));
     assert!(text(&checked.stdout).contains("  check: ok in "));
