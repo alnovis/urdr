@@ -7,6 +7,10 @@ on:
       - crates/urdr-source/**
       - crates/urdr-config/**
       - crates/urdr-model/**
+      - crates/urdr-app/**
+      - crates/urdr-seed/**
+      - profiles/store/**
+      - xtask/src/seed.rs
       - deploy/engines/**
       - Cargo.lock
       - .github/workflows/engines.yml
@@ -16,6 +20,10 @@ on:
       - crates/urdr-source/**
       - crates/urdr-config/**
       - crates/urdr-model/**
+      - crates/urdr-app/**
+      - crates/urdr-seed/**
+      - profiles/store/**
+      - xtask/src/seed.rs
       - deploy/engines/**
       - Cargo.lock
       - .github/workflows/engines.yml
@@ -53,7 +61,10 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build the tests
-        run: cargo test --locked -p urdr-source --test engines --no-run
+        run: |
+          cargo test --locked -p urdr-source --test engines --no-run
+          cargo test --locked -p urdr-app --test loki_golden --no-run
+          cargo build --locked -p xtask
 
       # OpenSearch refuses to start below this; k3d nodes share the host's kernel.
       - name: Raise vm.max_map_count
@@ -83,6 +94,14 @@ jobs:
           URDR_ENGINE_GRAYLOG_URL: http://127.0.0.1:31004
           URDR_ENGINE_GRAYLOG_GELF_URL: http://127.0.0.1:31005
         run: cargo test --locked -p urdr-source --test engines -- --ignored --nocapture
+
+      - name: The store profile over Loki against its file golden
+        env:
+          URDR_ENGINE_LOKI_URL: http://127.0.0.1:31000
+        run: cargo test --locked -p urdr-app --test loki_golden -- --ignored --nocapture
+
+      - name: Seed the store fixture as docs/e2e.md does
+        run: cargo xtask seed-loki --url http://127.0.0.1:31000 --fixture profiles/store/fixture.jsonl
 
       - name: Engines on failure
         if: failure()

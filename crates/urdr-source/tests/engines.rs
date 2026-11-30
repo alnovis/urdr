@@ -195,21 +195,19 @@ async fn sent(request: reqwest::RequestBuilder, what: &str) -> Value {
 /// and `level`; their times.
 async fn loki_push(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
     let times = times(lines.len());
-    let streams: Vec<Value> = lines
+    let seeded: Vec<urdr_seed::Line> = lines
         .iter()
         .zip(&times)
-        .map(|(line, time)| {
-            json!({
-                "stream": {"job": "urdr-test", "run": run, "service_name": line.service, "level": line.level},
-                "values": [[time.as_nanosecond().to_string(), line.text]],
-            })
+        .map(|(line, time)| urdr_seed::Line {
+            time: *time,
+            service: line.service.to_string(),
+            level: line.level.to_string(),
+            text: line.text.clone(),
         })
         .collect();
-    let push = http()
-        .post(format!("{url}/loki/api/v1/push"))
-        .header("Content-Type", "application/json")
-        .body(json!({ "streams": streams }).to_string());
-    sent(push, "push").await;
+    urdr_seed::loki_push(&http(), url, &[("job", "urdr-test"), ("run", run)], &seeded)
+        .await
+        .unwrap();
     times
 }
 

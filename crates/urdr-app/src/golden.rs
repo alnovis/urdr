@@ -50,6 +50,12 @@ impl Layout {
 
 /// The first `timeline` page of the profile in `dir` over its fixture;
 /// `config` is the text of config.toml, empty for the defaults.
+/// An app with the master, epoch and handle numbers of golden output: the
+/// same tokens and handles in every run, whatever the source.
+pub fn app(catalog: Catalog) -> Result<App, String> {
+    Ok(App::new(catalog, Tokenizer::new(MASTER, EPOCH))?.counted_ids())
+}
+
 pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenError> {
     let layout = Layout::of(dir);
     let profile_text = std::fs::read_to_string(&layout.profile)
@@ -84,9 +90,7 @@ pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenEr
         .next()
         .map(|p| p.example.as_str().to_string())
         .unwrap_or_default();
-    let app = App::new(catalog, Tokenizer::new(MASTER, EPOCH))
-        .map_err(|e| GoldenError::Load(vec![e]))?
-        .counted_ids();
+    let app = app(catalog).map_err(|e| GoldenError::Load(vec![e]))?;
     app.timeline(&TimelineRequest {
         profile: &profile_name,
         key: &key,

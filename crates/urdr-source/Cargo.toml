@@ -32,6 +32,7 @@ log.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["net", "io-util", "time"] }
 tokio-rustls.workspace = true
+urdr-seed.workspace = true
 
 [lints]
 workspace = true

@@ -159,6 +159,7 @@ its own. Everything else is a module.
 | `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; secret lookup and the master secret over a `Store` trait | all of the above | `rmcp`, `clap` |
 | `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
 | `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off, the system key store (`keyring`) and `urd secret` | app, mcp, config | -- |
+| `urdr-seed` | Not published. Fixtures into log engines: the one copy of the Loki push format, for the engine tests and `cargo xtask seed-loki`; a crate because both test crates and xtask need it and a test file cannot be shared | -- | any other crate of the workspace |
 
 v1.x adds `urdr-server`: Streamable HTTP, passkey pages, invites and rate
 limits for the team server, on top of `urdr-app` and `urdr-mcp`.
@@ -194,7 +195,8 @@ What the bans buy:
   test of tool descriptions and instructions catches unintended changes.
 
 Publishing: `cargo install urdr` needs every crate of the workspace on
-crates.io, so all of them are published at the same version on each release
+crates.io except `urdr-seed`, which only tests and xtask use, so all of
+them are published at the same version on each release
 (`release-plz` or `cargo release`). The first release claims the `urdr-*`
 names.
 
@@ -215,6 +217,7 @@ urdr/
     urdr-app/
     urdr-mcp/
     urdr/                 package `urdr`, binary `urd`
+    urdr-seed/            not published: fixtures into log engines, for tests and xtask
   profiles/
     astronomy-shop/       profile.toml, fixture.jsonl, expected.txt
   fixtures/

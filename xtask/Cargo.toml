@@ -10,12 +10,14 @@ clap.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["rt"] }
 toml.workspace = true
 urdr-config.workspace = true
 urdr-decode.workspace = true
 urdr-engine.workspace = true
 urdr-model.workspace = true
 urdr-sanitize.workspace = true
+urdr-seed.workspace = true
 urdr-source.workspace = true
 
 [lints]

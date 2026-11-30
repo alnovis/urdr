@@ -3113,6 +3113,7 @@ dependencies = [
  "urdr-model",
  "urdr-render",
  "urdr-sanitize",
+ "urdr-seed",
  "urdr-source",
 ]
 
@@ -3214,6 +3215,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "urdr-seed"
+version = "0.0.0"
+dependencies = [
+ "jiff 1.0.3",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "urdr-source"
 version = "0.1.0"
 dependencies = [
@@ -3237,6 +3249,7 @@ dependencies = [
  "toml",
  "urdr-config",
  "urdr-model",
+ "urdr-seed",
 ]
 
 [[package]]
@@ -3552,12 +3565,14 @@ dependencies = [
  "jiff 1.0.3",
  "serde",
  "serde_json",
+ "tokio",
  "toml",
  "urdr-config",
  "urdr-decode",
  "urdr-engine",
  "urdr-model",
  "urdr-sanitize",
+ "urdr-seed",
  "urdr-source",
 ]
 

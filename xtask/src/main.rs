@@ -5,6 +5,7 @@
 
 mod parity;
 mod sample;
+mod seed;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -31,6 +32,8 @@ enum Task {
     Parity(parity::Args),
     /// The decoder over a directory of JSONL samples; counts only.
     Sample(sample::Args),
+    /// A JSONL fixture into Loki, moved to now, under a label of its own.
+    SeedLoki(seed::Args),
 }
 
 const NETWORK: &[&str] = &[
@@ -126,7 +129,13 @@ const RULES: &[Rule] = &[
             "urdr-sanitize",
             "urdr-source",
             "urdr-engine",
+            "urdr-seed",
         ],
+        banned: &[],
+    },
+    Rule {
+        name: "urdr-seed",
+        depends_on: &[],
         banned: &[],
     },
 ];
@@ -148,6 +157,7 @@ fn main() -> ExitCode {
         }
         Task::Parity(args) => ("parity", parity::run(&args)),
         Task::Sample(args) => ("sample", sample::run(&args)),
+        Task::SeedLoki(args) => ("seed-loki", seed::run(&args)),
     };
     result.unwrap_or_else(|error| {
         eprintln!("{name}: {error}");
