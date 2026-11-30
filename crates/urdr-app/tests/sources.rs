@@ -170,9 +170,14 @@ fn a_connection_probe_asks_for_nothing_and_says_what_it_proved() {
             .unwrap();
         assert!(shown.ok, "{}", shown.text);
         assert!(
-            shown
-                .text
-                .contains("(connection, auth, response shape); map not exercised on messages\n"),
+            shown.text.contains(
+                ", connected to 127.0.0.1 (private) (connection, auth, response shape); map not exercised on messages\n"
+            ),
+            "{}",
+            shown.text
+        );
+        assert!(
+            shown.text.contains("  transport: public\n"),
             "{}",
             shown.text
         );
@@ -189,6 +194,45 @@ fn a_connection_probe_asks_for_nothing_and_says_what_it_proved() {
         };
         assert_eq!(param("to") - param("from"), 60, "the last minute");
     });
+}
+
+#[test]
+fn a_private_network_source_says_what_it_gives_up() {
+    let sources = r#"
+[source.inside]
+type = "http"
+url = "http://logs.internal:9000"
+transport = "private-network"
+query = "lucene"
+map = ".hits[]"
+request = { path = "/search", params = { q = "{query}" } }
+
+[source.stand-in]
+type = "http"
+url = "https://logs.internal"
+transport = "private-network"
+tls_verify = "pin-only"
+pins = ["sha256//YLh1dUR9y6Kja30RrAn7JKnbQG/uEtLMkBgFF2Fuihg="]
+query = "lucene"
+map = ".hits[]"
+request = { path = "/search", params = { q = "{query}" } }
+"#;
+    let shown = report(&catalog_of(sources), None, Probe::None, &[]);
+    let text = &shown.text;
+    assert!(
+        text.contains("inside: http\n  url http://logs.internal:9000, tz UTC, query lucene\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "  transport: plain http, private network only (credentials and logs unencrypted on the wire)\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  transport: private network only\n  tls: pin-only (no chain or name check), no ca, 1 pins\n"),
+        "{text}"
+    );
 }
 
 #[test]

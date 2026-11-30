@@ -107,20 +107,83 @@ fn placeholders_stay_out_of_the_path_and_headers() {
 }
 
 #[test]
-fn credentials_need_https_except_to_localhost() {
+fn plain_http_needs_localhost_or_a_private_network() {
     let plain = with(
         r#"url = "https://logs.example""#,
         r#"url = "http://logs.example""#,
     );
     assert_eq!(
         problems(&plain),
-        ["source logs-qa: auth over plain http is allowed only to localhost; use https"]
+        [
+            "source logs-qa: plain http is allowed only to localhost, or with transport = \"private-network\"; use https"
+        ]
     );
     let local = with(
         r#"url = "https://logs.example""#,
         r#"url = "http://127.0.0.1:9000""#,
     );
     assert!(problems(&local).is_empty());
+    let private = plain.replacen("map = ", "transport = \"private-network\"\nmap = ", 1);
+    assert!(problems(&private).is_empty(), "{:?}", problems(&private));
+}
+
+#[test]
+fn weaker_tls_and_literal_addresses_follow_the_transport() {
+    let line = |text: &str| {
+        with(
+            r#"map = ".messages[]""#,
+            &format!("map = \".messages[]\"\n{text}"),
+        )
+    };
+    assert_eq!(
+        problems(&line("tls_verify = \"none\"")),
+        ["source logs-qa: tls_verify other than \"full\" needs transport = \"private-network\""]
+    );
+    let private = "transport = \"private-network\"";
+    assert!(problems(&line(&format!("{private}\ntls_verify = \"none\""))).is_empty());
+    let no_pins = line(&format!("{private}\ntls_verify = \"pin-only\"")).replace(
+        r#"pins = ["sha256//YLh1dUR9y6Kja30RrAn7JKnbQG/uEtLMkBgFF2Fuihg="]"#,
+        "",
+    );
+    assert_eq!(
+        problems(&no_pins),
+        ["source logs-qa: tls_verify = \"pin-only\" needs pins"]
+    );
+    let public = line(private).replace("https://logs.example", "http://203.0.113.5:9000");
+    assert_eq!(
+        problems(&public),
+        [
+            "source logs-qa: 203.0.113.5 is a public address; transport = \"private-network\" connects only to private ones"
+        ]
+    );
+    let inside = line(private).replace("https://logs.example", "http://10.20.3.7:9000");
+    assert!(problems(&inside).is_empty());
+}
+
+#[test]
+fn private_addresses_are_the_rfc_ranges_without_link_local() {
+    for inside in [
+        "10.1.2.3",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "100.64.0.1",
+        "127.0.0.1",
+        "fd00::1",
+        "::1",
+    ] {
+        assert!(private(inside.parse().unwrap()), "{inside}");
+    }
+    for outside in [
+        "8.8.8.8",
+        "172.32.0.1",
+        "100.128.0.1",
+        "169.254.169.254",
+        "fe80::1",
+        "2001:db8::1",
+    ] {
+        assert!(!private(outside.parse().unwrap()), "{outside}");
+    }
 }
 
 #[test]

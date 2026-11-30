@@ -329,6 +329,18 @@ fn files_needs_only_a_path() {
 }
 
 #[test]
+fn no_preset_weakens_the_transport() {
+    let presets = all();
+    for name in presets.names() {
+        let preset = presets.get(name).unwrap();
+        assert!(
+            !preset.contains_key("transport") && !preset.contains_key("tls_verify"),
+            "{name} sets the transport or tls_verify; only a source may"
+        );
+    }
+}
+
+#[test]
 fn no_parameter_shadows_a_source_field() {
     const FIELDS: &[&str] = &[
         "type",
@@ -356,6 +368,8 @@ fn no_parameter_shadows_a_source_field() {
         "path",
         "format",
         "pattern",
+        "transport",
+        "tls_verify",
     ];
     let presets = all();
     for name in presets.names() {

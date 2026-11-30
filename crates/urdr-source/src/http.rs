@@ -17,8 +17,11 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::net::{IpAddr, SocketAddr};
+
 use urdr_config::http::{
-    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, env_name, template,
+    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, TlsVerify, Transport, env_name,
+    private, template,
 };
 use urdr_config::text::ConfigText;
 use urdr_model::id::{InternalId, identify};
@@ -40,6 +43,19 @@ pub enum HttpError {
     Build { reason: &'static str },
     #[error("connection failed")]
     Connect,
+    /// `transport = "private-network"` resolved the name to a public
+    /// address and did not connect.
+    #[error("{}", public_address(*address, *plain))]
+    PublicAddress { address: IpAddr, plain: bool },
+    #[error(
+        "TLS: the server's certificate is not trusted; set ca, or tls_verify for a private network"
+    )]
+    Untrusted,
+    /// `server` is the server's own pin, public, for updating the config.
+    #[error(
+        "TLS: the server's key {server} matches no pin; the certificate may have been regenerated"
+    )]
+    PinMismatch { server: String },
     #[error(
         "no answer within the timeout; HTTPS_PROXY is ignored, a source connects to its url directly"
     )]
@@ -104,6 +120,8 @@ pub struct Fill<'a> {
 pub struct Page {
     pub body: Vec<u8>,
     pub fallbacks: Vec<String>,
+    /// The address the answer came from.
+    pub peer: Option<IpAddr>,
 }
 
 /// A client for one configured HTTP source.
@@ -132,6 +150,16 @@ impl HttpClient {
         source: &str,
         config: &HttpSource,
         env: impl Fn(&str) -> Option<String>,
+    ) -> Result<Self, HttpError> {
+        Self::with_lookup(source, config, env, system_lookup)
+    }
+
+    /// `new` with the lookup of private-network names given.
+    pub(crate) fn with_lookup(
+        source: &str,
+        config: &HttpSource,
+        env: impl Fn(&str) -> Option<String>,
+        lookup: Lookup,
     ) -> Result<Self, HttpError> {
         // Every missing variable is named at once; an empty one is missing.
         if let Some(auth) = &config.auth {
@@ -165,16 +193,18 @@ impl HttpClient {
                 value: sensitive(&format!("{name}={}", var("TOKEN")?))?,
             }),
         };
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .timeout(config.timeout.0)
             .gzip(true)
-            .tls_backend_preconfigured(tls(config)?)
-            .build()
-            .map_err(|_| HttpError::Build {
-                reason: "the HTTP client",
-            })?;
+            .tls_backend_preconfigured(tls(config)?);
+        if config.transport == Transport::PrivateNetwork {
+            builder = builder.dns_resolver(PrivateOnly { lookup });
+        }
+        let client = builder.build().map_err(|_| HttpError::Build {
+            reason: "the HTTP client",
+        })?;
         Ok(Self {
             config: config.clone(),
             client,
@@ -232,6 +262,7 @@ impl HttpClient {
             Some(Credentials::Bearer(token)) => request.bearer_auth(token),
             Some(Credentials::Header { name, value }) => request.header(name, value.clone()),
         };
+        let plain = self.config.url.starts_with("http://");
         let mut attempt = 0;
         let mut response = loop {
             if !fill.budget.take() {
@@ -242,7 +273,7 @@ impl HttpClient {
             let once = request.try_clone().ok_or(HttpError::Build {
                 reason: "a request to repeat",
             })?;
-            let response = once.send().await.map_err(transport)?;
+            let response = once.send().await.map_err(|e| transport(e, plain))?;
             let busy = matches!(response.status().as_u16(), 429 | 503);
             if busy && attempt + 1 < ATTEMPTS {
                 let wait = retry_after(response.headers()).unwrap_or(BACKOFF[attempt]);
@@ -253,6 +284,7 @@ impl HttpClient {
             }
             break response;
         };
+        let peer = response.remote_addr().map(|a| a.ip());
         let status = response.status();
         if status.is_redirection() {
             return Err(HttpError::Redirect {
@@ -266,13 +298,17 @@ impl HttpClient {
         }
         let max = self.config.max_page_bytes;
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        while let Some(chunk) = response.chunk().await.map_err(|e| transport(e, plain))? {
             if body.len() + chunk.len() > max {
                 return Err(HttpError::TooLarge { max });
             }
             body.extend_from_slice(&chunk);
         }
-        Ok(Page { body, fallbacks })
+        Ok(Page {
+            body,
+            fallbacks,
+            peer,
+        })
     }
 }
 
@@ -362,8 +398,10 @@ impl HttpFetch {
         // The page before (offset, cursor) or its last timestamp (time).
         let mut before: Vec<InternalId> = Vec::new();
         let mut first = true;
+        let mut peer = None;
         loop {
             let page = self.client.page(&fill).await?;
+            peer = page.peer.or(peer);
             if std::mem::take(&mut first) {
                 notices.extend(page.fallbacks.into_iter().map(|field| Notice::FieldAsText {
                     field,
@@ -446,7 +484,11 @@ impl HttpFetch {
         }
         let (messages, outside) = within_window(messages, request.from, request.to);
         notices.extend(outside);
-        Ok(Fetched { messages, notices })
+        Ok(Fetched {
+            messages,
+            notices,
+            peer,
+        })
     }
 
     /// The first page of a request alone, mapped and cut to the window,
@@ -473,7 +515,11 @@ impl HttpFetch {
             let mapped = self.map(page.body, request.max_messages).await?;
             let (messages, outside) = within_window(mapped.messages, request.from, request.to);
             notices.extend(outside);
-            Ok(Fetched { messages, notices })
+            Ok(Fetched {
+                messages,
+                notices,
+                peer: page.peer,
+            })
         };
         tokio::time::timeout(after, one)
             .await
@@ -580,13 +626,99 @@ fn sensitive(text: &str) -> Result<HeaderValue, HttpError> {
     Ok(value)
 }
 
-fn transport(error: reqwest::Error) -> HttpError {
+fn public_address(address: IpAddr, plain: bool) -> String {
+    if plain {
+        format!("plain http to a public address {address}; use https")
+    } else {
+        format!(
+            "{address} is a public address; transport = \"private-network\" connects only to private ones"
+        )
+    }
+}
+
+/// A failed request as the step that failed. The cause is looked for in
+/// the error's chain by type: the private-network resolver's refusal, an
+/// untrusted certificate, a pin mismatch. Nothing the server sent is in
+/// any of them.
+fn transport(error: reqwest::Error, plain: bool) -> HttpError {
     if error.is_timeout() {
-        HttpError::Timeout
-    } else if error.is_connect() {
+        return HttpError::Timeout;
+    }
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        // An io::Error hides what it wraps from source(): unwrap each layer
+        // (rustls' errors come two layers deep).
+        let mut layers = vec![cause];
+        while let Some(inner) = layers
+            .last()
+            .and_then(|e| e.downcast_ref::<std::io::Error>())
+            .and_then(|io| io.get_ref())
+        {
+            layers.push(inner as &(dyn std::error::Error + 'static));
+        }
+        for found in layers {
+            if let Some(PublicAddress(address)) = found.downcast_ref::<PublicAddress>() {
+                return HttpError::PublicAddress {
+                    address: *address,
+                    plain,
+                };
+            }
+            match found.downcast_ref::<rustls::Error>() {
+                Some(rustls::Error::InvalidCertificate(_)) => return HttpError::Untrusted,
+                Some(rustls::Error::General(message)) if message.starts_with(PIN_MISMATCH) => {
+                    return HttpError::PinMismatch {
+                        server: message[PIN_MISMATCH.len()..].to_string(),
+                    };
+                }
+                _ => {}
+            }
+        }
+        source = cause.source();
+    }
+    if error.is_connect() {
         HttpError::Connect
     } else {
         HttpError::Transport
+    }
+}
+
+/// The resolver's refusal: the name gave a public address.
+#[derive(Debug, thiserror::Error)]
+#[error("{0} is a public address")]
+pub struct PublicAddress(pub IpAddr);
+
+/// How a name's addresses are found: the system's resolver, or a fake in
+/// tests.
+pub(crate) type Lookup = fn(&str) -> std::io::Result<Vec<IpAddr>>;
+
+fn system_lookup(name: &str) -> std::io::Result<Vec<IpAddr>> {
+    use std::net::ToSocketAddrs;
+    Ok((name, 0).to_socket_addrs()?.map(|a| a.ip()).collect())
+}
+
+/// The resolver of `transport = "private-network"`: the name is resolved
+/// as the connection is made, and the connection goes to exactly the
+/// addresses checked. One public address among them refuses the name
+/// whole: a name that also points outside is suspect, and keeping only the
+/// private ones would hide a rebinding.
+struct PrivateOnly {
+    lookup: Lookup,
+}
+
+impl reqwest::dns::Resolve for PrivateOnly {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let (lookup, name) = (self.lookup, name.as_str().to_string());
+        Box::pin(async move {
+            let found = tokio::task::spawn_blocking(move || lookup(&name))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)??;
+            if let Some(public) = found.iter().find(|a| !private(**a)) {
+                return Err(Box::new(PublicAddress(*public)) as _);
+            }
+            let addresses: reqwest::dns::Addrs =
+                Box::new(found.into_iter().map(|a| SocketAddr::new(a, 0)));
+            Ok(addresses)
+        })
     }
 }
 
@@ -688,8 +820,35 @@ impl Values {
 
 /// System roots and the configured CA; with pins, a verifier that checks
 /// them after the usual chain and host name check, before any request.
+/// `tls_verify` other than full drops the chain and name check: only the
+/// pin, or nothing.
 fn tls(config: &HttpSource) -> Result<rustls::ClientConfig, HttpError> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let algorithms = provider.signature_verification_algorithms;
+    let verifier: Arc<dyn ServerCertVerifier> = match config.tls_verify {
+        TlsVerify::Full => full(config, &provider)?,
+        TlsVerify::PinOnly => Arc::new(PinOnly {
+            pins: config.pins.clone(),
+            algorithms,
+        }),
+        TlsVerify::None => Arc::new(Unverified { algorithms }),
+    };
+    Ok(rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| HttpError::Tls {
+            reason: "protocol versions",
+        })?
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth())
+}
+
+/// The full check: a chain to the system roots or `ca`, the host name, and
+/// the pins when there are some.
+fn full(
+    config: &HttpSource,
+    provider: &Arc<rustls::crypto::CryptoProvider>,
+) -> Result<Arc<dyn ServerCertVerifier>, HttpError> {
     let mut roots = RootCertStore::empty();
     for cert in rustls_native_certs::load_native_certs().certs {
         let _ = roots.add(cert);
@@ -706,22 +865,113 @@ fn tls(config: &HttpSource) -> Result<rustls::ClientConfig, HttpError> {
         .map_err(|_| HttpError::Tls {
             reason: "no trusted roots",
         })?;
-    let verifier: Arc<dyn ServerCertVerifier> = if config.pins.is_empty() {
+    Ok(if config.pins.is_empty() {
         chain
     } else {
         Arc::new(Pinned {
             chain,
             pins: config.pins.clone(),
         })
-    };
-    Ok(rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .map_err(|_| HttpError::Tls {
-            reason: "protocol versions",
-        })?
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth())
+    })
+}
+
+/// How a pin mismatch reads in rustls' error, so the client can name it:
+/// the message carries the server's own pin, public, for updating.
+const PIN_MISMATCH: &str = "pin mismatch: ";
+
+fn pin_check(pins: &[String], end_entity: &CertificateDer<'_>) -> Result<(), rustls::Error> {
+    match spki_pin(end_entity) {
+        Some(pin) if pins.contains(&pin) => Ok(()),
+        Some(pin) => Err(rustls::Error::General(format!("{PIN_MISMATCH}{pin}"))),
+        None => Err(rustls::Error::General(
+            "no public key in the certificate".into(),
+        )),
+    }
+}
+
+/// `tls_verify = "pin-only"`: no chain, no name; the server's key must
+/// match a pin. Handshake signatures are still checked.
+#[derive(Debug)]
+struct PinOnly {
+    pins: Vec<String>,
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for PinOnly {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        pin_check(&self.pins, end_entity).map(|()| ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+/// `tls_verify = "none"`: encryption without checking who the server is.
+/// Handshake signatures are still checked.
+#[derive(Debug)]
+struct Unverified {
+    algorithms: rustls::crypto::WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for Unverified {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
 }
 
 /// The usual verification, then one of the SPKI pins must match the
@@ -758,12 +1008,7 @@ impl ServerCertVerifier for Pinned {
             ocsp_response,
             now,
         )?;
-        match spki_pin(end_entity) {
-            Some(pin) if self.pins.contains(&pin) => Ok(verified),
-            _ => Err(rustls::Error::General(
-                "the server key matches no pin".into(),
-            )),
-        }
+        pin_check(&self.pins, end_entity).map(|()| verified)
     }
 
     fn verify_tls12_signature(

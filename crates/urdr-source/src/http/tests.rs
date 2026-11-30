@@ -805,7 +805,20 @@ fn certificate(
     std::path::PathBuf,
     String,
 ) {
-    let generated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    certificate_for(name, "localhost")
+}
+
+/// The same for another host name, as an ingress' stand-in certificate is.
+fn certificate_for(
+    name: &str,
+    host: &str,
+) -> (
+    CertificateDer<'static>,
+    PrivateKeyDer<'static>,
+    std::path::PathBuf,
+    String,
+) {
+    let generated = rcgen::generate_simple_self_signed(vec![host.into()]).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/urdr-source-tls")
         .join(std::process::id().to_string());
@@ -833,7 +846,7 @@ fn a_matching_pin_passes_and_a_wrong_one_stops_before_any_request() {
             .unwrap();
         assert!(seen.await.unwrap().is_some());
 
-        let (cert, key, ca, _) = certificate("wrong");
+        let (cert, key, ca, wrong_pin) = certificate("wrong");
         let (_, _, _, other_pin) = certificate("other");
         let (port, seen) = serve_tls(cert, key).await;
         let config = source(
@@ -844,10 +857,112 @@ fn a_matching_pin_passes_and_a_wrong_one_stops_before_any_request() {
             .page(&fill(&[Term::Contains("1042".into())]))
             .await
             .unwrap_err();
-        assert_eq!(error, HttpError::Connect);
+        // The error names the server's own pin, for updating the config.
+        assert_eq!(error, HttpError::PinMismatch { server: wrong_pin });
         assert!(
             seen.await.unwrap().is_none(),
             "the server got a request despite the wrong pin"
+        );
+    });
+}
+
+/// An https source on a private network with a weaker check, for a
+/// stand-in certificate issued to another name.
+fn private_tls(port: u16, lines: &str) -> HttpSource {
+    source(
+        &format!("https://localhost:{port}"),
+        &format!("transport = \"private-network\"\n{lines}"),
+    )
+}
+
+#[test]
+fn a_stand_in_certificate_passes_only_by_pin_or_without_a_check() {
+    run(async {
+        let (cert, key, _, pin) = certificate_for("ingress", "ingress.local");
+        let (port, seen) = serve_tls(cert.clone(), key.clone_key()).await;
+        let full = private_tls(port, "");
+        let error = client(&full)
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap_err();
+        assert_eq!(error, HttpError::Untrusted);
+        assert!(seen.await.unwrap().is_none());
+
+        let (port, seen) = serve_tls(cert.clone(), key.clone_key()).await;
+        let pinned = private_tls(
+            port,
+            &format!("tls_verify = \"pin-only\"\npins = [\"{pin}\"]"),
+        );
+        client(&pinned)
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap();
+        assert!(seen.await.unwrap().is_some());
+
+        let (_, _, _, other) = certificate("other");
+        let (port, seen) = serve_tls(cert.clone(), key.clone_key()).await;
+        let wrong = private_tls(
+            port,
+            &format!("tls_verify = \"pin-only\"\npins = [\"{other}\"]"),
+        );
+        let error = client(&wrong)
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap_err();
+        assert_eq!(error, HttpError::PinMismatch { server: pin });
+        assert!(seen.await.unwrap().is_none());
+
+        let (port, seen) = serve_tls(cert, key).await;
+        let none = private_tls(port, "tls_verify = \"none\"");
+        client(&none)
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap();
+        assert!(seen.await.unwrap().is_some());
+    });
+}
+
+#[test]
+fn a_private_network_refuses_a_name_that_resolves_outside() {
+    run(async {
+        let (port, seen) = serve(ok(b"{}")).await;
+        let config = source(
+            &format!("http://localhost:{port}"),
+            "transport = \"private-network\"",
+        );
+        // The real resolver: localhost is private, the request goes out.
+        client(&config)
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap();
+        assert!(seen.await.unwrap().is_some());
+
+        let config = source(
+            "http://logs.internal:9000",
+            "transport = \"private-network\"",
+        );
+        let token = |name: &str| (name == "URDR_SOURCE_QA_TOKEN").then(|| TOKEN.to_string());
+        let public: Lookup = |_| {
+            Ok(vec![
+                "10.1.2.3".parse().unwrap(),
+                "203.0.113.5".parse().unwrap(),
+            ])
+        };
+        let error = HttpClient::with_lookup("qa", &config, token, public)
+            .unwrap()
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            HttpError::PublicAddress {
+                address: "203.0.113.5".parse().unwrap(),
+                plain: true,
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "plain http to a public address 203.0.113.5; use https"
         );
     });
 }
@@ -862,7 +977,7 @@ fn a_self_signed_certificate_needs_its_ca() {
             .page(&fill(&[Term::Contains("1042".into())]))
             .await
             .unwrap_err();
-        assert_eq!(error, HttpError::Connect);
+        assert_eq!(error, HttpError::Untrusted);
         assert!(seen.await.unwrap().is_none());
     });
 }

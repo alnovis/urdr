@@ -5,6 +5,7 @@
 //! never the path or a header.
 
 use std::collections::BTreeMap;
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 use serde::Deserialize;
@@ -68,6 +69,13 @@ pub struct HttpSource {
     /// and host name check.
     #[serde(default)]
     pub pins: Vec<String>,
+    /// Where the source may be reached: anywhere over verified TLS, or only
+    /// at private addresses, where plain http and weaker TLS are allowed.
+    #[serde(default)]
+    pub transport: Transport,
+    /// How the server's certificate is checked.
+    #[serde(default)]
+    pub tls_verify: TlsVerify,
 }
 
 fn utc() -> String {
@@ -170,6 +178,51 @@ pub enum TimeFormat {
 impl TimeFormat {
     pub fn numeric(self) -> bool {
         self != TimeFormat::Rfc3339
+    }
+}
+
+/// Where a source may be reached (sources.md, "Transport").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Transport {
+    /// Anywhere, over https with the full check, or plain http to
+    /// localhost.
+    #[default]
+    Public,
+    /// Only to private addresses, checked as the name resolves at
+    /// connection time; plain http and `tls_verify` other than full are
+    /// allowed. The client's network is trusted: credentials and logs may
+    /// cross it unencrypted, but never to a public address.
+    PrivateNetwork,
+}
+
+/// How a server certificate is checked.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TlsVerify {
+    /// The chain to a trusted root, the host name, and pins if any.
+    #[default]
+    Full,
+    /// Neither chain nor name: the server's key must match a pin.
+    PinOnly,
+    /// Encryption without checking who the server is.
+    None,
+}
+
+/// Whether an address is private: what `transport = "private-network"`
+/// connects to. Link-local addresses are not (169.254.169.254 is a cloud's
+/// metadata service).
+pub fn private(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            v4.is_loopback()
+                || a == 10
+                || (a == 172 && (16..32).contains(&b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
 
@@ -310,13 +363,33 @@ impl HttpSource {
     pub(crate) fn check(&self, name: &str, problems: &mut Vec<String>) {
         let at = format!("source {name}");
         let scheme = self.url.split_once("://").map(|(s, _)| s);
+        let private_network = self.transport == Transport::PrivateNetwork;
         match scheme {
             Some("https") => {}
-            Some("http") if self.auth.is_none() || loopback(&self.url) => {}
+            Some("http") if loopback(&self.url) || private_network => {}
+            // Logs are personal data as much as a token is a secret.
             Some("http") => problems.push(format!(
-                "{at}: auth over plain http is allowed only to localhost; use https"
+                "{at}: plain http is allowed only to localhost, or with transport = \"private-network\"; use https"
             )),
             _ => problems.push(format!("{at}: url must start with https:// or http://")),
+        }
+        if self.tls_verify != TlsVerify::Full && !private_network {
+            problems.push(format!(
+                "{at}: tls_verify other than \"full\" needs transport = \"private-network\""
+            ));
+        }
+        if self.tls_verify == TlsVerify::PinOnly && self.pins.is_empty() {
+            problems.push(format!("{at}: tls_verify = \"pin-only\" needs pins"));
+        }
+        // A literal address is checked now; a name, as it resolves.
+        if private_network {
+            if let Ok(address) = host(&self.url).trim_matches(['[', ']']).parse::<IpAddr>() {
+                if !private(address) {
+                    problems.push(format!(
+                        "{at}: {address} is a public address; transport = \"private-network\" connects only to private ones"
+                    ));
+                }
+            }
         }
         // By form, not by a list of secret names, which always misses one.
         let authority = self
@@ -507,7 +580,9 @@ fn cursor_whole(value: &toml::Value, in_array: bool) -> bool {
     }
 }
 
-fn loopback(url: &str) -> bool {
+/// The host of a url, without the port; an IPv6 address keeps its
+/// brackets.
+fn host(url: &str) -> &str {
     let host = url
         .split_once("://")
         .map(|(_, rest)| rest)
@@ -515,14 +590,17 @@ fn loopback(url: &str) -> bool {
         .split(['/', '?'])
         .next()
         .unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
-        if port.bytes().all(|b| b.is_ascii_digit()) {
+    host.rsplit_once(':').map_or(host, |(h, port)| {
+        if port.bytes().all(|b| b.is_ascii_digit()) && !h.ends_with(':') {
             h
         } else {
             host
         }
-    });
-    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+    })
+}
+
+fn loopback(url: &str) -> bool {
+    matches!(host(url), "localhost" | "127.0.0.1" | "[::1]")
 }
 
 #[cfg(test)]

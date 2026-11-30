@@ -206,6 +206,60 @@ is refused, not a list of secret names, which always misses one (`sig`,
 not seen by any check; it is a configuration error all the same, and
 `urd sources` prints the url whole.
 
+#### Transport
+
+A log backend answers with the logs themselves, personal data as much as
+a token is a secret, so the rule covers every plain request, with auth or
+without. A source is reached over https with the full check -- the chain
+to the system roots or `ca`, the host name, the pins -- or over plain
+http to localhost. Inside a company network behind a VPN there are often
+no real certificates (an ingress' stand-in, `Kubernetes Ingress
+Controller Fake Certificate`, issued to another name) or plain http only,
+and urdr has to work there without asking the client to fix its PKI
+first:
+
+```toml
+[source.qa]
+preset = "graylog"
+url = "http://graylog.internal:9000"
+transport = "private-network"
+```
+
+`transport = "private-network"` allows plain http to any host and
+`tls_verify` other than `full`, and allows them only to private addresses:
+10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7 and loopback (link-local
+is not private: 169.254.169.254 is a cloud's metadata service). The
+address checked is the one the connection is made to: a resolver of urdr's
+own resolves the name as the request goes out and hands the client
+exactly the addresses it checked. One public address among them refuses
+the name whole (`plain http to a public address 203.0.113.5; use https`),
+since a name that also points outside is suspect; so does a VPN that went
+down while an outside DNS still answers for the internal name, which turns
+a silent leak into a clear refusal. A literal address in the url is
+checked at load.
+
+`tls_verify` is `full` by default; with `private-network` it can be:
+
+- `pin-only` -- no chain, no name; the server's key must match one of
+  `pins`, which it needs. A stand-in certificate passes, and a changed key
+  is refused with the server's own pin in the message (`the server's key
+  sha256//... matches no pin; the certificate may have been regenerated`).
+  The pin proves "this controller", not "this backend": a stand-in is one
+  for every host the controller serves without a real certificate. It
+  stops a swap on the path, and it is weaker than a name check.
+- `none` -- encrypted, but the server is not verified: no worse than plain
+  http on the same network, and the traffic is at least encrypted.
+
+Handshake signatures are checked in every mode. Presets never set
+`transport` or `tls_verify`: only a source can, as a decision about its
+network. `urd sources` prints the mode (`transport: plain http, private
+network only (credentials and logs unencrypted on the wire)`, `tls:
+pin-only (no chain or name check)`), and `--check` the address it
+reached: `connected to 10.20.3.7 (private)`. A failed handshake says
+which: `TLS: the server's certificate is not trusted; set ca, or
+tls_verify for a private network`, a pin mismatch, or a public address;
+only what is left is `connection failed`.
+
 The client never follows a redirect: a 3xx from a log backend is a
 configuration error, and following it could hand credentials to another
 host. It uses no proxy: `HTTPS_PROXY` and the like are ignored on purpose,

@@ -100,6 +100,7 @@ impl Source for FileSource {
         Ok(Fetched {
             messages,
             notices: Vec::new(),
+            peer: None,
         })
     }
 }

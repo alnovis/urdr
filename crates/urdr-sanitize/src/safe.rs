@@ -67,6 +67,13 @@ impl From<usize> for SafeText {
     }
 }
 
+/// An address is written in digits, dots, colons and hex digits only.
+impl From<std::net::IpAddr> for SafeText {
+    fn from(address: std::net::IpAddr) -> Self {
+        Self(address.to_string())
+    }
+}
+
 impl From<&serde_json::Number> for SafeText {
     fn from(n: &serde_json::Number) -> Self {
         Self(n.to_string())

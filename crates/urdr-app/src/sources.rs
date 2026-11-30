@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
-use urdr_config::http::{Auth, HttpSource, Paging, QueryLanguage};
+use urdr_config::http::{Auth, HttpSource, Paging, QueryLanguage, TlsVerify, Transport, private};
 use urdr_config::profile::Profile;
 use urdr_config::source::{FileFormat, FileSource as FileConfig, Source as SourceConfig};
 use urdr_config::text::ConfigText;
@@ -161,7 +161,20 @@ async fn http(
             }
         }
     }
-    if config.ca.is_some() || !config.pins.is_empty() {
+    let plain = config.url.starts_with("http://");
+    match config.transport {
+        Transport::Public => lines.line("  transport: public"),
+        Transport::PrivateNetwork if plain => lines.line(
+            "  transport: plain http, private network only (credentials and logs unencrypted on the wire)",
+        ),
+        Transport::PrivateNetwork => lines.line("  transport: private network only"),
+    }
+    let verify = match config.tls_verify {
+        TlsVerify::Full => "full",
+        TlsVerify::PinOnly => "pin-only (no chain or name check)",
+        TlsVerify::None => "none (encrypted, server not verified)",
+    };
+    if !plain || config.ca.is_some() || !config.pins.is_empty() {
         let ca = match &config.ca {
             None => Ok("no ca".to_string()),
             Some(path) => ca_certificates(path)
@@ -170,8 +183,8 @@ async fn http(
         };
         let pins = config.pins.len();
         match ca {
-            Ok(ca) => lines.line(format!("  tls: {ca}, {pins} pins")),
-            Err(ca) => lines.problem(format!("  tls: {ca}, {pins} pins")),
+            Ok(ca) => lines.line(format!("  tls: {verify}, {ca}, {pins} pins")),
+            Err(ca) => lines.problem(format!("  tls: {verify}, {ca}, {pins} pins")),
         }
     }
     let compiled = match Compiled::new(config) {
@@ -220,12 +233,14 @@ async fn http(
             let request = connection_request(config.max_messages);
             match fetch.first_page(&request).await {
                 Ok(fetched) if fetched.messages.is_empty() => lines.line(format!(
-                    "  check: ok in {} (connection, auth, response shape); map not exercised on messages",
-                    took(started)
+                    "  check: ok in {}{} (connection, auth, response shape); map not exercised on messages",
+                    took(started),
+                    connected(fetched.peer)
                 )),
                 Ok(fetched) => lines.line(format!(
-                    "  check: ok in {}; {} messages mapped for a term that matches nothing",
+                    "  check: ok in {}{}; {} messages mapped for a term that matches nothing",
                     took(started),
+                    connected(fetched.peer),
                     fetched.messages.len()
                 )),
                 Err(e) => failed(name, "check", e, lines),
@@ -408,6 +423,18 @@ fn length(length: Duration) -> String {
         }
     }
     format!("{seconds}s")
+}
+
+/// `, connected to 10.20.3.7 (private)`: where the answer came from.
+fn connected(peer: Option<std::net::IpAddr>) -> String {
+    peer.map_or(String::new(), |address| {
+        let kind = if private(address) {
+            "private"
+        } else {
+            "public"
+        };
+        format!(", connected to {address} ({kind})")
+    })
 }
 
 fn took(started: Instant) -> String {

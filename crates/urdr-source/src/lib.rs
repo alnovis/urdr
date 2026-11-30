@@ -111,6 +111,8 @@ impl Budget {
 pub struct Fetched {
     pub messages: Vec<Message>,
     pub notices: Vec<Notice>,
+    /// The address the last answer came from, for an HTTP source.
+    pub peer: Option<std::net::IpAddr>,
 }
 
 /// A fact about a fetch for the header, from a fixed set: config names and

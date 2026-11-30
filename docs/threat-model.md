@@ -34,8 +34,19 @@ determined agent). The docs never present friction as a boundary.
   another session gives the same error as a missing one (mcp.md, "Cache and
   handles").
 - Truncation and refusals are always announced.
+- Credentials and logs never travel unencrypted or to an unverified server
+  at a public address: plain http and weaker TLS need `transport =
+  "private-network"`, and then the address a connection is made to is
+  checked as the name resolves (sources.md, "Transport").
 
 ## What urdr does not guarantee
+
+- **Secrecy inside a client's network in `private-network` mode.** The mode
+  is a deliberate trust in the client's network: inside the VPN whoever
+  sees the traffic sees the token and the logs. urdr guarantees one thing
+  there, that such data does not go to a public address. That is a
+  boundary, not friction: the address check in the code holds it, not the
+  user's discipline.
 
 - **An agent with a shell under the same OS user can read anything the user
   can.** In local stdio mode the backend credentials and the master secret are

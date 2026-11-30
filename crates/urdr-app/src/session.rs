@@ -494,6 +494,7 @@ impl App {
         let Fetched {
             messages: fetched,
             notices,
+            peer: _,
         } = fetched;
         let Analysis {
             id,
@@ -1239,6 +1240,37 @@ pub fn source_error(name: &ConfigText, error: FetchError) -> AppError {
                 number(max),
                 " spent; narrow the window or raise page_size"
             )),
+            HttpError::PublicAddress { address, plain } => {
+                let address = SafeText::from(address);
+                failed(if plain {
+                    safe_format!(
+                        "connecting: plain http to a public address ",
+                        address,
+                        "; use https"
+                    )
+                } else {
+                    safe_format!(
+                        "connecting: ",
+                        address,
+                        " is a public address; transport = \"private-network\" connects only to private ones"
+                    )
+                })
+            }
+            HttpError::Untrusted => literal(
+                "TLS: the server's certificate is not trusted; set ca, or tls_verify for a private network",
+            ),
+            HttpError::PinMismatch { server } => {
+                let format =
+                    pattern::compile(r"^sha256//[A-Za-z0-9+/]{43}=$").expect("a fixed pattern");
+                match SafeText::checked_key(&NormText::new(&server), &format) {
+                    Some(pin) => failed(safe_format!(
+                        "TLS: the server's key ",
+                        pin,
+                        " matches no pin; the certificate may have been regenerated"
+                    )),
+                    None => literal("TLS: the server's key matches no pin"),
+                }
+            }
         },
         FetchError::Paging(PagingError::Stall { page_size }) => refused(safe_format!(
             "more than page_size ",
