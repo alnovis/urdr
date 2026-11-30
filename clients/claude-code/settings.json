@@ -6,11 +6,14 @@
       "Bash(urd secret remove *)",
       "Bash(security *)",
       "Bash(secret-tool *)",
-      "Read(~/.config/urdr/master)",
-      "Read(~/.config/urdr/.master.tmp)",
-      "Read(~/.config/urdr/.master.lock)",
+      "Read(~/.config/urdr/secret/**)",
       "Edit(~/.config/urdr/**)",
       "Edit(~/.local/state/urdr/**)"
     ]
+  },
+  "sandbox": {
+    "filesystem": {
+      "denyRead": ["~/.config/urdr/secret"]
+    }
   }
 }

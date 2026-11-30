@@ -10,7 +10,8 @@ no shell on.
 ## Claude Code
 
 `claude-code/settings.json` holds deny rules for `~/.claude/settings.json`,
-the user's own settings. Put them there rather than in a project: a deny in
+the user's own settings, and one sandbox entry that waits for the sandbox
+to be turned on (below). Put them there rather than in a project: a deny in
 any settings file beats an allow in every other one, and the paths are
 under the home directory, not the project. If the file already has a
 `permissions.deny` list, add the entries to it; lists from different
@@ -24,7 +25,7 @@ What each rule stops:
 | `Bash(urd secret set *)`, `Bash(urd secret remove *)` | changing the secrets of sources |
 | `Bash(security *)` | reading the macOS Keychain behind urdr's back (`find-generic-password`, `dump-keychain` and the rest) |
 | `Bash(secret-tool *)` | the same for the Secret Service on Linux |
-| `Read(~/.config/urdr/master)` and its `.master.tmp`, `.master.lock` | reading the master secret when it lives in a file |
+| `Read(~/.config/urdr/secret/**)` | reading the master secret when it lives in a file: the file, its lock and its copy written aside are all in `secret/` |
 | `Edit(~/.config/urdr/**)` | changing profiles, sources and config.toml: a profile decides what reaches the model, so editing one would get around the sanitizer without any denied command |
 | `Edit(~/.local/state/urdr/**)` | rewriting the audit log |
 
@@ -54,7 +55,8 @@ the usual invocation "and isn't a security boundary around the program".
 - Reading without naming the file: `grep -r` over the directory, a Python
   or Node script that opens `master` itself. Read rules cover Claude
   Code's own file tools and the commands it recognizes (`cat`, `head`,
-  `tail`, `sed`, redirections), nothing more.
+  `tail`, `sed`, redirections), nothing more. The sandbox below closes
+  this, once it is on.
 - Secrets in the environment. A source secret taken from an environment
   variable is readable from the `urd mcp` process: `/proc/<pid>/environ`
   on Linux, `ps -E` on macOS. No Read rule covers that. Keep credentials in
@@ -63,9 +65,42 @@ the usual invocation "and isn't a security boundary around the program".
 - `urd reveal` through a pseudo-terminal (`script`, `pty.spawn`): it checks
   for a controlling terminal, and a pseudo-terminal is one.
 
-Claude Code's sandbox (`sandbox.filesystem.denyRead`) would close the
-second item for shell commands; it is not in these rules until its
-settings are checked against the current documentation.
+### The sandbox
+
+`sandbox.filesystem.denyRead` in the file does nothing while Claude
+Code's sandbox is off, and it is off by default: the entry is not
+protection until you turn the sandbox on. Turned on, it is enforced by the
+operating system on every shell command and every process it starts, so
+`grep -r` and scripts cannot read `secret/` either.
+
+Turning it on is your call, since it changes all shell work, not only
+urd's: commands write only to the working directory and a temporary one,
+and the network goes through a proxy. To turn it on, add to the same
+settings:
+
+```json
+"sandbox": {
+  "enabled": true,
+  "allowUnsandboxedCommands": false
+}
+```
+
+`allowUnsandboxedCommands: false` matters: without it Claude Code may run
+a failed command again outside the sandbox, and a command an allow rule
+covers does so with no question asked. macOS needs nothing more; Linux
+and WSL2 need `bubblewrap` and `socat`. Native Windows has no sandbox.
+
+Inside the sandbox, `urd timeline` run from the agent's shell cannot read
+`secret/master`, and maybe not the keychain either (not checked). By the
+rule for a missing master it then works with a random one, and its
+header says `epoch ... (not revealable: ...)`: tokens shown to the agent
+that way cannot be revealed. That is intended, not a broken reveal. `urd
+mcp`, which the client starts outside the sandbox, reads the master as
+usual.
+
+The sandbox is not a complete isolation boundary either, in the words of
+Claude Code's documentation; MCP servers, hooks and commands you type
+with `!` run outside it.
 
 ## Cursor
 

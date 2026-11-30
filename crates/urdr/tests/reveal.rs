@@ -249,7 +249,7 @@ fn a_master_open_to_others_marks_the_epoch_not_revealable() {
 
     let dir = config("reveal-mark");
     messages(&dir);
-    let master = dir.join("master");
+    let master = dir.join("secret/master");
     std::fs::set_permissions(&master, std::fs::Permissions::from_mode(0o644)).unwrap();
     let mut args = vec!["--config-dir", dir.to_str().unwrap(), "messages"];
     args.extend(request());

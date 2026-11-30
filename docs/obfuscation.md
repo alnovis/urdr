@@ -126,11 +126,17 @@ epoch_key = HMAC-SHA256(master, epoch_id)
 Stored per [threat-model.md](threat-model.md) as `URDR_MASTER`, 32 random
 bytes in 64 hex digits; on a team server, its secret manager. Looked up in
 the system key store, then among systemd credentials, then in the file
-`master` of the config directory. The file must be readable by its owner
-only: one open to the group or others is refused on every read, not only
-when made, with the fix (`chmod 600 <path>`), as ssh does with keys.
+`secret/master` of the config directory. The file must be readable by its
+owner only: one open to the group or others is refused on every read, not
+only when made, with the fix (`chmod 600 <path>`), as ssh does with keys.
 
-Made when first needed, under a lock on `.master.lock` in the config
+The file, its lock and the copy written aside all live in `secret/`, mode
+0700, made at the first start even when the key store holds the master.
+One directory that always exists is one path for a client to deny
+(clients/README.md); a sandbox entry for a file that does not exist yet
+has no effect on Linux.
+
+Made when first needed, under a lock on `secret/.master.lock` in the config
 directory: the process takes the lock, looks again, and makes one only if
 no place holds one yet, so two processes started together (the MCP server
 and a CLI command) agree on it. It goes into the key store, or into the

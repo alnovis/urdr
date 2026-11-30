@@ -63,7 +63,8 @@ fn a_master_file_open_to_others_is_named_with_the_fix() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = config("secret-master");
-    let master = dir.join("master");
+    std::fs::create_dir_all(dir.join("secret")).unwrap();
+    let master = dir.join("secret/master");
     std::fs::write(&master, "ab".repeat(32)).unwrap();
     std::fs::set_permissions(&master, std::fs::Permissions::from_mode(0o644)).unwrap();
     let out = secret(&dir, &["list"], &[]);

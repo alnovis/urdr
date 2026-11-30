@@ -157,11 +157,13 @@ stops a determined agent.
   echo off and keeps it out of the conversation entirely.
 - Shipped deny rules for clients (`clients/`, for Claude Code; Cursor's are
   not checked yet): no `urd reveal`, no `urd secret set` or `remove`, no
-  `security` or `secret-tool`, no reading the master file, no writing the
-  config directory (profiles decide what reaches the model) or the audit
-  log. Claude Code's documentation says such a rule "isn't a security
-  boundary around the program": `bash -c`, an absolute path or a script
-  gets around it.
+  `security` or `secret-tool`, no reading the master's directory
+  `secret/`, no writing the config directory (profiles decide what
+  reaches the model) or the audit log. Claude Code's documentation says
+  such a rule "isn't a security boundary around the program": `bash -c`,
+  an absolute path or a script gets around it. A sandbox entry for
+  `secret/` closes scripts and `grep -r` too, once the person turns
+  Claude Code's sandbox on.
 
 Rejected: a local socket through which `urd token` registers a value with the
 running server. The TTY check lives in the CLI, so an agent writes to the

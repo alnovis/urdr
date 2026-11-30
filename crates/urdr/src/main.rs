@@ -447,7 +447,7 @@ fn note_master_file(dir: &Path, from: MasterSource) {
     if let MasterSource::File { .. } = from {
         eprintln!(
             "note: the master secret is in {}, not in a key store",
-            dir.join("master").display()
+            secrets::master_file(dir).display()
         );
     }
 }

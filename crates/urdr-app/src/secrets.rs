@@ -20,9 +20,17 @@ use urdr_source::http::secrets;
 pub const MASTER: &str = "URDR_MASTER";
 /// The file of the master secret, its lock, and where it is written before
 /// it is renamed into place, in the config directory.
-const MASTER_FILE: &str = "master";
-const MASTER_LOCK: &str = ".master.lock";
-const MASTER_ASIDE: &str = ".master.tmp";
+const MASTER_FILE: &str = "secret/master";
+const MASTER_LOCK: &str = "secret/.master.lock";
+const MASTER_ASIDE: &str = "secret/.master.tmp";
+/// The directory of all three, mode 0700: one path to deny, which exists
+/// before any of them does.
+const SECRET_DIR: &str = "secret";
+
+/// The master file of the config directory `dir`.
+pub fn master_file(dir: &Path) -> PathBuf {
+    dir.join(MASTER_FILE)
+}
 
 /// Why the key store cannot answer, as a fixed text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,10 +221,13 @@ impl Secrets {
     /// The master secret; made once when no place holds one, under a lock
     /// in `dir`, so two processes starting together agree on it.
     pub fn master(&self, dir: &Path) -> Result<([u8; 32], MasterSource), MasterError> {
+        // Made first, even when the store holds the master: a sandbox entry
+        // for a path that does not exist yet has no effect on Linux.
+        let secret_dir = dir.join(SECRET_DIR);
+        create_private_dir(&secret_dir).map_err(|_| MasterError::Io(secret_dir.clone()))?;
         if let Some(found) = self.held_master(dir)? {
             return Ok(found);
         }
-        std::fs::create_dir_all(dir).map_err(|_| MasterError::Io(dir.to_path_buf()))?;
         let lock_path = dir.join(MASTER_LOCK);
         let lock = OpenOptions::new()
             .create(true)
@@ -403,6 +414,20 @@ fn private(file: &File) -> bool {
 #[cfg(not(unix))]
 fn private(_: &File) -> bool {
     true
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 #[cfg(unix)]

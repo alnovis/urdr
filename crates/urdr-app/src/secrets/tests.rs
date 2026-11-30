@@ -117,6 +117,8 @@ fn a_master_is_made_once_in_the_store_and_found_again() {
     assert_eq!(from, MasterSource::Store);
     assert_eq!(all.master(&config).unwrap(), (first, MasterSource::Store));
     assert!(!config.join(MASTER_FILE).exists());
+    // The directory exists anyway, for a sandbox entry to take effect.
+    assert!(config.join(SECRET_DIR).is_dir());
 }
 
 #[test]
@@ -136,6 +138,8 @@ fn without_a_store_the_master_is_a_private_file_checked_on_reading() {
         let path = config.join(MASTER_FILE);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+        let dir = std::fs::metadata(config.join(SECRET_DIR)).unwrap();
+        assert_eq!(dir.permissions().mode() & 0o777, 0o700);
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(all.master(&config), Err(MasterError::Permissions(path)));
     }
