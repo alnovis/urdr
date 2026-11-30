@@ -7,7 +7,7 @@ use urdr_model::id::ExternalId;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{SafeMessage, SafeNode};
-use urdr_sanitize::token::Widths;
+use urdr_sanitize::token::{LongTokens, Widths};
 
 use crate::text::{block, level, node, width};
 
@@ -41,8 +41,8 @@ fn add_tokens(node: &SafeNode, widths: &mut Widths) {
     }
 }
 
-fn widths<'a>(messages: impl IntoIterator<Item = &'a SafeMessage>) -> Widths {
-    let mut widths = Widths::default();
+fn widths<'a>(messages: impl IntoIterator<Item = &'a SafeMessage>, long: &LongTokens) -> Widths {
+    let mut widths = Widths::with_long(long.clone());
     for message in messages {
         add_tokens(&message.service, &mut widths);
         message.text.iter().for_each(|t| add_tokens(t, &mut widths));
@@ -67,17 +67,19 @@ fn head(id: ExternalId, message: &SafeMessage, widths: &Widths, format: &'static
 }
 
 /// A page of cards; `next` is the handle and offset to go on with when
-/// `total` cards exist past this page.
+/// `total` cards exist past this page. `long`: the session's tokens printed
+/// with sixteen digits.
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
     handle: &SafeText,
     offset: usize,
+    long: &LongTokens,
 ) -> SafeText {
     if cards.is_empty() {
         return SafeText::literal("no messages match");
     }
-    let widths = widths(cards.iter().map(|(_, m)| *m));
+    let widths = widths(cards.iter().map(|(_, m)| *m), long);
     let lines = cards.iter().map(|(id, message)| {
         let mut line = head(*id, message, &widths, "%H:%M:%S%.3f");
         if let Some(text) = &message.text {
@@ -111,8 +113,8 @@ pub fn cards(
 
 /// One message: its head outside, its text and fields inside a block, the
 /// text cut at `MESSAGE` characters.
-pub fn message(id: ExternalId, message: &SafeMessage) -> SafeText {
-    let widths = widths([message]);
+pub fn message(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> SafeText {
+    let widths = widths([message], long);
     let head = head(id, message, &widths, "%Y-%m-%d %H:%M:%S%.3f");
     let Some(text) = &message.text else {
         return head;

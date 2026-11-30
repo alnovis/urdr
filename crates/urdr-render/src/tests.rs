@@ -12,7 +12,7 @@ use urdr_sanitize::detect::Detectors;
 use urdr_sanitize::report::SafeReport;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::sanitize::{LinkTarget, SafeMessage, Sanitizer};
-use urdr_sanitize::token::Tokenizer;
+use urdr_sanitize::token::{LongTokens, Tokenizer};
 
 use super::*;
 use crate::text::{dated, delay, fence};
@@ -70,6 +70,7 @@ fn page(budget: usize, offset: usize) -> String {
         window,
         offset,
         budget,
+        long: LongTokens::default(),
     })
     .to_string()
 }
@@ -98,6 +99,7 @@ fn levels_line(errors: usize, warnings: usize) -> String {
         window,
         offset: 0,
         budget: BUDGET,
+        long: LongTokens::default(),
     })
     .to_string();
     page.lines()
@@ -162,6 +164,7 @@ fn a_quote_in_a_value_cannot_leave_its_quotes() {
         window,
         offset: 0,
         budget: BUDGET,
+        long: LongTokens::default(),
     })
     .to_string();
     assert!(
@@ -254,7 +257,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         .enumerate()
         .map(|(i, m)| (ExternalId::from_position(i), m))
         .collect();
-    let out = cards(&page, 5, &handle(), 0).to_string();
+    let out = cards(&page, 5, &handle(), 0, &LongTokens::default()).to_string();
     insta::assert_snapshot!(out);
     assert_eq!(out.lines().filter(|l| l.starts_with("m13")).count(), 0);
     assert!(out.ends_with("shown 2 of 5, next: messages(h-0000000000000003, offset=2)"));
@@ -268,6 +271,7 @@ fn rules_only_cards_have_no_block() {
         1,
         &handle(),
         0,
+        &LongTokens::default(),
     )
     .to_string();
     assert_eq!(out, "m1 10:04:12.345 ledger-etl unknown");
@@ -282,6 +286,7 @@ fn a_long_card_is_cut() {
         1,
         &handle(),
         0,
+        &LongTokens::default(),
     )
     .to_string();
     let line = out.lines().nth(1).unwrap();
@@ -292,7 +297,12 @@ fn a_long_card_is_cut() {
 #[test]
 fn a_message_keeps_backticks_inside_its_block() {
     let messages = sanitized("", &["see ```code``` and `x`"]);
-    let out = message(ExternalId::from_position(6), &messages[0]).to_string();
+    let out = message(
+        ExternalId::from_position(6),
+        &messages[0],
+        &LongTokens::default(),
+    )
+    .to_string();
     assert_eq!(
         out,
         "m7 2026-11-25 10:04:12.345 ledger-etl unknown\n````\nsee ```code``` and `x`\n\nfields: {}\n````"

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::Semaphore;
 use urdr_config::catalog::Catalog;
+use urdr_config::config::Class;
 use urdr_config::http::{HttpSource, QueryLanguage};
 use urdr_config::pattern;
 use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
@@ -23,7 +24,7 @@ use urdr_sanitize::detect::Detectors;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
-use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer};
+use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer, Unresolved, Widths};
 use urdr_source::file::{FileError, FileSource, matches};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
 use urdr_source::map::MapError;
@@ -347,6 +348,15 @@ impl App {
         max_handles: usize,
         max_bytes: usize,
     ) -> Result<Self, String> {
+        // Only tokens the model may pass back as a key: of contact
+        // categories some profile keys by (mcp.md, "Tokens as input").
+        let keyed = catalog
+            .profiles
+            .values()
+            .filter_map(|p| p.key_category.as_deref())
+            .filter(|c| catalog.config.class_of(c) == Some(Class::Contact))
+            .map(str::to_string);
+        let tokens = tokens.remembering(keyed);
         let detectors = Detectors::new(&catalog.config)?;
         let mut maps = BTreeMap::new();
         let mut problems = Vec::new();
@@ -414,6 +424,63 @@ impl App {
         Ok(Arc::clone(slot.get().expect("set above")))
     }
 
+    /// The key to search for and how the header shows it. A profile with a
+    /// `key_category` takes a token this session issued, never a value
+    /// from the model, and shows the key as that token; any other profile
+    /// takes its key as written (mcp.md, "Tokens as input").
+    fn key(
+        &self,
+        name: &ConfigText,
+        profile: &Profile,
+        given: &str,
+    ) -> Result<(NormText, SafeText), AppError> {
+        let tokens = &self.shared.tokens;
+        let value = match (&profile.key_category, tokens.resolve(given)) {
+            (None, Err(Unresolved::NotAToken)) => given.to_string(),
+            (None, _) => {
+                return Err(AppError::KeyAsWritten {
+                    profile: name.clone(),
+                });
+            }
+            (Some(_), Err(Unresolved::NotAToken)) => {
+                return Err(AppError::KeyFromUser {
+                    profile: name.clone(),
+                });
+            }
+            (Some(_), Err(Unresolved::Evicted)) => return Err(AppError::TokenGone),
+            (Some(_), Err(Unresolved::Unknown)) => return Err(AppError::TokenUnknown),
+            (Some(category), Ok(found)) if found.category == category.as_str() => found.canonical,
+            (Some(category), Ok(_)) => {
+                return Err(AppError::TokenCategory {
+                    profile: name.clone(),
+                    category: category.clone(),
+                });
+            }
+        };
+        let key = NormText::new(&value);
+        let format = pattern::compile(&profile.key).map_err(|_| AppError::ProfileConfig {
+            profile: name.clone(),
+        })?;
+        let shown = SafeText::checked_key(&key, &format).ok_or_else(|| AppError::KeyFormat {
+            profile: name.clone(),
+            format: profile.key.clone(),
+            example: profile
+                .key_category
+                .is_none()
+                .then(|| profile.example.clone()),
+        })?;
+        let shown = match &profile.key_category {
+            None => shown,
+            Some(category) => {
+                let token = tokens.token(category, &value);
+                let mut widths = Widths::with_long(tokens.long_tokens());
+                widths.add(&token);
+                widths.text(&token)
+            }
+        };
+        Ok((key, shown))
+    }
+
     /// The configured sources as the model sees them: no url, no auth.
     pub fn sources(&self) -> SafeText {
         crate::listing::sources(&self.shared.catalog)
@@ -477,24 +544,7 @@ impl App {
                 .ok_or_else(|| AppError::UnknownSource {
                     known: catalog.sources.keys().cloned().collect(),
                 })?;
-        if profile.key_category.is_some() {
-            return Err(AppError::KeyFromUser {
-                profile: name.clone(),
-            });
-        }
-        let key = NormText::new(request.key);
-        let format = pattern::compile(&profile.key).map_err(|_| AppError::ProfileConfig {
-            profile: name.clone(),
-        })?;
-        let shown_key =
-            SafeText::checked_key(&key, &format).ok_or_else(|| AppError::KeyFormat {
-                profile: name.clone(),
-                format: profile.key.clone(),
-                example: profile
-                    .key_category
-                    .is_none()
-                    .then(|| profile.example.clone()),
-            })?;
+        let (key, shown_key) = self.key(name, profile, request.key)?;
         let filter = request
             .filter
             .map(|(group, value)| row_filter(name, profile, group, value))
@@ -838,11 +888,12 @@ impl App {
                 header = safe_format!(header, " The source may not keep messages this old.");
             }
         }
+        let long = shared.tokens.long_tokens();
         let bytes = safe
             .iter()
             .enumerate()
             .map(|(i, m)| {
-                urdr_render::message(ExternalId::from_position(i), m)
+                urdr_render::message(ExternalId::from_position(i), m, &long)
                     .as_str()
                     .len()
             })
@@ -892,12 +943,14 @@ impl App {
             window: handle.window,
             offset,
             budget: BUDGET,
+            long: self.shared.tokens.long_tokens(),
         }))
     }
 
     pub fn messages(&self, request: &MessagesRequest) -> Result<SafeText, AppError> {
         let id = cache::parse(request.handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(id)?;
+        let long = self.shared.tokens.long_tokens();
         let level = request.level.map(level).transpose()?;
         let row: Option<&Vec<usize>> = match request.row {
             None => None,
@@ -919,7 +972,7 @@ impl App {
             .enumerate()
             .filter(|(i, m)| {
                 let id = ExternalId::from_position(*i);
-                let card = urdr_render::message(id, m);
+                let card = urdr_render::message(id, m, &long);
                 row.is_none_or(|r| r.contains(i))
                     && level.is_none_or(|l| m.level == l)
                     && request
@@ -947,6 +1000,7 @@ impl App {
             matching.len(),
             &handle.name,
             request.offset,
+            &long,
         ))
     }
 
@@ -964,6 +1018,7 @@ impl App {
         Ok(urdr_render::message(
             ExternalId::from_position(position),
             &handle.messages[position],
+            &self.shared.tokens.long_tokens(),
         ))
     }
 }

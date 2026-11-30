@@ -32,11 +32,30 @@ There is no raw `search(query)` tool, and no reveal tool: `urd reveal`, and
 
 ## Tokens as input
 
-`key` and `contains` accept tokens. Each session keeps an ephemeral map token
--> value, only for tokens it issued itself, and uses it only to resolve input
-parameters. The map never reaches any output. It is an LRU bounded in memory;
-an evicted token is refused with a hint to rerun `timeline`. A token from
-another epoch or session is refused with an explanation. In team mode the map
+`key` and `contains` accept tokens. `contains` needs nothing for it: it
+matches the sanitized text, where a token stands as printed. For `key`, each
+session keeps an ephemeral map token -> value, only for tokens it issued
+itself, and uses it only to resolve input parameters. The map never reaches
+any output.
+
+- It holds only tokens a model may lawfully pass as a key: of the contact
+  categories that some profile names as its `key_category`. Never `opaque`
+  and never a credential category, whose profiles cannot start locally.
+- The value it holds is the canonical form the token was made from. A search
+  by it finds that spelling only, as with a key the model writes itself;
+  searching by every spelling of a category is a separate matter.
+- It is an LRU of 4096 tokens; the last 1024 evicted are remembered as
+  tokens (an HMAC, no value), so an evicted token gets its own error.
+- A token of a remembered category whose twelve digits another token of the
+  session already holds, live or evicted, is printed with sixteen digits in
+  every response, so twelve digits always name one value.
+- A profile with `key_category` takes a token of that category and shows the
+  key as that token; a profile without it takes its key as written. Errors,
+  which never echo the token: `the token is no longer held by this session;
+  rerun the timeline that showed it`, `the token was not issued in this
+  session (another epoch, another session, or a typo); take it from this
+  session's output`, `profile customers takes a phone token as its key`,
+  `profile store takes its key as written, not as a token`. In team mode the map
 may be shared, so that a token from a ticket works for a colleague; that makes
 it a store of values on the server (threat-model.md, "Boundary: team
 server").

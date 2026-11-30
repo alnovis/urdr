@@ -22,7 +22,7 @@ use urdr_model::norm::NormText;
 use urdr_model::tree::{OpaqueReason, Tree};
 use urdr_sanitize::detect::Detectors;
 use urdr_sanitize::sanitize::Sanitizer;
-use urdr_sanitize::token::Tokenizer;
+use urdr_sanitize::token::{LongTokens, Tokenizer};
 
 use common::forms::{COMPONENT, forms};
 
@@ -60,7 +60,7 @@ fn output(text: &str, fields: BTreeMap<String, Value>) -> String {
     let text = tree::text(&message.text).tree;
     let fields = tree::fields(&message.fields).tree;
     let safe = SANITIZER.message(&message, &text, &fields, None);
-    urdr_render::message(ExternalId::from_position(0), &safe).to_string()
+    urdr_render::message(ExternalId::from_position(0), &safe, &LongTokens::default()).to_string()
 }
 
 /// The first token after `marker`.

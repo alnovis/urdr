@@ -9,7 +9,7 @@ use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
 use urdr_sanitize::report::{SafeReport, SafeValue};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
-use urdr_sanitize::token::{Token, Widths};
+use urdr_sanitize::token::{LongTokens, Token, Widths};
 
 use crate::text::{delay, duration, joined, padded, time, value, width};
 
@@ -28,6 +28,8 @@ pub struct Timeline<'a> {
     pub offset: usize,
     /// The most characters of the response.
     pub budget: usize,
+    /// The session's tokens printed with sixteen digits.
+    pub long: LongTokens,
 }
 
 /// A token that occurs in several rows (profiles.md, "Row links").
@@ -52,7 +54,7 @@ struct Section {
 }
 
 pub fn timeline(page: &Timeline) -> SafeText {
-    let mut widths = widths(page.report);
+    let mut widths = widths(page.report, &page.long);
     for link in &page.row_links {
         widths.add(&link.token);
     }
@@ -79,8 +81,8 @@ pub fn timeline(page: &Timeline) -> SafeText {
 
 /// Every token of the report, so each is written at the width of this
 /// response.
-fn widths(report: &SafeReport) -> Widths {
-    let mut widths = Widths::default();
+fn widths(report: &SafeReport, long: &LongTokens) -> Widths {
+    let mut widths = Widths::with_long(long.clone());
     let mut add = |v: &SafeValue| match v {
         SafeValue::Token(token) => widths.add(token),
         SafeValue::Text { pieces, .. } => {

@@ -20,6 +20,19 @@ pub enum AppError {
     KeyFromUser {
         profile: ConfigText,
     },
+    /// A token given to a profile without `key_category`.
+    KeyAsWritten {
+        profile: ConfigText,
+    },
+    /// A token of another category than the profile's `key_category`.
+    TokenCategory {
+        profile: ConfigText,
+        category: ConfigText,
+    },
+    /// A token this session issued and no longer holds.
+    TokenGone,
+    /// A token this session did not issue.
+    TokenUnknown,
     KeyFormat {
         profile: ConfigText,
         format: ConfigText,
@@ -181,7 +194,25 @@ impl AppError {
             AppError::KeyFromUser { profile } => safe_format!(
                 "profile ",
                 SafeText::from(profile.clone()),
-                " has a sensitive key (key_category), which urdr takes only from the user; asking the user for it comes in a later version"
+                " has a sensitive key (key_category), which urdr takes only as a token from this session's output or from the user; asking the user for it comes in a later version"
+            ),
+            AppError::KeyAsWritten { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " takes its key as written, not as a token"
+            ),
+            AppError::TokenCategory { profile, category } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " takes a ",
+                SafeText::from(category.clone()),
+                " token as its key"
+            ),
+            AppError::TokenGone => SafeText::literal(
+                "the token is no longer held by this session; rerun the timeline that showed it",
+            ),
+            AppError::TokenUnknown => SafeText::literal(
+                "the token was not issued in this session (another epoch, another session, or a typo); take it from this session's output",
             ),
             AppError::KeyFormat {
                 profile,
