@@ -29,6 +29,17 @@ pub enum AppError {
         profile: ConfigText,
         category: ConfigText,
     },
+    /// A key the user gave that does not pass the category's detector, or
+    /// whose canonical form does not match the profile's key.
+    KeyFromUserFormat {
+        profile: ConfigText,
+        format: ConfigText,
+    },
+    /// A profile keyed by a credential category: asked only on a server
+    /// page, which local mode does not have yet.
+    KeyNotLocal {
+        profile: ConfigText,
+    },
     /// A token this session issued and no longer holds.
     TokenGone,
     /// A token this session did not issue.
@@ -207,6 +218,17 @@ impl AppError {
                 " takes a ",
                 SafeText::from(category.clone()),
                 " token as its key"
+            ),
+            AppError::KeyFromUserFormat { profile, format } => safe_format!(
+                "the value the user gave does not match the format of profile ",
+                SafeText::from(profile.clone()),
+                ": ",
+                SafeText::from(format.clone())
+            ),
+            AppError::KeyNotLocal { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " takes its key through a page of the server, which comes in a later version; it is not available in local mode"
             ),
             AppError::TokenGone => SafeText::literal(
                 "the token is no longer held by this session; rerun the timeline that showed it",

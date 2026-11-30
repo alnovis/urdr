@@ -5,18 +5,26 @@
 //! Depends on `urdr-app`. Must not depend on `urdr-engine`, `urdr-source` or
 //! `urdr-sanitize` directly.
 
-use std::sync::Arc;
+mod ask;
+
+use std::sync::{Arc, Mutex};
 
 use jiff::Timestamp;
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::{InputResponses as ToolInputResponses, RequestState};
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
+use rmcp::model::{
+    CallToolResponse, CallToolResult, ContentBlock, Implementation, InputResponses,
+    ServerCapabilities, ServerConfig,
+};
 use rmcp::service::RequestContext;
 use rmcp::transport::stdio;
-use rmcp::{RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
+use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use urdr_app::{App, AppError, MessagesRequest, SafeText, TimelineRequest, parse_time};
+
+use crate::ask::{Asked, Pending};
 
 /// The server instructions (mcp.md, "Server instructions").
 pub const INSTRUCTIONS: &str = "\
@@ -59,6 +67,8 @@ fn answer(result: Result<SafeText, AppError>) -> Answer {
 #[derive(Clone)]
 pub struct Server {
     app: Arc<App>,
+    /// Key requests waiting for the client to call again.
+    pending: Arc<Mutex<Pending>>,
     tool_router: ToolRouter<Self>,
 }
 
@@ -113,6 +123,7 @@ impl Server {
     pub fn new(app: App) -> Self {
         Server {
             app: Arc::new(app),
+            pending: Arc::new(Mutex::new(Pending::default())),
             tool_router: Self::tool_router(),
         }
     }
@@ -156,61 +167,17 @@ impl Server {
         &self,
         Parameters(p): Parameters<TimelineParams>,
         context: RequestContext<RoleServer>,
-    ) -> Answer {
-        if let Some(handle) = &p.handle {
-            let fetch_args = [&p.profile, &p.key, &p.source, &p.from, &p.to, &p.filter];
-            if fetch_args.iter().any(|arg| arg.is_some()) {
-                return answer(Err(AppError::Call {
-                    reason: "timeline takes either profile, key and source, or handle and offset, not both",
-                }));
-            }
-            return answer(self.app.timeline_page(handle, p.offset.unwrap_or(0)));
-        }
-        let (Some(profile), Some(source)) = (&p.profile, &p.source) else {
-            return answer(Err(AppError::Call {
-                reason: "timeline needs profile and source (see the profiles and sources tools), or a handle",
-            }));
-        };
-        if p.offset.is_some() {
-            return answer(Err(AppError::Call {
-                reason: "offset goes with handle",
-            }));
-        }
-        let filter = match &p.filter {
-            Some(text) => match text.split_once('=') {
-                Some(pair) => Some(pair),
-                None => {
-                    return answer(Err(AppError::Call {
-                        reason: "filter takes GROUP=VALUE, such as till=7",
-                    }));
-                }
-            },
-            None => None,
-        };
-        let window = (
-            p.from.as_deref().map(|t| parse_time("from", t)).transpose(),
-            p.to.as_deref().map(|t| parse_time("to", t)).transpose(),
-        );
-        let (from, to) = match window {
-            (Ok(from), Ok(to)) => (from, to),
-            (Err(e), _) | (_, Err(e)) => return answer(Err(e)),
-        };
-        let request = TimelineRequest {
-            profile,
-            key: p.key.as_deref().unwrap_or_default(),
-            source,
-            from,
-            to,
-            now: Timestamp::now(),
-            filter,
-        };
+        RequestState(state): RequestState,
+        ToolInputResponses(responses): ToolInputResponses,
+    ) -> Result<CallToolResponse, ErrorData> {
         // A cancelled request drops the fetch with this future and frees
         // the source; the client does not wait for the answer.
-        tokio::select! {
+        let cancelled = context.ct.clone();
+        Ok(tokio::select! {
             biased;
-            () = context.ct.cancelled() => answer(Err(AppError::Call { reason: "the call was cancelled" })),
-            page = self.app.timeline(&request) => answer(page),
-        }
+            () = cancelled.cancelled() => respond(answer(Err(AppError::Call { reason: "the call was cancelled" }))),
+            reply = self.timeline_reply(p, &context, state, responses) => reply,
+        })
     }
 
     #[tool(
@@ -246,6 +213,103 @@ impl Server {
     async fn message(&self, Parameters(p): Parameters<MessageParams>) -> Answer {
         answer(self.app.message(&p.handle, &p.id))
     }
+}
+
+impl Server {
+    /// `timeline` without the watch for cancellation.
+    async fn timeline_reply(
+        &self,
+        p: TimelineParams,
+        context: &RequestContext<RoleServer>,
+        state: Option<String>,
+        responses: Option<InputResponses>,
+    ) -> CallToolResponse {
+        if let Some(handle) = &p.handle {
+            let fetch_args = [&p.profile, &p.key, &p.source, &p.from, &p.to, &p.filter];
+            if fetch_args.iter().any(|arg| arg.is_some()) {
+                return refuse(AppError::Call {
+                    reason: "timeline takes either profile, key and source, or handle and offset, not both",
+                });
+            }
+            return respond(answer(
+                self.app.timeline_page(handle, p.offset.unwrap_or(0)),
+            ));
+        }
+        let (Some(profile), Some(source)) = (&p.profile, &p.source) else {
+            return refuse(AppError::Call {
+                reason: "timeline needs profile and source (see the profiles and sources tools), or a handle",
+            });
+        };
+        if p.offset.is_some() {
+            return refuse(AppError::Call {
+                reason: "offset goes with handle",
+            });
+        }
+        let filter = match &p.filter {
+            Some(text) => match text.split_once('=') {
+                Some(pair) => Some(pair),
+                None => {
+                    return refuse(AppError::Call {
+                        reason: "filter takes GROUP=VALUE, such as till=7",
+                    });
+                }
+            },
+            None => None,
+        };
+        let window = (
+            p.from.as_deref().map(|t| parse_time("from", t)).transpose(),
+            p.to.as_deref().map(|t| parse_time("to", t)).transpose(),
+        );
+        let (from, to) = match window {
+            (Ok(from), Ok(to)) => (from, to),
+            (Err(e), _) | (_, Err(e)) => return refuse(e),
+        };
+        // A sensitive key comes from the user, as a token of the session.
+        let token;
+        let key = match &p.key {
+            Some(key) => key.as_str(),
+            None => match self.app.asked_key(profile) {
+                Err(e) => return refuse(e),
+                Ok(None) => "",
+                Ok(Some(category)) => {
+                    let asked =
+                        ask::ask(&self.pending, profile, &category, context, state, responses);
+                    match asked.await {
+                        Err(e) => return refuse(e),
+                        Ok(Asked::Input(input)) => return input.into(),
+                        Ok(Asked::Value(value)) => match self.app.key_token(profile, &value) {
+                            Ok(issued) => {
+                                token = issued;
+                                token.as_str()
+                            }
+                            Err(e) => return refuse(e),
+                        },
+                    }
+                }
+            },
+        };
+        let request = TimelineRequest {
+            profile,
+            key,
+            source,
+            from,
+            to,
+            now: Timestamp::now(),
+            filter,
+        };
+        respond(answer(self.app.timeline(&request).await))
+    }
+}
+
+fn respond(answer: Answer) -> CallToolResponse {
+    match answer {
+        Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]).into(),
+        Err(text) => CallToolResult::error(vec![ContentBlock::text(text)]).into(),
+    }
+}
+
+fn refuse(error: AppError) -> CallToolResponse {
+    respond(answer(Err(error)))
 }
 
 #[tool_handler(router = self.tool_router)]

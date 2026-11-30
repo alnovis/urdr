@@ -481,6 +481,69 @@ impl App {
         Ok((key, shown))
     }
 
+    /// The category to ask the user for when `profile` is called without a
+    /// key: None for a profile that takes its key as written. A credential
+    /// category is refused, since only a server page may ask for it.
+    pub fn asked_key(&self, profile: &str) -> Result<Option<String>, AppError> {
+        let catalog = &self.shared.catalog;
+        let (name, profile) =
+            catalog
+                .profiles
+                .get_key_value(profile)
+                .ok_or_else(|| AppError::UnknownProfile {
+                    known: catalog.profiles.keys().cloned().collect(),
+                })?;
+        let Some(category) = &profile.key_category else {
+            return Ok(None);
+        };
+        match catalog.config.class_of(category) {
+            Some(Class::Contact) => Ok(Some(category.to_string())),
+            _ => Err(AppError::KeyNotLocal {
+                profile: name.clone(),
+            }),
+        }
+    }
+
+    /// The token of a key the user gave for `profile`: it must pass the
+    /// category's detector, and its canonical form, the one tokens are made
+    /// from, must match the profile's key. The value goes nowhere else; the
+    /// token joins the session's map, so the timeline takes it as its key.
+    pub fn key_token(&self, profile: &str, value: &str) -> Result<String, AppError> {
+        let catalog = &self.shared.catalog;
+        let (name, profile) =
+            catalog
+                .profiles
+                .get_key_value(profile)
+                .ok_or_else(|| AppError::UnknownProfile {
+                    known: catalog.profiles.keys().cloned().collect(),
+                })?;
+        let Some(category) = &profile.key_category else {
+            return Err(AppError::KeyAsWritten {
+                profile: name.clone(),
+            });
+        };
+        let refused = || AppError::KeyFromUserFormat {
+            profile: name.clone(),
+            format: profile.key.clone(),
+        };
+        let given = NormText::new(value);
+        if self.shared.detectors.detects(category, &given) == Some(false) {
+            return Err(refused());
+        }
+        let canonical = self.shared.detectors.canonical_for(category, &given);
+        let format = pattern::compile(&profile.key).map_err(|_| AppError::ProfileConfig {
+            profile: name.clone(),
+        })?;
+        if SafeText::checked_key(&NormText::new(&canonical), &format).is_none() {
+            return Err(refused());
+        }
+        let tokens = &self.shared.tokens;
+        let token = tokens.token(category, &canonical);
+        let mut widths = Widths::with_long(tokens.long_tokens());
+        widths.add(&token);
+        Ok(widths.text(&token).to_string())
+    }
+
     /// The configured sources as the model sees them: no url, no auth.
     pub fn sources(&self) -> SafeText {
         crate::listing::sources(&self.shared.catalog)

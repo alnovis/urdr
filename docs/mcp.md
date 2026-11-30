@@ -92,21 +92,36 @@ class of the category (obfuscation.md, "Configuration"):
   tool error say so.
 - On the team server: always URL mode, the same page as `token`.
 
-The key is canonicalized by its category before the HMAC, so the header shows
-it as the same token its occurrences get in the messages (`key <phone:...>`),
-and the model can refer to it later.
+The dialog says `urdr needs the phone for profile customers. urdr does not
+pass it to the model.`: a statement about urdr, true whatever the client does
+with the value. The answer must pass the category's detector; its canonical
+form, the one tokens are made from, must match the profile's `key` (with a
+`key_category` the key describes that form), and is turned into a token at
+once: the header shows it (`key <phone:...>`), it is the same token its
+occurrences get in the messages, it joins the session's token map, and the
+timeline runs with it as its key. The value reaches no tool result and no
+log: urdr keeps `rmcp` at `warn` whatever `URDR_LOG` says, since `rmcp`
+traces every message of the client.
 
 The server looks at the declared `elicitation` capability and at the answer:
 a client may declare the capability and still decline every request without a
-dialog. No capability, `decline` or `cancel` give an error that says what to
-do: locally, write the key in the chat (the value then reaches the model
-provider, threat-model.md, "Friction") or run `urd timeline` in a terminal;
-on the team server, open the `token` page.
+dialog. Without form elicitation: `this client cannot ask the user (no form
+elicitation); run urd timeline in a terminal`. On `decline`: `the client
+declined the key request (some clients decline without asking); run urd
+timeline in a terminal`. On `cancel`: `the key request was cancelled; call
+timeline again or run urd timeline in a terminal`. The model never passes
+the value itself; on the team server the way out is the `token` page.
 
 How the request is delivered depends on the negotiated protocol version: up
 to 2025-11-25 the server sends an elicitation request inside `tools/call`
 and waits; from 2026-07-28 the tool returns `InputRequiredResult` and the
-client repeats the call with the answer. `rmcp` 3.12 supports both.
+client repeats the call with the answer. `requestState` comes back from the
+client and is untrusted, so it holds only a random nonce; the profile it was
+asked for stays on the server. A nonce is good once, for that profile and for
+ten minutes, and a session has at most 16 open: `the key request expired;
+call timeline again`, `the answer belongs to a key request for another
+profile; call timeline again`. The nonce proves the answer belongs to a
+request urdr sent, not that a person gave it (threat-model.md, "Friction").
 
 At profile load the example key is run through the built-in detectors; if it
 is detected and `key_category` is not set, a warning is printed.

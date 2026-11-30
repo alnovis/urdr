@@ -1709,6 +1709,7 @@ dependencies = [
  "tracing",
  "unicode-general-category",
  "unicode-normalization",
+ "url",
  "uuid",
 ]
 
@@ -2576,6 +2577,7 @@ dependencies = [
 name = "urdr-mcp"
 version = "0.1.0"
 dependencies = [
+ "getrandom 0.4.3",
  "insta",
  "jiff 1.0.3",
  "rmcp",

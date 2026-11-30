@@ -113,6 +113,22 @@ class = "contact"
 }
 
 #[test]
+fn a_sensitive_key_describes_the_canonical_form() {
+    // The user writes the number as they like; urdr searches by its E.164
+    // form, so that is the form the key must describe.
+    let written = "key = '^\\+49 [0-9 ]+$'\nexample = \"+49 30 1234567\"\nkey_category = \"phone\"";
+    assert_eq!(
+        run("", written).problems,
+        [
+            "key_category: example '+49 30 1234567' in canonical form '+49301234567' does not match key ^\\+49 [0-9 ]+$; for a key_category the key describes the canonical form"
+        ]
+    );
+    let canonical =
+        "key = '^\\+[0-9]{10,15}$'\nexample = \"+49301234567\"\nkey_category = \"phone\"";
+    assert!(run("", canonical).problems.is_empty());
+}
+
+#[test]
 fn a_phone_example_must_canonicalize() {
     // With a region the example must parse; without one a national number
     // gives a digit string, which is only a warning.

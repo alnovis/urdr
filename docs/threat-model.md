@@ -133,10 +133,18 @@ stops a determined agent.
   (Claude Code has `Elicitation` and `ElicitationResult` hooks), or read a URL
   of URL mode from the client's MCP logs. Still, every guess costs either a
   dialog the person sees or a change to the client's config.
-- Without elicitation the person may write the key in the chat. The value
-  then reaches the model provider once; urdr still never repeats it in output.
-  `urd timeline` in a terminal asks for the key with echo off and keeps it
-  out of the conversation entirely.
+- From protocol 2026-07-28 the answer comes back with the client's repeated
+  call, bound by a one-time nonce to the request and its profile. The nonce
+  proves the answer belongs to a request urdr sent, not that a person gave
+  it: a client the agent controls can answer by itself, as with the hooks
+  above.
+- In form mode the value passes through the client; whether it reaches the
+  model's context depends on the client and its hooks, not on urdr. urdr
+  promises only its own part: it never passes the value to the model.
+- The model cannot give the value instead: a profile with `key_category`
+  takes a token of this session or the person's answer, nothing else.
+  Without elicitation, `urd timeline` in a terminal asks for the key with
+  echo off and keeps it out of the conversation entirely.
 - Shipped deny rules for clients, for example Claude Code:
   `Bash(urd reveal:*)`, `Read(~/.config/urdr/**)`.
 

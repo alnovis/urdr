@@ -31,7 +31,10 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
     };
     let example = NormText::new(&profile.example);
     match &profile.key_category {
-        Some(category) => key_category(config, &detectors, category, &example, &mut checked),
+        Some(category) => {
+            key_category(config, &detectors, category, &example, &mut checked);
+            canonical_example(&detectors, profile, category, &example, &mut checked);
+        }
         None => {
             // An opaque match says nothing about sensitivity, and opaque is
             // no key category, so it is not suggested.
@@ -180,6 +183,30 @@ fn key_category(
     if config.class_of(category) == Some(Class::Credential) {
         checked.warnings.push(format!(
             "key_category: '{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
+        ));
+    }
+}
+
+/// For a key_category the key describes the canonical form, the one a key
+/// the user gives is turned into: the example must match it in that form.
+fn canonical_example(
+    detectors: &Detectors,
+    profile: &Profile,
+    category: &str,
+    example: &NormText,
+    checked: &mut Checked,
+) {
+    let Ok(format) = pattern::compile(&profile.key) else {
+        return;
+    };
+    let canonical = detectors.canonical_for(category, example);
+    let whole = format
+        .find(&canonical)
+        .is_some_and(|m| m.start() == 0 && m.end() == canonical.len());
+    if !whole {
+        checked.problems.push(format!(
+            "key_category: example '{example}' in canonical form '{canonical}' does not match key {}; for a key_category the key describes the canonical form",
+            profile.key
         ));
     }
 }

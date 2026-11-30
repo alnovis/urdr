@@ -11,6 +11,7 @@ authors.workspace = true
 repository.workspace = true
 
 [dependencies]
+getrandom.workspace = true
 jiff.workspace = true
 rmcp.workspace = true
 schemars.workspace = true

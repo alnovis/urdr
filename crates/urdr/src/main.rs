@@ -138,14 +138,17 @@ enum ProfileCommand {
 fn logs() {
     let mut filter = tracing_subscriber::EnvFilter::try_from_env("URDR_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
-    // The HTTP stack logs requests at debug and trace; whatever URDR_LOG
-    // says, it stays at warn, so headers never reach the logs.
+    // The HTTP stack logs requests at debug and trace, and rmcp every
+    // message of the client, a key the user gave included; whatever
+    // URDR_LOG says, they stay at warn, so neither headers nor values
+    // reach the logs.
     for directive in [
         "reqwest=warn",
         "hyper=warn",
         "hyper_util=warn",
         "h2=warn",
         "rustls=warn",
+        "rmcp=warn",
     ] {
         filter = filter.add_directive(directive.parse().expect("a fixed directive"));
     }

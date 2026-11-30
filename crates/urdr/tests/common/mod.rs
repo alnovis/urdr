@@ -3,6 +3,7 @@
 #![allow(dead_code, reason = "each test binary uses a part of these")]
 
 pub mod forms;
+pub mod mcp;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

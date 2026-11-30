@@ -4,18 +4,15 @@
 
 mod common;
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::mcp::Session;
 use common::{root, scratch};
 use serde_json::{Value, json};
-
-const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A config directory with the store profile and `sources`.
 fn config(name: &str, sources: &str) -> PathBuf {
@@ -38,132 +35,9 @@ fn file_source() -> String {
     )
 }
 
-/// A `urd mcp` process; `lines` gets every line of its stdout.
-struct Session {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    lines: Receiver<String>,
-    seen: Vec<String>,
-    next_id: i64,
-}
-
-impl Session {
-    fn start(config: &Path, log: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_urd"))
-            .args(["--config-dir", config.to_str().unwrap(), "mcp"])
-            .env("HOME", config)
-            .env("XDG_CONFIG_HOME", config)
-            .env("URDR_LOG", log)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, lines) = channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if tx.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-        let stdin = child.stdin.take();
-        let mut session = Session {
-            child,
-            stdin,
-            lines,
-            seen: Vec::new(),
-            next_id: 1,
-        };
-        let init = session.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": { "name": "urdr-test", "version": "0" }
-            }),
-        );
-        assert_eq!(init["result"]["serverInfo"]["name"], "urdr", "{init}");
-        let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
-        assert!(instructions.starts_with("urdr prepares logs"), "{init}");
-        session.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
-        session
-    }
-
-    fn send(&mut self, message: &Value) {
-        let stdin = self.stdin.as_mut().unwrap();
-        writeln!(stdin, "{message}").unwrap();
-        stdin.flush().unwrap();
-    }
-
-    fn next_line(&mut self, wait: Duration) -> Option<Value> {
-        let line = self.lines.recv_timeout(wait).ok()?;
-        self.seen.push(line.clone());
-        Some(serde_json::from_str(&line).unwrap_or(Value::Null))
-    }
-
-    /// Sends a request with a fresh id and returns that id.
-    fn ask(&mut self, method: &str, params: Value) -> i64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
-        id
-    }
-
-    /// The response with `id`, skipping other messages.
-    fn answer(&mut self, id: i64) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let message = self
-                .next_line(left)
-                .unwrap_or_else(|| panic!("no response to request {id}"));
-            if message["id"] == id {
-                return message;
-            }
-        }
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.ask(method, params);
-        self.answer(id)
-    }
-
-    /// A tool's result text and whether it is an error.
-    fn call(&mut self, tool: &str, arguments: Value) -> (String, bool) {
-        let response = self.request(
-            "tools/call",
-            json!({ "name": tool, "arguments": arguments }),
-        );
-        let result = &response["result"];
-        let text = result["content"][0]["text"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{tool}: {response}"))
-            .to_owned();
-        (text, result["isError"] == true)
-    }
-
-    /// Closes stdin, waits for the exit, and returns every stdout line.
-    fn finish(mut self) -> Vec<String> {
-        drop(self.stdin.take());
-        while self.next_line(Duration::from_secs(5)).is_some() {}
-        for _ in 0..100 {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                assert!(status.success(), "urd mcp exited with {status}");
-                return self.seen;
-            }
-            thread::sleep(Duration::from_millis(50));
-        }
-        self.child.kill().unwrap();
-        panic!("urd mcp did not exit after stdin closed");
-    }
-}
-
 #[test]
 fn five_read_only_tools_and_only_timeline_reaches_out() {
-    let mut session = Session::start(&config("tools", &file_source()), "warn");
+    let mut session = Session::start(&config("tools", &file_source()), "warn", json!({}));
     let listed = session.request("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().unwrap();
     let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
@@ -185,7 +59,7 @@ fn five_read_only_tools_and_only_timeline_reaches_out() {
 
 #[test]
 fn a_timeline_and_its_messages_over_the_channel_with_trace_logs() {
-    let mut session = Session::start(&config("timeline", &file_source()), "trace");
+    let mut session = Session::start(&config("timeline", &file_source()), "trace", json!({}));
     let (sources, failed) = session.call("sources", json!({}));
     assert!(!failed);
     assert_eq!(sources, "app: file");
@@ -231,7 +105,7 @@ fn a_timeline_and_its_messages_over_the_channel_with_trace_logs() {
         "timeline takes either profile, key and source, or handle and offset, not both"
     );
 
-    for line in session.finish() {
+    for line in session.finish().0 {
         let message: Value =
             serde_json::from_str(&line).unwrap_or_else(|_| panic!("not JSON on stdout: {line}"));
         assert_eq!(message["jsonrpc"], "2.0", "{line}");
@@ -279,7 +153,7 @@ fn a_cancelled_timeline_frees_its_source_and_gets_no_answer() {
     let sources = format!(
         "[source.remote]\ntype = \"http\"\nurl = \"http://127.0.0.1:{port}\"\nquery = \"logql\"\nmap = \".hits[]\"\n\n[source.remote.request]\npath = \"/search\"\nparams = {{ query = \"{{query}}\", start = \"{{from}}\", end = \"{{to}}\" }}\n"
     );
-    let mut session = Session::start(&config("cancel", &sources), "warn");
+    let mut session = Session::start(&config("cancel", &sources), "warn", json!({}));
     let arguments = json!({
         "profile": "store",
         "key": "1042",
@@ -309,7 +183,7 @@ fn a_cancelled_timeline_frees_its_source_and_gets_no_answer() {
         "the cancelled call still held the source: {:?}",
         started.elapsed()
     );
-    let lines = session.finish();
+    let (lines, _) = session.finish();
     assert!(
         !lines
             .iter()
