@@ -1,0 +1,35 @@
+# Engines for the preset tests
+
+Every preset is tested against its real engine (docs/sources.md, "Testing
+presets"). The engines run in Kubernetes from these kustomize manifests: in
+k3d on the CI runner, and on any k3s node for local runs. Everything lives
+in the namespace `urdr-engines`; storage is `emptyDir`, so every deployment
+starts clean.
+
+| Engine | NodePort | Test variable |
+|---|---|---|
+| Loki | 31000 | `URDR_ENGINE_LOKI_URL` |
+
+`overlays/ci` and `overlays/local` are the entry points; they hold what
+differs between the CI runner and a local node, nothing yet. Image versions
+are pinned in `base/kustomization.yaml` (`images:`).
+
+## Local run
+
+The kubeconfig comes from `KUBECONFIG` in the environment (a shell or an
+`.envrc`, both outside the repository).
+
+```sh
+kubectl apply -k deploy/engines/overlays/local
+kubectl -n urdr-engines wait --for=condition=available deploy --all --timeout=5m
+URDR_ENGINE_LOKI_URL=http://<node address>:31000 \
+  cargo test -p urdr-source --test engines -- --ignored loki
+```
+
+The engines outlive a run, so every test adds a suffix unique to the run to
+its keys and labels, and data of earlier runs never meets the expectations.
+The tests reach the engines over plain http on a private address, so their
+sources set `transport = "private-network"`. Run with `--ignored` but
+without the variable, a test fails and points here.
+
+`kubectl delete namespace urdr-engines` removes everything.
