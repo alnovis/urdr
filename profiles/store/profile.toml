@@ -16,7 +16,6 @@ required = ["seq"]
 create = "origin"
 backfill = ["till"]
 filters = ["till"]
-filter_search = { till = { prefix = "{key}_{till}_" } }
 
 [types]
 seq = "int"

@@ -938,8 +938,8 @@ mod tests {
                 1,
             )
             .replacen(
-                r#"filter_search = { till = { prefix = "{key}_{till}_" } }"#,
-                r#"filter_search = { till = { field = "till.no", equals = "{tll}" } }"#,
+                r#"filters = ["till"]"#,
+                "filters = [\"till\"]\nfilter_search = { till = { field = \"till.no\", equals = \"{tll}\" } }",
                 1,
             );
         assert_eq!(
@@ -965,7 +965,9 @@ mod tests {
             ]
         );
         assert_eq!(
-            problems(&with("filters = []")),
+            problems(&with(
+                "filters = []\nfilter_search = { till = { prefix = \"{key}_{till}_\" } }"
+            )),
             ["row.filter_search.till: 'till' is not in row.filters"]
         );
     }

@@ -124,21 +124,45 @@ till kept`); a column default (`till unknown`) tells them apart in the
 table. An event no row took goes too when it names another value. The
 services section and the message count still cover the whole fetch.
 
+Without `filter_search` the filter works in the core only: the fetch is
+whole, binding sees every row and marks `(ambiguous)` where it should, and
+the rows of other values go afterwards. The fetch is no smaller; a
+narrower window keeps it under `max_messages`, and the refusal says so.
+
 `row.filter_search` narrows the fetch for a filter: its terms, with the key
 and the value put in, replace the profile's `search`, since a backend joins
-terms with OR and adding them would widen the fetch. The value goes in its
-canonical form, so a log that pads numbers with zeros (`1042_007_418`) is
-not found by `1042_7_`; narrowing assumes values are logged without leading
-zeros. Its price: messages without the pattern are not fetched at all, and
-among them are often the ones looked for, a rejection logged with the
-receipt number but not the till. The header says so (`fetch narrowed by
-filter till = 7 to messages containing '1042_7_'; messages without it are
-not shown, ...`), and `urd profile check` warns for every rule that binds
-without the group -- by other groups, by time (`follows`) or by expansion
-value -- whose events narrowing will lose. It cannot see whether a
-message's text carries the pattern in another form (`tillId: 7` is not
-`1042_7_`): an origin rule may lose its rows under the filter, which only a
-run shows.
+terms with OR and adding them would widen the fetch. It is correct only
+when every message that belongs to the filtered rows carries its pattern.
+Otherwise narrowing breaks binding twice over. Messages without the pattern
+are not fetched, and among them are often the ones looked for: a rejection
+logged with the receipt number but not the till. And the rows of other
+values are not fetched either, so an event that binds without the group no
+longer meets the rows it competed with: a rejection of till 3, receipt
+418, bound by the receipt alone, attaches to till 7's receipt 418 with no
+`(ambiguous)`, where the whole fetch would have marked it. The value goes
+in its canonical form too, so a log that pads numbers with zeros
+(`1042_007_418`) is not found by `1042_7_`.
+
+So the store example above has no `filter_search`: its origins write the
+till as `tillId: 7`, not `1042_7_`, and a narrowed run would find no row at
+all. A profile whose every message carries the till in one form can use it:
+
+```toml
+[row]
+filters = ["till"]
+filter_search = { till = { prefix = "{key}_{till}_" } }
+# every message logs "1042_7_418": the order, the dedup, the ledger
+```
+
+A narrowed fetch says so in the header (`fetch narrowed by filter till = 7
+to messages containing '1042_7_'; messages without it are not shown,
+...`), and `urd profile check` warns for every rule that binds without the
+group -- by other groups, by time (`follows`) or by expansion value:
+`filter_search on till drops competing rows; events of rule 5
+(ledger-etl), bound without till, may be lost or attached without
+(ambiguous)`. It cannot see whether a message's text carries the pattern
+in another form (`tillId: 7` is not `1042_7_`): an origin rule may lose
+its rows under the filter, which only a run shows.
 
 Several filters can come later without a backend limit in the way: the
 core can apply them all with AND, and a fetch narrows by one of them that
@@ -217,7 +241,6 @@ required = ["seq"]
 create = "origin"
 backfill = ["till"]
 filters = ["till"]
-filter_search = { till = { prefix = "{key}_{till}_" } }
 
 [types]
 seq = "int"

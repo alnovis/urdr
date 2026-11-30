@@ -1,6 +1,8 @@
 //! Row filters as a client sees them: the core keeps a till's rows, a
-//! filter_search narrows the fetch and says what it leaves out, and a
-//! filter is checked against the profile before anything is fetched.
+//! filter_search (added here; the store profile has none, since its origins
+//! do not carry the pattern) narrows the fetch and says what it leaves
+//! out, and a filter is checked against the profile before anything is
+//! fetched.
 
 use std::path::{Path, PathBuf};
 
@@ -21,9 +23,15 @@ fn root() -> PathBuf {
 }
 
 fn store() -> String {
-    let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
-    assert!(store.contains(NARROWING));
-    store
+    std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap()
+}
+
+/// The store profile with the till filter pushed into the fetch.
+fn narrowing_store() -> String {
+    let filters = r#"filters = ["till"]"#;
+    let store = store();
+    assert!(store.contains(filters) && !store.contains("filter_search"));
+    store.replacen(filters, &format!("{filters}\n{NARROWING}"), 1)
 }
 
 /// The store fixture and one more order whose till was not logged.
@@ -85,8 +93,7 @@ fn report(page: &str) -> String {
 #[test]
 fn the_core_keeps_a_tills_rows_and_those_without_a_till() {
     run(async {
-        let profile = store().replace(NARROWING, "");
-        let mut app = file_app(&profile);
+        let mut app = file_app(&store());
         let seven = app
             .timeline(&request("app", Some(("till", "7"))))
             .await
@@ -161,7 +168,7 @@ fn a_narrowed_fetch_asks_for_the_pattern_and_names_what_it_drops() {
         let source = format!(
             "[source.remote]\ntype = \"http\"\nurl = \"http://127.0.0.1:{port}\"\nquery = \"lucene\"\nmap = \".hits[]\"\n\n[source.remote.request]\npath = \"/search\"\nparams = {{ q = \"{{query}}\" }}\n"
         );
-        let mut app = app(&source, &store());
+        let mut app = app(&source, &narrowing_store());
         let page = app
             .timeline(&request("remote", Some(("till", "7"))))
             .await
@@ -182,18 +189,26 @@ fn a_narrowed_fetch_asks_for_the_pattern_and_names_what_it_drops() {
 
 #[test]
 fn profile_check_names_the_rules_narrowing_loses() {
-    let profile = Profile::from_toml(&store()).unwrap();
+    let profile = Profile::from_toml(&narrowing_store()).unwrap();
     let checked = check(&Config::default(), &profile);
     let lost: Vec<&String> = checked
         .warnings
         .iter()
-        .filter(|w| w.starts_with("filter_search for till"))
+        .filter(|w| w.starts_with("filter_search on till"))
         .collect();
     assert!(
-        lost.iter().any(|w| w.ends_with(
-            "rule 5 (ledger-etl) binds without till and its events will not be fetched under that filter"
-        )),
+        lost.contains(&&"filter_search on till drops competing rows; events of rule 5 (ledger-etl), bound without till, may be lost or attached without (ambiguous)".to_string()),
         "{lost:?}"
     );
     assert_eq!(lost.len(), 3, "{lost:?}");
+    // The store profile as shipped has no narrowing, so no such warning.
+    let shipped = check(&Config::default(), &Profile::from_toml(&store()).unwrap());
+    assert!(
+        !shipped
+            .warnings
+            .iter()
+            .any(|w| w.starts_with("filter_search")),
+        "{:?}",
+        shipped.warnings
+    );
 }
