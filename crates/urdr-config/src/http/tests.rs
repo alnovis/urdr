@@ -124,6 +124,28 @@ fn credentials_need_https_except_to_localhost() {
 }
 
 #[test]
+fn a_url_carries_no_user_query_or_fragment() {
+    let problem = "source logs-qa: url takes no user, query or fragment; parameters go in request.params, credentials in auth";
+    for url in [
+        "https://user:pass@logs.example",
+        "https://logs.example?api_key=x",
+        "https://logs.example/base?api-version=2",
+        "https://logs.example#x",
+    ] {
+        let text = with(
+            r#"url = "https://logs.example""#,
+            &format!("url = \"{url}\""),
+        );
+        assert_eq!(problems(&text), [problem], "{url}");
+    }
+    let with_path = with(
+        r#"url = "https://logs.example""#,
+        r#"url = "https://logs.example:9000/base""#,
+    );
+    assert!(problems(&with_path).is_empty());
+}
+
+#[test]
 fn the_request_must_carry_the_key_in_its_language() {
     let sql = with(r#"query = "lucene""#, r#"query = "sql""#);
     assert_eq!(

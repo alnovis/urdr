@@ -173,6 +173,43 @@ fn refused_requests_exit_with_1_and_a_broken_catalog_with_2() {
 }
 
 /// A copy of the store's golden directory under target/.
+#[test]
+fn sources_exit_with_0_when_all_pass_1_when_one_fails_2_on_a_name() {
+    let dir = catalog();
+    let dir = dir.to_str().unwrap();
+    let listed = urd(&["--config-dir", dir, "sources"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", text(&listed.stderr));
+    assert!(text(&listed.stdout).starts_with("app: file\n"));
+    let checked = urd(&["--config-dir", dir, "sources", "app", "--check"]);
+    assert_eq!(checked.status.code(), Some(0));
+    assert!(text(&checked.stdout).contains("  check: ok in "));
+    let unknown = urd(&["--config-dir", dir, "sources", "nope"]);
+    assert_eq!(unknown.status.code(), Some(2));
+    assert_eq!(
+        text(&unknown.stderr),
+        "error: unknown source; sources: app\n"
+    );
+
+    // A source whose secrets are not set fails the listing, by name only.
+    let broken = scratch().join("sources-missing");
+    std::fs::create_dir_all(broken.join("sources")).unwrap();
+    std::fs::write(
+        broken.join("sources/qa.toml"),
+        concat!(
+            "[source.qa]\ntype = \"http\"\nurl = \"https://logs.example\"\n",
+            "query = \"lucene\"\nmap = \".hits[]\"\nauth = { kind = \"basic\" }\n",
+            "request = { path = \"/search\", params = { q = \"{query}\" } }\n",
+        ),
+    )
+    .unwrap();
+    let missing = urd(&["--config-dir", broken.to_str().unwrap(), "sources"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert!(
+        text(&missing.stdout)
+            .contains("auth basic: URDR_SOURCE_QA_USER missing, URDR_SOURCE_QA_PASSWORD missing")
+    );
+}
+
 fn golden_copy() -> PathBuf {
     let dir = scratch().join("golden").join("store");
     std::fs::create_dir_all(&dir).unwrap();

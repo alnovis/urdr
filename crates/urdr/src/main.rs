@@ -9,6 +9,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use urdr_app::golden::{self, GoldenError, Layout};
+use urdr_app::sources::Probe;
 use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_time};
 use urdr_config::catalog::Catalog;
 use urdr_config::config::{Config, ConfigError};
@@ -50,6 +51,20 @@ enum Command {
     Profile {
         #[command(subcommand)]
         command: ProfileCommand,
+    },
+    /// The configured sources and what each needs: secrets by name, never
+    /// their values. Exits 1 when one of them fails.
+    Sources {
+        /// Only this source.
+        name: Option<String>,
+        /// Also send each source one request that matches nothing:
+        /// connection, TLS, auth and the shape of its answer.
+        #[arg(long)]
+        check: bool,
+        /// With a source name: send the profile's example key over the last
+        /// hour and count what the map makes of the messages.
+        #[arg(long, requires = "name", requires = "check")]
+        profile: Option<String>,
     },
 }
 
@@ -157,6 +172,11 @@ fn main() -> ExitCode {
         Command::Profile {
             command: ProfileCommand::Test { dir: test, update },
         } => profile_test(dir, &test, update),
+        Command::Sources {
+            name,
+            check,
+            profile,
+        } => sources(dir, name.as_deref(), check, profile.as_deref()),
     }
 }
 
@@ -197,6 +217,39 @@ fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
         eprintln!("{e}");
         ExitCode::from(2)
     })
+}
+
+/// 0 when every source passes, 1 when one fails, 2 when the config or a
+/// name is wrong.
+fn sources(dir: Option<&Path>, name: Option<&str>, check: bool, profile: Option<&str>) -> ExitCode {
+    let run = || -> Result<ExitCode, ExitCode> {
+        let dir = config_dir(dir)?;
+        let catalog = Catalog::load(&dir, &urdr_app::presets()).map_err(|problems| {
+            for problem in problems {
+                eprintln!("{problem}");
+            }
+            ExitCode::from(2)
+        })?;
+        let probe = match (check, profile) {
+            (_, Some(profile)) => Probe::Data { profile },
+            (true, None) => Probe::Connection,
+            (false, None) => Probe::None,
+        };
+        let report = block_on(urdr_app::sources::sources(&catalog, name, probe, |var| {
+            std::env::var(var).ok()
+        }))
+        .map_err(|e| {
+            eprintln!("error: {}", e.text());
+            ExitCode::from(2)
+        })?;
+        print!("{}", report.text);
+        Ok(if report.ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        })
+    };
+    run().unwrap_or_else(|code| code)
 }
 
 fn refused(error: &AppError) -> ExitCode {

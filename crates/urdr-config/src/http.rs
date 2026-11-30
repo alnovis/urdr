@@ -44,6 +44,9 @@ pub struct HttpSource {
     /// A jq expression giving the number of errors a backend reports in an
     /// answer it sends as a success.
     pub errors: Option<String>,
+    /// The preset the source named, set by the loader.
+    #[serde(skip)]
+    pub preset: Option<ConfigText>,
     /// Zone of timestamps written without one.
     #[serde(default = "utc")]
     pub tz: String,
@@ -314,6 +317,16 @@ impl HttpSource {
                 "{at}: auth over plain http is allowed only to localhost; use https"
             )),
             _ => problems.push(format!("{at}: url must start with https:// or http://")),
+        }
+        // By form, not by a list of secret names, which always misses one.
+        let authority = self
+            .url
+            .split_once("://")
+            .map_or("", |(_, rest)| rest.split('/').next().unwrap_or_default());
+        if authority.contains('@') || self.url.contains(['?', '#']) {
+            problems.push(format!(
+                "{at}: url takes no user, query or fragment; parameters go in request.params, credentials in auth"
+            ));
         }
         if !self.request.path.starts_with('/') {
             problems.push(format!("{at}: request.path must start with '/'"));

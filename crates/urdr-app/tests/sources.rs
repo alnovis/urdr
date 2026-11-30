@@ -1,0 +1,304 @@
+//! `urd sources` below the CLI: what it prints of each source, and what its
+//! probes send and report, against a server in the test.
+
+use std::path::{Path, PathBuf};
+
+use jiff::{SignedDuration, Timestamp};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use urdr_app::sources::{Probe, Report, sources};
+use urdr_config::catalog::Catalog;
+use urdr_config::preset::Presets;
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+const PROFILE: &str = r#"
+key = '^\d{1,20}$'
+example = "1042"
+search = [{ contains = "{key}" }]
+
+[row]
+identity = ["order"]
+create = "origin"
+
+[[rule]]
+service = "orders"
+match = '^Order (?P<order>\d+) placed'
+role = "origin"
+"#;
+
+fn catalog_of(sources: &str) -> Catalog {
+    let presets = urdr_app::presets();
+    Catalog::with_presets("", sources, &[("orders", PROFILE)], &presets).unwrap()
+}
+
+fn run<T>(future: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(future)
+}
+
+fn report(catalog: &Catalog, only: Option<&str>, probe: Probe<'_>, env: &[(&str, &str)]) -> Report {
+    run(sources(catalog, only, probe, |name| {
+        env.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.to_string())
+    }))
+    .unwrap()
+}
+
+/// A server for one request; yields the request's first line.
+async fn serve(status: &'static str, body: String) -> (u16, tokio::task::JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = stream.read(&mut buf).await.unwrap();
+        let response = format!(
+            "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(response.as_bytes()).await.unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        request.lines().next().unwrap_or_default().to_string()
+    });
+    (port, task)
+}
+
+fn http_source(port: u16, extra: &str) -> String {
+    format!(
+        r#"
+[source.remote]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "lucene"
+time_format = "epoch_s"
+map = ".hits[]"
+{extra}
+
+[source.remote.request]
+path = "/search"
+params = {{ q = "{{query}}", from = "{{from}}", to = "{{to}}" }}
+"#
+    )
+}
+
+/// A preset of the test, under a neutral name.
+const SEARCH_API: &str = r#"
+type = "http"
+query = "lucene"
+max_window = "7d"
+page_size = 500
+paging = { kind = "offset" }
+auth = { kind = "basic" }
+total = ".total"
+errors = ".errors | length"
+map = ".hits[]"
+
+[request]
+path = "/search"
+params = { q = "{query}", limit = "{limit}", offset = "{offset}" }
+"#;
+
+#[test]
+fn a_description_names_secrets_by_name_and_each_jq_on_its_own() {
+    let sources = r#"
+[source.qa]
+preset = "search-api"
+url = "https://logs.example"
+
+[source.broken]
+type = "http"
+url = "https://logs.example"
+query = "lucene"
+map = ".hits[] | nosuch"
+auth = { kind = "bearer" }
+request = { path = "/search", params = { q = "{query}" } }
+"#;
+    let presets = Presets::new(&[("search-api", SEARCH_API)]).unwrap();
+    let catalog = Catalog::with_presets("", sources, &[("orders", PROFILE)], &presets).unwrap();
+    let shown = report(
+        &catalog,
+        None,
+        Probe::None,
+        &[
+            ("URDR_SOURCE_QA_USER", "a-token"),
+            ("URDR_SOURCE_QA_PASSWORD", ""),
+            ("URDR_SOURCE_BROKEN_TOKEN", "secret"),
+        ],
+    );
+    let text = &shown.text;
+    assert!(!shown.ok);
+    assert!(text.contains("qa: http, preset search-api\n"), "{text}");
+    assert!(
+        text.contains("  url https://logs.example, tz UTC, query lucene\n"),
+        "{text}"
+    );
+    assert!(text.contains("  paging: offset, page_size 500\n"), "{text}");
+    // An empty variable is missing; no value is ever printed.
+    assert!(
+        text.contains("  auth basic: URDR_SOURCE_QA_USER set, URDR_SOURCE_QA_PASSWORD missing\n"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("a-token") && !text.contains("secret"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  jq: map, total, errors compile\n"),
+        "{text}"
+    );
+    // One broken map does not hide the other source.
+    assert!(
+        text.contains("  jq: map: undefined filter nosuch at line 1, column 11\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_connection_probe_asks_for_nothing_and_says_what_it_proved() {
+    run(async {
+        let (port, seen) = serve("200 OK", r#"{"hits": []}"#.into()).await;
+        let catalog = catalog_of(&http_source(port, ""));
+        let shown = sources(&catalog, Some("remote"), Probe::Connection, |_| None)
+            .await
+            .unwrap();
+        assert!(shown.ok, "{}", shown.text);
+        assert!(
+            shown
+                .text
+                .contains("(connection, auth, response shape); map not exercised on messages\n"),
+            "{}",
+            shown.text
+        );
+        let line = seen.await.unwrap();
+        assert!(line.contains("q=%22urdr-check-"), "{line}");
+        let param = |name: &str| -> i64 {
+            let at = line.find(&format!("{name}=")).unwrap() + name.len() + 1;
+            line[at..]
+                .split(['&', ' '])
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(param("to") - param("from"), 60, "the last minute");
+    });
+}
+
+#[test]
+fn a_failing_probe_names_the_step_and_the_status_only() {
+    run(async {
+        let (port, _seen) = serve("401 Unauthorized", "token xyz expired".into()).await;
+        let catalog = catalog_of(&http_source(port, ""));
+        let shown = sources(&catalog, Some("remote"), Probe::Connection, |_| None)
+            .await
+            .unwrap();
+        assert!(!shown.ok);
+        assert!(
+            shown.text.contains(
+                "  check: failed: source remote failed at the answer: status 401; check its configuration\n"
+            ),
+            "{}",
+            shown.text
+        );
+        assert!(!shown.text.contains("xyz"), "{}", shown.text);
+    });
+}
+
+#[test]
+fn a_data_probe_counts_what_the_map_made_of_real_messages() {
+    run(async {
+        let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
+        let hits = format!(
+            r#"{{"hits": [
+              {{"time": "{}", "service": "orders", "level": "info", "text": "Order 1042 placed", "fields": {{"store": "x", "till": 7}}}},
+              {{"time": "{}", "service": "orders", "text": "Order 1042 paid", "fields": {{"till": 7}}}}
+            ]}}"#,
+            at(10),
+            at(5)
+        );
+        let (port, _seen) = serve("200 OK", hits).await;
+        let catalog = catalog_of(&http_source(port, ""));
+        let shown = sources(
+            &catalog,
+            Some("remote"),
+            Probe::Data { profile: "orders" },
+            |_| None,
+        )
+        .await
+        .unwrap();
+        let text = &shown.text;
+        assert!(text.contains("  data: mapped 2 messages in "), "{text}");
+        assert!(
+            text.contains(": level set 1, fields 2 distinct keys\n"),
+            "{text}"
+        );
+        assert!(!text.contains("1042") && !text.contains("till"), "{text}");
+
+        let (port, _seen) = serve("200 OK", r#"{"hits": []}"#.into()).await;
+        let empty = catalog_of(&http_source(port, ""));
+        let shown = sources(
+            &empty,
+            Some("remote"),
+            Probe::Data { profile: "orders" },
+            |_| None,
+        )
+        .await
+        .unwrap();
+        assert!(
+            shown
+                .text
+                .contains("  data: the example key found nothing in the last hour"),
+            "{}",
+            shown.text
+        );
+    });
+}
+
+#[test]
+fn a_timeline_without_credentials_names_where_they_were_looked_for() {
+    let source = http_source(9, "auth = { kind = \"basic\" }")
+        .replace("[source.remote]", "[source.nocreds-test]")
+        .replace("[source.remote.request]", "[source.nocreds-test.request]");
+    let mut app = urdr_app::App::new(
+        catalog_of(&source),
+        urdr_sanitize::token::Tokenizer::new(b"master", [7; 8]),
+    )
+    .unwrap();
+    let request = urdr_app::TimelineRequest {
+        profile: "orders",
+        key: "1042",
+        source: "nocreds-test",
+        from: None,
+        to: None,
+        now: Timestamp::now(),
+        filter: None,
+    };
+    let error = run(app.timeline(&request)).unwrap_err().text();
+    assert_eq!(
+        error.as_str(),
+        "no credentials for source nocreds-test (URDR_SOURCE_NOCREDS_TEST_USER not set, URDR_SOURCE_NOCREDS_TEST_PASSWORD not set): see urd sources --check"
+    );
+}
+
+#[test]
+fn a_file_source_is_read_whole() {
+    let fixture = root().join("profiles/store/fixture.jsonl");
+    let catalog = catalog_of(&format!(
+        "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+        fixture.display()
+    ));
+    let shown = report(&catalog, Some("app"), Probe::Connection, &[]);
+    assert!(shown.ok);
+    assert!(shown.text.contains(", 22 messages\n"), "{}", shown.text);
+    let error = run(sources(&catalog, Some("nope"), Probe::None, |_| None))
+        .err()
+        .unwrap();
+    assert_eq!(error.text().as_str(), "unknown source; sources: app");
+}

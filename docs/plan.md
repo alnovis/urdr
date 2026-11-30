@@ -164,7 +164,12 @@ the key store of phase 5.
   `opensearch` sorts with a tie-breaker (time and `_doc`, or a point in
   time with `_shard_doc`), since cursor paging otherwise may skip
   documents unnoticed.
-- `urd sources --check`.
+- `urd sources [NAME]` (no network: secrets by name, jq per source),
+  `--check` (one request matching nothing; the map not exercised, and it
+  says so), `--check NAME --profile P` (the example key over the last hour,
+  counts only); a url takes no user, query or fragment. The missing
+  credentials error lists where it looked, so the key store of phase 5
+  adds an item to the list.
 
 Done when: acceptance checks 3 and 5 pass -- Graylog rows and Grafana frames
 through presets with no backend names in the core, and every preset against

@@ -275,9 +275,18 @@ fn a_silent_backend_times_out() {
 fn a_missing_secret_names_its_variable() {
     let config = source("https://graylog.example", "");
     let error = HttpClient::new("qa", &config, |_| None).err().unwrap();
+    assert_eq!(error.to_string(), "URDR_SOURCE_QA_TOKEN not set");
+    // Every missing variable at once; an empty one counts as missing.
+    let mut basic = source("https://graylog.example", "");
+    basic.auth = Some(Auth::Basic);
+    let error = HttpClient::new("qa", &basic, |name| {
+        (name == "URDR_SOURCE_QA_USER").then(String::new)
+    })
+    .err()
+    .unwrap();
     assert_eq!(
         error.to_string(),
-        "environment variable URDR_SOURCE_QA_TOKEN is not set"
+        "URDR_SOURCE_QA_USER not set, URDR_SOURCE_QA_PASSWORD not set"
     );
 }
 

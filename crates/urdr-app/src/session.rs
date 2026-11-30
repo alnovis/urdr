@@ -850,7 +850,7 @@ fn profile<'c>(catalog: &'c Catalog, name: &ConfigText) -> Result<&'c Profile, A
         })
 }
 
-fn random_id() -> u64 {
+pub(crate) fn random_id() -> u64 {
     let mut bytes = [0; 8];
     // Without randomness from the system no handle is safe to hand out.
     getrandom::fill(&mut bytes).expect("the system gives random bytes");
@@ -1167,7 +1167,7 @@ fn expansion_notice(source: &ConfigText, field: &ConfigText, expanded: &Expanded
 
 /// A fetch error as the step that failed, never the source's own text:
 /// fixed templates with config names and numbers.
-pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
+pub fn source_error(name: &ConfigText, error: FetchError) -> AppError {
     let failed = |step: SafeText| {
         tracing::warn!(source = %name, step = step.as_str(), "fetch failed");
         AppError::Source {
@@ -1201,11 +1201,13 @@ pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
         FetchError::File(FileError::Config { .. }) => literal("configuration"),
         FetchError::File(_) => literal("parsing a line"),
         FetchError::Http(error) => match error {
-            HttpError::Variable { name: variable } => failed(safe_format!(
-                "reading its secret: environment variable ",
-                SafeText::from(variable),
-                " is not set"
-            )),
+            HttpError::Variables { names } => {
+                tracing::warn!(source = %name, "no credentials");
+                AppError::NoCredentials {
+                    source: name.clone(),
+                    missing: names,
+                }
+            }
             HttpError::CaFile { .. } => literal("reading the CA file"),
             HttpError::Tls { reason } => {
                 failed(safe_format!("TLS setup: ", SafeText::literal(reason)))

@@ -191,8 +191,20 @@ Auth secrets come from environment variables named after the source:
 `..._USER` and `..._PASSWORD` for `basic`, the name upper-cased with `-`
 as `_`. Two sources whose names give the same variables (`graylog-qa` and
 `graylog_qa`) are refused at load: credentials of one environment must never
-reach another. A missing variable is named in the error, never its value.
-Credentials over plain `http` are allowed only to localhost.
+reach another. An empty variable counts as missing; every missing one is
+named in the error, never a value: `no credentials for source logs-qa
+(URDR_SOURCE_LOGS_QA_USER not set, URDR_SOURCE_LOGS_QA_PASSWORD not set):
+see urd sources --check`. The list says where the secrets were looked for,
+so the key store adds an item to it. Credentials over plain `http` are
+allowed only to localhost.
+
+Credentials never go into `url`, the path included; only into `auth`. The
+url takes no user, query or fragment (`url takes no user, query or
+fragment; parameters go in request.params, credentials in auth`): the form
+is refused, not a list of secret names, which always misses one (`sig`,
+`code`, `X-Amz-Signature`). A secret in the path (`/api/<token>/search`) is
+not seen by any check; it is a configuration error all the same, and
+`urd sources` prints the url whole.
 
 The client never follows a redirect: a 3xx from a log backend is a
 configuration error, and following it could hand credentials to another
@@ -379,6 +391,32 @@ the docs must say so.
 Rejected: dynamic libraries (unstable Rust ABI, `unsafe`, fragile). Deferred:
 WASM components (sandboxed, host does HTTP and keeps credentials, but a heavy
 dependency); revisit when third parties write plugins.
+
+## Checking sources
+
+`urd sources [NAME]` prints what each source is and needs, without the
+network: type and preset, url, `tz`, query language, limits (`max_requests`
+as computed), paging and page size, the auth variables by name with `set`
+or `missing`, the CA file and the number of pins, and whether each jq
+expression compiles -- every source on its own, so one broken `map` does
+not hide the others. It exits 1 when a source fails, 2 when the config or
+a name is wrong. It never prints a secret's value, what a backend said, or
+a message.
+
+`--check` sends each source one request: the last minute, a term that
+matches nothing (`urdr-check-` and random hex), the first page only, no
+retries. It proves the connection, TLS and pins, auth, the status and the
+shape of the answer, and says so honestly: `check: ok in 312 ms
+(connection, auth, response shape); map not exercised on messages`. A file
+source is read whole: `check: ok in 1 ms, 22 messages`. A failure prints
+the same fixed template as a timeline: the step and the status.
+
+`--check NAME --profile P` sends the profile's example key and search over
+the last hour, one page, and counts what the map made of the messages:
+`data: mapped 12 messages in 280 ms: level set 9, fields 4 distinct keys;
+2 outside the window`. That catches a map that reads the wrong field or
+unit on real messages, and prints no value, no field name and not the key.
+When the example finds nothing, it says that the map was not exercised.
 
 ## Testing presets
 

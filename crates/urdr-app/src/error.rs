@@ -59,6 +59,12 @@ pub enum AppError {
         max: usize,
         filters: Vec<ConfigText>,
     },
+    /// The source's secrets were looked for and not found: `missing` names
+    /// each place looked (environment variables; the key store in v1.x).
+    NoCredentials {
+        source: ConfigText,
+        missing: Vec<ConfigText>,
+    },
     /// The filter's group is none of the profile's `row.filters`.
     UnknownFilter {
         profile: ConfigText,
@@ -248,6 +254,22 @@ impl AppError {
                 "; filters: ",
                 names(filters)
             ),
+            AppError::NoCredentials { source, missing } => {
+                let mut looked = SafeText::default();
+                for (i, place) in missing.iter().enumerate() {
+                    if i > 0 {
+                        looked.push_literal(", ");
+                    }
+                    looked.push(&safe_format!(SafeText::from(place.clone()), " not set"));
+                }
+                safe_format!(
+                    "no credentials for source ",
+                    SafeText::from(source.clone()),
+                    " (",
+                    looked,
+                    "): see urd sources --check"
+                )
+            }
             AppError::FilterValue { group, kind } => safe_format!(
                 "filter ",
                 SafeText::from(group.clone()),

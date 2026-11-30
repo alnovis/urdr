@@ -424,6 +424,7 @@ mod tests {
             tz: "Asia/Tokyo".into(),
             max_messages: 10,
             max_window: None,
+            preset: None,
         })
         .unwrap();
         let found = block_on(source.fetch(&request(vec![Term::Contains("1042".into())], 10)));

@@ -11,6 +11,7 @@ pub mod error;
 pub mod golden;
 mod row_links;
 pub mod session;
+pub mod sources;
 
 pub use cache::{MAX_BYTES, MAX_HANDLES};
 pub use error::AppError;

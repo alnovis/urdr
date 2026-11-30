@@ -176,7 +176,8 @@ capped at 80 characters, service names capped. The renderer accepts only
 
 Returned as a result with `isError: true` and a text that says what to do next:
 
-- `no credentials for source graylog-dev: see urd sources --check`
+- `no credentials for source graylog-dev (URDR_SOURCE_GRAYLOG_DEV_TOKEN not
+  set): see urd sources --check` -- each place looked, by name
 - `key does not match the format of profile orders: ^\d{1,20}$ (example: 1042)`
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
 - `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`

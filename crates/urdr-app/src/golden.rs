@@ -69,6 +69,7 @@ pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenEr
         tz: "UTC".into(),
         max_messages: MAX_MESSAGES,
         max_window: None,
+        preset: None,
     };
     let window = window(&source_name, &source)
         .await?

@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::http::{HttpSource, env_prefix};
 use crate::pattern;
 use crate::preset::{self, Presets};
+use crate::text::ConfigText;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -39,6 +40,9 @@ pub struct FileSource {
     pub max_messages: usize,
     /// The widest window a request may ask for.
     pub max_window: Option<Span>,
+    /// The preset the source named, set by the loader.
+    #[serde(skip)]
+    pub preset: Option<ConfigText>,
 }
 
 fn utc() -> String {
@@ -129,6 +133,10 @@ pub fn sources_with_presets(
     let mut problems = Vec::new();
     let mut sources = BTreeMap::new();
     for (name, table) in raw.source {
+        let named = table
+            .get("preset")
+            .and_then(toml::Value::as_str)
+            .map(ConfigText::new);
         let table = match preset::apply(&name, table, presets) {
             Ok(table) => table,
             Err(found) => {
@@ -137,7 +145,11 @@ pub fn sources_with_presets(
             }
         };
         match Source::deserialize(toml::Value::Table(table)) {
-            Ok(source) => {
+            Ok(mut source) => {
+                match &mut source {
+                    Source::File(file) => file.preset = named,
+                    Source::Http(http) => http.preset = named,
+                }
                 sources.insert(name, source);
             }
             Err(e) => problems.push(format!("source {name}: {}", e.message())),

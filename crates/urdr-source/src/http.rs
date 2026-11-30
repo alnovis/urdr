@@ -30,8 +30,8 @@ use crate::{Budget, FetchError, Fetched, Notice, Request, Source, Term, within_w
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum HttpError {
-    #[error("environment variable {name} is not set")]
-    Variable { name: ConfigText },
+    #[error("{} not set", names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(" not set, "))]
+    Variables { names: Vec<ConfigText> },
     #[error("cannot read the CA file {path}")]
     CaFile { path: String },
     #[error("TLS setup failed: {reason}")]
@@ -133,9 +133,19 @@ impl HttpClient {
         config: &HttpSource,
         env: impl Fn(&str) -> Option<String>,
     ) -> Result<Self, HttpError> {
+        // Every missing variable is named at once; an empty one is missing.
+        if let Some(auth) = &config.auth {
+            let names: Vec<ConfigText> = secrets(source, auth)
+                .into_iter()
+                .filter(|name| env(name).is_none_or(|value| value.is_empty()))
+                .collect();
+            if !names.is_empty() {
+                return Err(HttpError::Variables { names });
+            }
+        }
         let var = |what: &str| {
             let name = env_name(source, what);
-            env(&name).ok_or(HttpError::Variable { name })
+            env(&name).ok_or(HttpError::Variables { names: vec![name] })
         };
         let auth = match &config.auth {
             None => None,
@@ -439,6 +449,37 @@ impl HttpFetch {
         Ok(Fetched { messages, notices })
     }
 
+    /// The first page of a request alone, mapped and cut to the window,
+    /// within `max_fetch_time`: what `urd sources --check` probes with.
+    pub async fn first_page(&self, request: &Request) -> Result<Fetched, FetchError> {
+        let after = self.client.config.max_fetch_time.0;
+        let one = async {
+            let fill = Fill {
+                terms: &request.terms,
+                key: &request.key,
+                from: request.from,
+                to: request.to,
+                offset: 0,
+                cursor: None,
+                budget: request.budget.clone(),
+            };
+            let page = self.client.page(&fill).await?;
+            let language = self.client.config.query;
+            let mut notices: Vec<Notice> = page
+                .fallbacks
+                .into_iter()
+                .map(|field| Notice::FieldAsText { field, language })
+                .collect();
+            let mapped = self.map(page.body, request.max_messages).await?;
+            let (messages, outside) = within_window(mapped.messages, request.from, request.to);
+            notices.extend(outside);
+            Ok(Fetched { messages, notices })
+        };
+        tokio::time::timeout(after, one)
+            .await
+            .unwrap_or(Err(PagingError::Deadline { after }.into()))
+    }
+
     /// `map`, and `cursor` when paging has one, over one page: jq on a
     /// whole page is CPU work, done off the runtime's threads.
     async fn map(&self, body: Vec<u8>, room: usize) -> Result<Mapped, MapError> {
@@ -509,6 +550,26 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
         .parse()
         .ok()?;
     Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
+}
+
+/// The environment variables a source's auth reads.
+pub fn secrets(source: &str, auth: &Auth) -> Vec<ConfigText> {
+    let parts: &[&str] = match auth {
+        Auth::Basic => &["USER", "PASSWORD"],
+        Auth::Bearer | Auth::Header { .. } | Auth::Cookie { .. } => &["TOKEN"],
+    };
+    parts.iter().map(|what| env_name(source, what)).collect()
+}
+
+/// The certificates of a CA file, as `ca` names it.
+pub fn ca_certificates(path: &std::path::Path) -> Result<Vec<CertificateDer<'static>>, HttpError> {
+    let failed = || HttpError::CaFile {
+        path: path.display().to_string(),
+    };
+    CertificateDer::pem_file_iter(path)
+        .map_err(|_| failed())?
+        .map(|cert| cert.map_err(|_| failed()))
+        .collect()
 }
 
 fn sensitive(text: &str) -> Result<HeaderValue, HttpError> {
@@ -634,16 +695,9 @@ fn tls(config: &HttpSource) -> Result<rustls::ClientConfig, HttpError> {
         let _ = roots.add(cert);
     }
     if let Some(path) = &config.ca {
-        let shown = path.display().to_string();
-        let certs = CertificateDer::pem_file_iter(path).map_err(|_| HttpError::CaFile {
-            path: shown.clone(),
-        })?;
-        for cert in certs {
-            let cert = cert.map_err(|_| HttpError::CaFile {
-                path: shown.clone(),
-            })?;
+        for cert in ca_certificates(path)? {
             roots.add(cert).map_err(|_| HttpError::CaFile {
-                path: shown.clone(),
+                path: path.display().to_string(),
             })?;
         }
     }
