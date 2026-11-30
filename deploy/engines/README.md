@@ -52,3 +52,11 @@ hold only test data and are reached on a private address or the runner's
 localhost. The tests use the same values.
 
 `kubectl delete namespace urdr-engines` removes everything.
+
+## Seeding a fixture
+
+`cargo xtask seed-loki --url http://<node address>:31000 --fixture
+profiles/store/fixture.jsonl` pushes a fixture to Loki, moved to now and
+under a label of its own run, and prints the selector and window to ask
+with. The end-to-end check in Claude Code uses it (docs/e2e.md), and so
+does the Engines workflow.
