@@ -7,7 +7,7 @@ Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `sources` | -- | Configured sources: name, type, retention, max window |
+| `sources` | -- | Configured sources: name, type, retention (when set), max window; never the url or auth, which would hand internal host names to the model provider |
 | `profiles` | -- | Profiles: name, description, key format (regex + example), `key_category`, filters, links |
 | `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?`; or `handle`, `offset` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle`. With `handle` and `offset`, the same report again from the cache, rows from `offset` |
 | `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
@@ -193,7 +193,10 @@ Returned as a result with `isError: true` and a text that says what to do next:
   -- the step, never the backend's own error text
 
 Zero messages is not an error: it is a normal result with a hint about the
-window (ingestion time, not data time) and the source's retention.
+window (ingestion time, not data time). A window that starts before the
+source's `retention` has a notice saying so (sources.md, "Limits"); without
+a `retention` in the config, the hint adds that the source may not keep
+messages this old.
 
 ## Time
 

@@ -341,6 +341,17 @@ fn no_preset_weakens_the_transport() {
 }
 
 #[test]
+fn no_preset_sets_a_retention() {
+    let presets = all();
+    for name in presets.names() {
+        assert!(
+            !presets.get(name).unwrap().contains_key("retention"),
+            "{name} sets a retention; it belongs to an installation, not a backend"
+        );
+    }
+}
+
+#[test]
 fn no_parameter_shadows_a_source_field() {
     const FIELDS: &[&str] = &[
         "type",
@@ -356,6 +367,7 @@ fn no_parameter_shadows_a_source_field() {
         "max_page_bytes",
         "max_messages",
         "max_window",
+        "retention",
         "auth",
         "ca",
         "pins",

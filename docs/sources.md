@@ -120,6 +120,13 @@ The header says what happened, one `notice:` line:
   HTTP presets set one, since a month of a production backend is what the
   limits are there to stop. It shortens the default window: no window means
   the last `min(24h, max_window)`. A window the caller set wider is refused.
+- `retention` per source (`30d`), optional: how long the installation keeps
+  messages, as its administrator says. Presets never set it, since it
+  belongs to an installation, not a backend. It is a hint, never a refusal:
+  urdr cannot check it (indices rotate by size, policies change), so a
+  window that starts before now minus `retention` is fetched as usual and
+  gets `notice: window starts before the retention of source qa (30d);
+  older messages may be gone`. The `sources` tool shows it when set.
 - Request timeout per HTTP source.
 - `expand.max_values` is at most 1000: every value goes into a query.
 

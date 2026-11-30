@@ -290,7 +290,11 @@ fn no_messages_is_a_result_with_a_hint() {
     quiet.to = Some(at("2026-11-24T11:00:00Z"));
     let page = text(app.timeline_now(&quiet));
     assert!(page.contains(" | 0 messages"), "{page}");
-    assert!(page.ends_with("check the source's retention."), "{page}");
+    assert!(
+        page.ends_with("not the time in the data. The source may not keep messages this old."),
+        "{page}"
+    );
+    assert!(!page.contains("notice: window starts before"), "{page}");
 }
 
 #[test]
@@ -436,6 +440,32 @@ fn max_window_shortens_the_default_and_refuses_a_wider_one() {
     assert_eq!(
         text(app.timeline_now(&request("store", "1042"))),
         "error: window 30m is wider than max_window 10m of source app; narrow it"
+    );
+}
+
+#[test]
+fn a_window_older_than_the_retention_is_fetched_with_a_notice() {
+    // The window starts at 10:00, now is 12:00.
+    let mut app = app_with_source("retention = \"1h\"\n");
+    let page = text(app.timeline_now(&request("store", "1042")));
+    assert!(page.contains(" | 19 messages"), "{page}");
+    assert!(
+        page.contains("\nnotice: window starts before the retention of source app (1h); older messages may be gone"),
+        "{page}"
+    );
+
+    let mut app = app_with_source("retention = \"3h\"\n");
+    let page = text(app.timeline_now(&request("store", "1042")));
+    assert!(!page.contains("retention"), "{page}");
+
+    let mut quiet = request("store", "1042");
+    quiet.from = Some(at("2026-11-24T10:00:00Z"));
+    quiet.to = Some(at("2026-11-24T11:00:00Z"));
+    let page = text(app.timeline_now(&quiet));
+    assert!(page.contains("(3h); older messages may be gone"), "{page}");
+    assert!(
+        page.ends_with("not the time in the data."),
+        "a known retention needs no general guess: {page}"
     );
 }
 

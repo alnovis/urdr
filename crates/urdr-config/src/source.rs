@@ -40,6 +40,8 @@ pub struct FileSource {
     pub max_messages: usize,
     /// The widest window a request may ask for.
     pub max_window: Option<Span>,
+    /// How long the source keeps messages, as its administrator says.
+    pub retention: Option<Span>,
     /// The preset the source named, set by the loader.
     #[serde(skip)]
     pub preset: Option<ConfigText>,
@@ -68,6 +70,13 @@ impl Source {
         match self {
             Source::File(file) => file.max_window,
             Source::Http(http) => http.max_window,
+        }
+    }
+
+    pub fn retention(&self) -> Option<Span> {
+        match self {
+            Source::File(file) => file.retention,
+            Source::Http(http) => http.retention,
         }
     }
 }
@@ -288,12 +297,18 @@ mod tests {
         let sources = sources_from_toml(file).unwrap();
         assert_eq!(sources["a"].max_messages(), MAX_MESSAGES);
         assert_eq!(sources["a"].max_window(), None);
-        let limited = format!("{file}max_messages = 500\nmax_window = \"7d\"\n");
+        assert_eq!(sources["a"].retention(), None);
+        let limited =
+            format!("{file}max_messages = 500\nmax_window = \"7d\"\nretention = \"30d\"\n");
         let sources = sources_from_toml(&limited).unwrap();
         assert_eq!(sources["a"].max_messages(), 500);
         assert_eq!(
             sources["a"].max_window(),
             Some(Span(Duration::from_secs(7 * 86_400)))
+        );
+        assert_eq!(
+            sources["a"].retention(),
+            Some(Span(Duration::from_secs(30 * 86_400)))
         );
         assert_eq!(
             problems(&format!("{file}max_messages = 0\n")),

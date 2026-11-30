@@ -60,6 +60,8 @@ pub struct HttpSource {
     #[serde(default = "crate::source::default_max_messages")]
     pub max_messages: usize,
     pub max_window: Option<Span>,
+    /// How long the source keeps messages, as its administrator says.
+    pub retention: Option<Span>,
     pub auth: Option<Auth>,
     /// A CA bundle (PEM) trusted in addition to the system roots, for a
     /// private CA or a self-signed server certificate.

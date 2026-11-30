@@ -439,6 +439,7 @@ mod tests {
             tz: "Asia/Tokyo".into(),
             max_messages: 10,
             max_window: None,
+            retention: None,
             preset: None,
         })
         .unwrap();

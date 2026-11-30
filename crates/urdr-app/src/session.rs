@@ -95,6 +95,10 @@ struct Analysis {
     filter: Option<RowFilter>,
     /// The filter's `filter_search` replaced the profile's search.
     narrowed: bool,
+    /// The source's retention, as its config says.
+    retention: Option<SignedDuration>,
+    /// The retention, when the window starts before it.
+    before_retention: Option<SignedDuration>,
 }
 
 /// A row filter of a request, checked against the profile: a group of
@@ -437,6 +441,16 @@ impl App {
             max_window,
             source_name,
         )?;
+        // A hint, never a refusal: the backend may keep more than it says.
+        let retention = source
+            .retention()
+            .map(|span| SignedDuration::try_from(span.0).unwrap_or(SignedDuration::MAX));
+        let before_retention = retention.filter(|kept| {
+            request
+                .now
+                .checked_sub(*kept)
+                .is_ok_and(|oldest| window.0 < oldest)
+        });
         let client = match source {
             SourceConfig::Http(config) => Some(self.client(source_name, config)?),
             SourceConfig::File(_) => None,
@@ -480,6 +494,8 @@ impl App {
             expansion,
             filter,
             narrowed: narrowed.is_some(),
+            retention,
+            before_retention,
         };
         let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
             .await
@@ -508,6 +524,8 @@ impl App {
             expansion,
             filter,
             narrowed,
+            retention,
+            before_retention,
         } = analysis;
         let profile = shared
             .catalog
@@ -675,11 +693,24 @@ impl App {
                 expansion_notice(&source_name, &expand.field, expanded)
             );
         }
+        if let Some(kept) = before_retention {
+            header = safe_format!(
+                header,
+                "\nnotice: window starts before the retention of source ",
+                SafeText::from(source_name.clone()),
+                " (",
+                crate::error::span(kept),
+                "); older messages may be gone"
+            );
+        }
         if safe.is_empty() {
             header = safe_format!(
                 header,
-                "\n\nNo messages in the window. The window is the time a message reached the source, not the time in the data; check the source's retention."
+                "\n\nNo messages in the window. The window is the time a message reached the source, not the time in the data."
             );
+            if retention.is_none() {
+                header = safe_format!(header, " The source may not keep messages this old.");
+            }
         }
         let bytes = safe
             .iter()

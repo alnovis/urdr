@@ -100,7 +100,7 @@ pub enum AppError {
 
 /// A length as days, hours, minutes and seconds, the units that are not
 /// zero: `7d`, `1d 12h`, `45m`.
-fn span(length: SignedDuration) -> SafeText {
+pub(crate) fn span(length: SignedDuration) -> SafeText {
     let mut left = length.as_secs().max(0).unsigned_abs();
     let mut out = SafeText::default();
     for (unit, size) in [("d", 86_400), ("h", 3_600), ("m", 60), ("s", 1)] {
