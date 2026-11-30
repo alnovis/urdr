@@ -180,16 +180,20 @@ fn a_systemd_credential_gives_the_master() {
 #[test]
 fn processes_starting_together_agree_on_one_master() {
     let store = Memory::down(ABSENT);
-    let config = dir("master-race");
-    let masters: Vec<[u8; 32]> = std::thread::scope(|scope| {
-        let runs: Vec<_> = (0..8)
-            .map(|_| {
-                let config = config.clone();
-                let store = store.clone();
-                scope.spawn(move || secrets(&store, None, &[]).master(&config).unwrap().0)
-            })
-            .collect();
-        runs.into_iter().map(|run| run.join().unwrap()).collect()
-    });
-    assert!(masters.windows(2).all(|pair| pair[0] == pair[1]));
+    // Many rounds: a reader that comes between making the file and filling
+    // it shows up only now and then.
+    for round in 0..200 {
+        let config = dir(&format!("master-race-{round}"));
+        let masters: Vec<[u8; 32]> = std::thread::scope(|scope| {
+            let runs: Vec<_> = (0..8)
+                .map(|_| {
+                    let config = config.clone();
+                    let store = store.clone();
+                    scope.spawn(move || secrets(&store, None, &[]).master(&config).unwrap().0)
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        assert!(masters.windows(2).all(|pair| pair[0] == pair[1]));
+    }
 }

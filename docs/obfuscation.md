@@ -133,7 +133,9 @@ Made when first needed, under a lock on `.master.lock` in the config
 directory: the process takes the lock, looks again, and makes one only if
 no place holds one yet, so two processes started together (the MCP server
 and a CLI command) agree on it. It goes into the key store, or into the
-file with mode 0600 when there is no store. A store that is there but
+file with mode 0600 when there is no store; the file is written aside and
+renamed into place, so a process reading it without the lock never sees
+it half written. A store that is there but
 refuses (a denied keychain prompt, a locked keyring) may hold the master,
 so none is made elsewhere: urd refuses until the store answers, since a
 second master would leave every earlier token unrevealable. For the same

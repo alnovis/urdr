@@ -18,9 +18,11 @@ use urdr_source::http::secrets;
 /// The name of the master secret in the key store and among systemd
 /// credentials; source secrets go by their environment variable names.
 pub const MASTER: &str = "URDR_MASTER";
-/// The file of the master secret, and its lock, in the config directory.
+/// The file of the master secret, its lock, and where it is written before
+/// it is renamed into place, in the config directory.
 const MASTER_FILE: &str = "master";
 const MASTER_LOCK: &str = ".master.lock";
+const MASTER_ASIDE: &str = ".master.tmp";
 
 /// Why the key store cannot answer, as a fixed text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -225,8 +227,13 @@ impl Secrets {
             Err(StoreError::Refused(reason)) => return Err(MasterError::StoreRefused(reason)),
             Err(StoreError::Absent(_)) => {}
         }
+        // Written whole aside and renamed into place: a reader without the
+        // lock sees no file or a full one, never an empty one.
         let path = dir.join(MASTER_FILE);
-        write_private(&path, &text).map_err(|_| MasterError::Io(path.clone()))?;
+        let aside = dir.join(MASTER_ASIDE);
+        let _ = std::fs::remove_file(&aside);
+        write_private(&aside, &text).map_err(|_| MasterError::Io(aside.clone()))?;
+        std::fs::rename(&aside, &path).map_err(|_| MasterError::Io(path.clone()))?;
         Ok((master, MasterSource::File { created: true }))
     }
 
@@ -395,13 +402,15 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(path)?;
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 #[cfg(not(unix))]
 fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(text.as_bytes())
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 fn hex(bytes: &[u8]) -> String {
