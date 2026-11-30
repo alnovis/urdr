@@ -9,7 +9,13 @@ outcome = "note"
 label = "stored"
 "#;
 
+/// The profile `head` with a description, so a test sees only its own
+/// findings.
 fn run(config: &str, head: &str) -> Checked {
+    run_bare(config, &format!("description = \"a test profile\"\n{head}"))
+}
+
+fn run_bare(config: &str, head: &str) -> Checked {
     let config = Config::from_toml(config).unwrap();
     let profile = Profile::from_toml(&format!("{head}\n{RULES}")).unwrap();
     check(&config, &profile)
@@ -24,6 +30,16 @@ fn a_plain_profile_has_nothing_to_say() {
     assert_eq!(
         run("", "key = '^[0-9]+$'\nexample = \"1042\""),
         Checked::default()
+    );
+}
+
+#[test]
+fn a_profile_without_a_description_is_a_warning() {
+    let checked = run_bare("", "key = '^[0-9]+$'\nexample = \"1042\"");
+    assert!(checked.problems.is_empty());
+    assert_eq!(
+        checked.warnings,
+        ["no description; the model chooses profiles by it"]
     );
 }
 

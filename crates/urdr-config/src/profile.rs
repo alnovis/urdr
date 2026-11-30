@@ -16,13 +16,17 @@ use crate::text::{self, ConfigText};
 
 /// The key itself, which every template may use and which never needs a type.
 const KEY: &str = "key";
+/// A profile's description, in characters: one or two sentences.
+pub const MAX_DESCRIPTION: usize = 200;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Profile {
     pub key: ConfigText,
     pub example: ConfigText,
-    pub key_category: Option<String>,
+    pub key_category: Option<ConfigText>,
+    /// One line for the model choosing a profile (the `profiles` tool).
+    pub description: Option<ConfigText>,
     #[serde(default)]
     pub search: Vec<Search>,
     pub expand: Option<Expand>,
@@ -636,6 +640,14 @@ impl Profile {
                 problems.push(format!("{place}: {problem}"));
             }
         }
+        // Read at the start of every analysis, once per profile.
+        if let Some(description) = &self.description {
+            if description.contains('\n') || description.chars().count() > MAX_DESCRIPTION {
+                problems.push(format!(
+                    "description: one line of at most {MAX_DESCRIPTION} characters"
+                ));
+            }
+        }
         problems
     }
 
@@ -647,6 +659,9 @@ impl Profile {
             .map(|s| ("stages".to_string(), s.as_str()))
             .collect();
         printed.push(("key".to_string(), self.key.as_str()));
+        if let Some(description) = &self.description {
+            printed.push(("description".to_string(), description.as_str()));
+        }
         // A filter's search is named in the header of a narrowed fetch.
         for (group, search) in &self.row.filter_search {
             let at = format!("row.filter_search.{group}");
@@ -1067,6 +1082,32 @@ mod tests {
                 &"rule 3 category: holds a control, bidi or zero-width character".to_string()
             ),
             "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_description_is_one_printable_line_of_at_most_200_characters() {
+        let without: Vec<String> = store_profile()
+            .lines()
+            .filter(|line| !line.starts_with("description = "))
+            .map(str::to_string)
+            .collect();
+        let without = without.join("\n");
+        let with =
+            |description: &str| problems(&format!("description = '''{description}'''\n{without}"));
+        assert!(with("receipts of a store, from the till to the ledger").is_empty());
+        let long = "x".repeat(MAX_DESCRIPTION + 1);
+        let limit = "description: one line of at most 200 characters".to_string();
+        assert!(with(&long).contains(&limit), "{:?}", with(&long));
+        assert!(with("one\ntwo").contains(&limit));
+        assert!(
+            with("mentions <phone:3fa91c0e7b2d>")
+                .contains(&"description: holds text that reads as a token or <key>".to_string())
+        );
+        assert!(
+            with("tab\u{202E}x").contains(
+                &"description: holds a control, bidi or zero-width character".to_string()
+            )
         );
     }
 

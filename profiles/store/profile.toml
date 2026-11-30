@@ -1,3 +1,4 @@
+description = "receipts of one store, from the till through deduplication to the ledger"
 key = '^\d{1,20}$'
 example = "1042"
 search = [{ contains = "{key}" }, { prefix = "{key}_" }]

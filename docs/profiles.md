@@ -15,6 +15,7 @@ frozen (see "Validation").
 
 | Mechanism | Config | Notes |
 |---|---|---|
+| Description | `description`, one line of at most 200 characters | What the profile is for, as the `profiles` tool shows it; the model chooses a profile by it. Checked at load like every text printed as written (no hidden characters, nothing that reads as a token); `urd profile check` warns when it is missing |
 | Key | `key` (regex), `example` (required), `key_category` | The example is shown by `profiles`, validated by `urd profile check`, and run through detectors at load. `key_category` names the category of a sensitive key: the key is then canonicalized by it, shown as a token and asked from a person, never taken from the model (mcp.md, "Sensitive keys") |
 | Row origin | rule with `role = "origin"`; `fields` are extra regexes, first match anywhere in the text | A message that starts a row of the trace |
 | Values from fields | `fields.<group> = { field, match }`; `root` on a rule | A group takes the value of a normalized field, or of a path into decoded JSON, instead of a regex over the text; an optional `match` with one group cuts it. A path names one value: no `*` or `[]`. JSON inside the text has no name of its own: `root`, one plain name, names the first JSON in the text, and paths into it start with that name |
@@ -223,6 +224,7 @@ Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
 receipt number within a till.
 
 ```toml
+description = "receipts of one store, from the till through deduplication to the ledger"
 key = '^\d{1,20}$'
 example = "1042"
 search = [{ contains = "{key}" }, { prefix = "{key}_" }]
@@ -412,7 +414,8 @@ This is where outside users come in, so it gets its own tooling:
     `connection`, `secret`; a config category with a group `value` checks
     its checksum); with a canonical form of E.164 and `phone_region` set,
     the example must parse as a phone number of the region.
-  - Warnings: a `credential` key category cannot start locally until v1.x;
+  - Warnings: no `description` (the model chooses profiles by it); a
+    `credential` key category cannot start locally until v1.x;
     an E.164 example without a country code and no `phone_region` gives a
     digit-string token; an example the detectors recognize without
     `key_category` (opaque aside); built-in categories turned off;

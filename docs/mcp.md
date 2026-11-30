@@ -8,7 +8,7 @@ Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 | Tool | Parameters | Returns |
 |---|---|---|
 | `sources` | -- | Configured sources: name, type, retention (when set), max window; never the url or auth, which would hand internal host names to the model provider |
-| `profiles` | -- | Profiles: name, description, key format (regex + example), `key_category`, filters, links |
+| `profiles` | -- | Profiles: name, description, key format (regex + example), filters, link targets. A sensitive key shows how it is asked instead of an example: `key: phone, asked from the user by the client; call timeline without key`, or for a `credential` category `key: card, not available in local mode` |
 | `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?`; or `handle`, `offset` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle`. With `handle` and `offset`, the same report again from the cache, rows from `offset` |
 | `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
 | `message` | `handle`, `id` | One message in full: text and allowed fields |

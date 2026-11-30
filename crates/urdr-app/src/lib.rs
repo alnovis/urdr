@@ -9,6 +9,7 @@ mod cache;
 pub mod check;
 pub mod error;
 pub mod golden;
+mod listing;
 mod row_links;
 pub mod session;
 pub mod sources;

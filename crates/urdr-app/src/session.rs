@@ -414,6 +414,16 @@ impl App {
         Ok(Arc::clone(slot.get().expect("set above")))
     }
 
+    /// The configured sources as the model sees them: no url, no auth.
+    pub fn sources(&self) -> SafeText {
+        crate::listing::sources(&self.shared.catalog)
+    }
+
+    /// The configured profiles: what each is for and how to call it.
+    pub fn profiles(&self) -> SafeText {
+        crate::listing::profiles(&self.shared.catalog)
+    }
+
     pub async fn timeline(&self, request: &TimelineRequest<'_>) -> Result<SafeText, AppError> {
         let handle = self.open(request).await?;
         self.timeline_page(&handle, 0)
@@ -967,7 +977,7 @@ fn link_targets(catalog: &Catalog, profile: &Profile) -> BTreeMap<String, LinkTa
         .filter_map(|link| {
             let target = catalog.profiles.get(link.profile.as_str())?;
             let key = pattern::compile(&target.key).ok()?;
-            let category = target.key_category.clone();
+            let category = target.key_category.as_deref().map(str::to_string);
             Some((link.profile.to_string(), LinkTarget { key, category }))
         })
         .collect()

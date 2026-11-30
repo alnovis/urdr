@@ -71,6 +71,11 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
             .warnings
             .push("text: \"full\" has no effect: config.toml sets \"rules-only\"".into());
     }
+    if profile.description.is_none() {
+        checked
+            .warnings
+            .push("no description; the model chooses profiles by it".into());
+    }
     narrowing(profile, &mut checked);
     checked
 }
