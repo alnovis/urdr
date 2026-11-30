@@ -11,6 +11,7 @@ pub mod error;
 pub mod golden;
 mod listing;
 mod row_links;
+pub mod secrets;
 pub mod session;
 pub mod sources;
 
