@@ -320,13 +320,25 @@ one`. The answer becomes a token as in MCP; the `rerun:` line has no
 `--key` for such a profile, and the next command asks again, since a token
 means nothing in another process.
 
+`urd reveal <token> --epoch <epoch>` takes the request of the output that
+showed the token, as its `rerun:` line has it, and fetches those messages
+again (obfuscation.md, "Revealing"). A token passed as the key of a
+profile, such as a phone token from a row link, is revealed in the output
+where it first appeared, with that output's profile and request: the
+process of `urd reveal` holds no map of tokens a session was given, and
+the key's own messages are where its value is.
+
 Every command reads the config directory given by `--config-dir` (by default
 `urdr` in `$XDG_CONFIG_HOME`, else in `~/.config`) and is its own process,
 with its own epoch: tokens compare only within one output, and a handle
 means nothing to the next command. So `urd messages` and `urd message` take
 the arguments of `urd timeline` (`--profile`, `--key`, `--source`, `--from`,
-`--to`) and fetch again. After the page, `urd timeline` prints the command
-to go on with, the window explicit:
+`--to`) and fetch again. Before the page, `urd messages` and `urd message`
+print the epoch of their own process, as the `timeline` header has it
+(`epoch 7c41a2d9e0b35f18 | tokens 1`): the page itself is the one the MCP
+tool returns, and without the line the tokens on it could not be revealed.
+After the page, `urd timeline` prints the command to go on with, the
+window explicit:
 
 ```
 rerun: urd messages --profile orders --key 1042 --source graylog-dev --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 312

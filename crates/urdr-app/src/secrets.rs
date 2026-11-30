@@ -129,6 +129,17 @@ pub enum MasterError {
 }
 
 impl MasterError {
+    /// A fixed short reason, for the header of output whose tokens cannot
+    /// be revealed.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            MasterError::StoreRefused(_) => "key store refused",
+            MasterError::Permissions(_) => "master file open to others",
+            MasterError::Corrupt(_) => "master secret corrupt",
+            MasterError::Io(_) => "master file unusable",
+        }
+    }
+
     pub fn text(&self) -> String {
         match self {
             MasterError::StoreRefused(reason) => format!(

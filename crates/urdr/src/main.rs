@@ -3,6 +3,7 @@
 //!
 //! Depends on `urdr-app`, `urdr-mcp` and `urdr-config`.
 
+mod reveal;
 mod store;
 
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use urdr_app::golden::{self, GoldenError, Layout};
-use urdr_app::secrets;
+use urdr_app::secrets::{self, MasterSource};
 use urdr_app::sources::Probe;
 use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_time};
 use urdr_config::catalog::Catalog;
@@ -51,6 +52,10 @@ enum Command {
         #[command(flatten)]
         request: RequestArgs,
     },
+    /// The value behind a token, shown at the terminal only: fetches the
+    /// messages of the output that showed it again (obfuscation.md,
+    /// "Revealing").
+    Reveal(RevealArgs),
     /// Tools for profile authors.
     Profile {
         #[command(subcommand)]
@@ -137,6 +142,25 @@ struct RequestArgs {
 }
 
 #[derive(Args)]
+struct RevealArgs {
+    /// The token as the output shows it, <category:hex>.
+    token: String,
+    /// The epoch in the header of that output.
+    #[arg(long)]
+    epoch: String,
+    /// The token scheme version in that header; this urd's when left out.
+    #[arg(long)]
+    tokens: Option<u32>,
+    /// Also reveal a credential: card, iban, jwt, bearer, connection,
+    /// secret, opaque, and config categories not of class contact.
+    #[arg(long)]
+    credential: bool,
+    /// The request of that output, as its rerun line has it.
+    #[command(flatten)]
+    request: RequestArgs,
+}
+
+#[derive(Args)]
 struct Filters {
     /// Messages of a row, r<N>.
     #[arg(long)]
@@ -209,6 +233,7 @@ fn main() -> ExitCode {
         Command::Timeline { request } => timeline(dir, &request),
         Command::Messages { request, filters } => messages(dir, &request, &filters),
         Command::Message { id, request } => message(dir, &request, &id),
+        Command::Reveal(args) => reveal::reveal(dir, &args),
         Command::Profile {
             command:
                 ProfileCommand::Check {
@@ -345,11 +370,36 @@ fn catalog(dir: &Path) -> Result<Catalog, ExitCode> {
 
 fn app(explicit: Option<&Path>) -> Result<App, ExitCode> {
     let dir = config_dir(explicit)?;
-    let app = App::for_process(catalog(&dir)?).map_err(|e| {
+    let catalog = catalog(&dir)?;
+    let secrets = store::secrets();
+    let master = match secrets.master(&dir) {
+        Ok((master, from)) => {
+            note_master_file(&dir, from);
+            Ok(master)
+        }
+        Err(e) => {
+            eprintln!(
+                "warning: tokens of this run cannot be revealed: {}",
+                e.text()
+            );
+            Err(e.reason())
+        }
+    };
+    let app = App::for_process(catalog, master).map_err(|e| {
         eprintln!("{e}");
         ExitCode::from(2)
     })?;
-    Ok(app.with_secrets(Arc::new(store::secrets())))
+    Ok(app.with_secrets(Arc::new(secrets)))
+}
+
+/// A master in a file is the fallback of a host without a key store.
+fn note_master_file(dir: &Path, from: MasterSource) {
+    if let MasterSource::File { .. } = from {
+        eprintln!(
+            "note: the master secret is in {}, not in a key store",
+            dir.join("master").display()
+        );
+    }
 }
 
 /// 0 when every source passes, 1 when one fails, 2 when the config or a
@@ -512,7 +562,7 @@ fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> Exi
                 limit: filters.limit,
             })
             .map_err(|e| refused(&e))?;
-        println!("{cards}");
+        println!("{}\n{cards}", app.epoch_line());
         Ok(())
     };
     run().err().unwrap_or(ExitCode::SUCCESS)
@@ -524,7 +574,7 @@ fn message(dir: Option<&Path>, request: &RequestArgs, id: &str) -> ExitCode {
         let mut app = app(dir)?;
         let handle = open(&mut app, request)?;
         let card = app.message(&handle, id).map_err(|e| refused(&e))?;
-        println!("{card}");
+        println!("{}\n{card}", app.epoch_line());
         Ok(())
     };
     run().err().unwrap_or(ExitCode::SUCCESS)

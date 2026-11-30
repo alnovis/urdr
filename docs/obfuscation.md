@@ -92,7 +92,8 @@ epoch_key = HMAC-SHA256(master, epoch_id)
   overlap, a fixed priority decides the label: built-ins in a documented order,
   then config categories in file order.
 - **Epochs.** By default each process draws a random `epoch_id` at start; it
-  is printed in the `timeline` header (`epoch 7c41a2d9e0b35f18`). Tokens are
+  is printed in the `timeline` header (`epoch 7c41a2d9e0b35f18`), and in the
+  CLI also before a page of `urd messages` and `urd message`. Tokens are
   stable within a process (every handle) and differ across processes, so the
   provider cannot link one value across conversations. Without the master
   secret, `epoch_id` is useless. A client that restarts the server mid-
@@ -146,8 +147,24 @@ command of its own, with a warning.
 
 There is no reveal tool for the model: whatever it returns goes to the model.
 A person runs `urd reveal <token> --epoch <epoch_id> --profile ... --key ...
---source ... --from ... --to ...`; it fetches the same messages again and
-finds the value whose HMAC matches: TTY plus confirmation locally (friction).
+--source ... --from ... --to ...`; it fetches the same messages again with
+the master and that epoch, and shows the canonical value whose token
+matches, on twelve or sixteen digits as the token has them; when several
+values share them, all are shown. Locally it is friction: a controlling
+terminal, a confirmation, the value written to the terminal and never to
+stdout (threat-model.md). `--tokens N` names the token scheme of the
+header; another scheme than this urd's is refused. A token of a category
+not of class `contact` -- `card`, `iban`, `jwt`, `bearer`, `connection`,
+`secret`, `opaque`, and a config category without `class = "contact"` --
+is a credential: it needs `--credential`, and the confirmation says the
+value will be shown. A profile author who wants a category revealed without
+the flag gives it `class = "contact"`.
+
+Every process builds its tokens on the stored master. When it cannot have
+it (the store refuses, the file is open to others), it uses a random one,
+warns on stderr, and its headers say so: `epoch 7c41a2d9e0b35f18 (not
+revealable: key store refused) | tokens 1`, so a person who later wants a
+value knows at once that it cannot be had.
 On the team server `token` computes a token for a value typed on a page, so a
 person can hand a sensitive key to the model (mcp.md, "Sensitive keys");
 locally the server asks for such a key through elicitation and needs no

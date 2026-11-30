@@ -393,7 +393,9 @@ fn no_planted_value_reaches_any_output() {
 
     // The filter is no oracle for raw values.
     for run in runs.iter().filter(|r| r.label.contains(" contains ")) {
-        if text(&run.output.stdout).trim_end() != "no messages match" {
+        let stdout = text(&run.output.stdout);
+        let (epoch, page) = stdout.split_once('\n').unwrap_or_default();
+        if !epoch.starts_with("epoch ") || page.trim_end() != "no messages match" {
             found.push(format!("{}: a raw value matched", run.label));
         }
     }
@@ -464,8 +466,9 @@ fn a_handle_of_another_session_is_unknown_and_pages_leak_nothing() {
     let planted = planted();
     let dir = catalog();
     let presets = urdr_app::presets();
-    let one = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
-    let two = App::for_process(Catalog::load(&dir, &presets).unwrap()).unwrap();
+    // One stored master, as two processes of one user have.
+    let one = App::for_process(Catalog::load(&dir, &presets).unwrap(), Ok([7; 32])).unwrap();
+    let two = App::for_process(Catalog::load(&dir, &presets).unwrap(), Ok([7; 32])).unwrap();
     let to = parse_time("to", TO).unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()

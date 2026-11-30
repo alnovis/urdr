@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use common::{root, scratch, text, urd};
+use common::{root, scratch, stderr, text, urd};
 
 const WINDOW: [&str; 4] = [
     "--from",
@@ -93,7 +93,7 @@ fn messages_and_message_need_a_closed_window() {
     let out = store(&["messages"], &["--from", "2026-11-25T10:00:00Z"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        stderr(&out),
         "error: --to is required: message numbers depend on the window\n"
     );
     let mut rest = WINDOW.to_vec();
@@ -104,11 +104,14 @@ fn messages_and_message_need_a_closed_window() {
     assert!(stdout.lines().any(|l| l.starts_with("m7 ")), "{stdout}");
     let out = store(&["message", "m1"], &WINDOW);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    // The epoch of this process comes first, then the page as MCP has it.
+    let stdout = text(&out.stdout);
+    let (epoch, page) = stdout.split_once('\n').unwrap();
     assert!(
-        text(&out.stdout).starts_with("m1 "),
-        "{}",
-        text(&out.stdout)
+        epoch.starts_with("epoch ") && epoch.ends_with(" | tokens 1"),
+        "{stdout}"
     );
+    assert!(page.starts_with("m1 "), "{stdout}");
 }
 
 #[test]
@@ -118,7 +121,7 @@ fn another_count_of_messages_is_refused() {
     let out = store(&["message", "m1"], &rest);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        stderr(&out),
         "error: the window now holds 19 messages, not 18: numbers changed; rerun timeline\n"
     );
 }
@@ -140,13 +143,13 @@ fn refused_requests_exit_with_1_and_a_broken_catalog_with_2() {
     ]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        stderr(&out),
         "error: unknown profile; profiles: payments, store\n"
     );
     let out = store(&["timeline"], &["--from", "yesterday"]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        stderr(&out),
         "error: from: not an ISO-8601 time (example: 2026-11-25T10:00:00Z)\n"
     );
     let broken = scratch().join("broken-catalog");
@@ -250,7 +253,7 @@ fn a_difference_names_the_first_line_and_update_accepts_it() {
     let out = profile_test(&dir, false);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
-        text(&out.stderr),
+        stderr(&out),
         format!(
             "{}:7: differs\n  expected: Gaps in receipt numbering: missing 419 (7)\n  \
              actual:   Gaps in receipt numbering: missing 419..420 (7)\n\

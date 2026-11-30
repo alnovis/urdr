@@ -135,6 +135,8 @@ struct Shared {
     tokens: Tokenizer,
     /// The compiled `map` of every HTTP source.
     maps: BTreeMap<ConfigText, Arc<Compiled>>,
+    /// Why this session's tokens cannot be revealed: the master is random.
+    unrevealable: Option<&'static str>,
 }
 
 /// What `open` checked before the fetch, handed to the blocking analysis.
@@ -317,16 +319,75 @@ impl App {
         Self::with_limits(catalog, tokens, MAX_HANDLES, MAX_BYTES)
     }
 
-    /// A random master and epoch of this process (obfuscation.md, "Epochs").
-    /// A link to a profile the catalog lacks is a warning, not a refusal:
-    /// one broken link must not turn every profile off.
-    pub fn for_process(catalog: Catalog) -> Result<Self, String> {
+    /// The stored master and a random epoch of this process (obfuscation.md,
+    /// "Epochs"). Without the master, a random one and a header that says
+    /// why the tokens cannot be revealed. A link to a profile the catalog
+    /// lacks is a warning, not a refusal: one broken link must not turn
+    /// every profile off.
+    pub fn for_process(
+        catalog: Catalog,
+        master: Result<[u8; 32], &'static str>,
+    ) -> Result<Self, String> {
         for (profile, target) in missing_link_targets(&catalog) {
             tracing::warn!(%profile, %target, "link target profile not configured");
         }
-        let tokens =
-            Tokenizer::for_process().map_err(|e| format!("no random bytes for the epoch: {e}"))?;
+        let random = |e: getrandom::Error| format!("no random bytes for the epoch: {e}");
+        match master {
+            Ok(master) => Self::new(catalog, Tokenizer::with_master(&master).map_err(random)?),
+            Err(reason) => {
+                let mut app = Self::new(catalog, Tokenizer::for_process().map_err(random)?)?;
+                Arc::get_mut(&mut app.shared)
+                    .expect("not shared before it is returned")
+                    .unrevealable = Some(reason);
+                Ok(app)
+            }
+        }
+    }
+
+    /// For `urd reveal`: the master and the epoch of the output that showed
+    /// `token`, looking for the values behind it.
+    pub fn for_reveal(
+        catalog: Catalog,
+        master: &[u8; 32],
+        epoch_id: [u8; 8],
+        token: &str,
+    ) -> Result<Self, String> {
+        let tokens = Tokenizer::new(master, epoch_id)
+            .watching(token)
+            .ok_or_else(|| {
+                format!("{token} is not a token: <category:hex> with 12 or 16 digits")
+            })?;
         Self::new(catalog, tokens)
+    }
+
+    /// The epoch and token scheme of this session, as the timeline header
+    /// has them: the CLI prints it before a page of `messages` or
+    /// `message`, whose own process has an epoch no header showed.
+    pub fn epoch_line(&self) -> SafeText {
+        epoch_text(&self.shared)
+    }
+
+    /// The canonical values that gave the token `for_reveal` looks for.
+    pub fn revealed(&self) -> Vec<String> {
+        self.shared.tokens.watched()
+    }
+
+    /// The warning for a window that starts before what `source` keeps.
+    pub fn before_retention(
+        &self,
+        source: &str,
+        from: Timestamp,
+        now: Timestamp,
+    ) -> Option<String> {
+        let kept = self.shared.catalog.sources.get(source)?.retention()?;
+        let kept = SignedDuration::try_from(kept.0).unwrap_or(SignedDuration::MAX);
+        let oldest = now.checked_sub(kept).ok()?;
+        (from < oldest).then(|| {
+            format!(
+                "the window starts before the retention of source {source} ({}); the messages behind the token may be gone",
+                crate::error::span(kept).as_str()
+            )
+        })
     }
 
     pub(crate) fn counted_ids(self) -> Self {
@@ -392,6 +453,7 @@ impl App {
                 detectors,
                 tokens,
                 maps,
+                unrevealable: None,
             }),
             cache: Mutex::new(Cache::new(max_handles, max_bytes)),
             ids: Mutex::new(Ids::Random),
@@ -929,10 +991,8 @@ impl App {
         let mut header = safe_format!(
             "handle: ",
             handle_name.clone(),
-            " | epoch ",
-            shared.tokens.epoch(),
-            " | tokens ",
-            SafeText::from(u64::from(TOKEN_SCHEME)),
+            " | ",
+            epoch_text(shared),
             "\nkey ",
             shown_key,
             " | profile ",
@@ -1234,6 +1294,24 @@ fn window(
         }),
         _ => Ok((from, to)),
     }
+}
+
+/// `epoch 7c41a2d9e0b35f18 | tokens 1`, with the reason when the tokens
+/// cannot be revealed.
+fn epoch_text(shared: &Shared) -> SafeText {
+    safe_format!(
+        "epoch ",
+        shared.tokens.epoch(),
+        shared
+            .unrevealable
+            .map_or(SafeText::default(), |reason| safe_format!(
+                " (not revealable: ",
+                SafeText::literal(reason),
+                ")"
+            )),
+        " | tokens ",
+        SafeText::from(u64::from(TOKEN_SCHEME))
+    )
 }
 
 fn window_text(window: (Timestamp, Timestamp)) -> SafeText {

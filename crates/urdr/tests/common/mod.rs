@@ -27,6 +27,16 @@ pub fn urd_in(config_home: &Path, args: &[&str]) -> Output {
     urd_env(config_home, args, &[])
 }
 
+/// Stderr without the note every command prints when the master secret is
+/// in a file, as it is with the key store off.
+pub fn stderr(out: &Output) -> String {
+    text(&out.stderr)
+        .lines()
+        .filter(|line| !line.starts_with("note: the master secret is in "))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 /// Every `urd` a test starts gets this: no system key store.
 pub const KEY_STORE: (&str, &str) = ("URDR_KEY_STORE", "off");
 

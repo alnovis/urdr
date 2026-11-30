@@ -127,8 +127,13 @@ stops a determined agent.
   variables reach only urd, not every command the agent runs, so a command's
   log or an error dump does not carry them by accident. `urd sources
   --check` warns of such a variable while a key store is there to hold it.
-- `urd reveal` refuses to run unless stdin is a terminal, and asks for
-  confirmation. A pseudo-terminal defeats this; it guards against accidents.
+- `urd reveal` refuses to run without a controlling terminal, asks for
+  confirmation there, and writes the value there, never on stdout: a
+  redirect or an agent's captured output gets nothing. A credential (any
+  category not of class `contact`) needs `--credential` and its own
+  question, since a password or an API key in a scrollback or a shared
+  screen is a risk an incident rarely needs. A pseudo-terminal defeats all
+  of this; it guards against accidents.
 - A sensitive key (`key_category`) is asked from the person through MCP
   elicitation (mcp.md, "Sensitive keys"), and the answer goes to the server,
   not to the model. The agent cannot answer the dialog itself, but it can

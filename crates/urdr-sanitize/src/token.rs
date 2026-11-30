@@ -27,6 +27,15 @@ pub struct Tokenizer {
     epoch_id: [u8; 8],
     epoch_key: [u8; 32],
     memory: Option<Mutex<Memory>>,
+    watch: Option<Watch>,
+}
+
+/// One token `urd reveal` looks for: the canonical values that give it,
+/// and nothing else of what passes.
+struct Watch {
+    category: String,
+    digits: Vec<u8>,
+    found: Mutex<BTreeSet<String>>,
 }
 
 /// The values behind the tokens of remembered categories (mcp.md, "Tokens
@@ -170,7 +179,42 @@ impl Tokenizer {
             epoch_id,
             epoch_key: hmac(master, &epoch_id),
             memory: None,
+            watch: None,
         }
+    }
+
+    /// A stored master and a random epoch of this process: tokens hold for
+    /// this process and can be revealed with the master and the epoch.
+    pub fn with_master(master: &[u8; 32]) -> Result<Self, getrandom::Error> {
+        let mut epoch_id = [0; 8];
+        getrandom::fill(&mut epoch_id)?;
+        Ok(Self::new(master, epoch_id))
+    }
+
+    /// Looks for the values behind `token` (`<category:hex>`, twelve or
+    /// sixteen digits) among everything tokenized; None when it is not a
+    /// token.
+    pub fn watching(mut self, token: &str) -> Option<Self> {
+        let (category, digits) = parse(token)?;
+        self.watch = Some(Watch {
+            category: category.to_string(),
+            digits,
+            found: Mutex::new(BTreeSet::new()),
+        });
+        Some(self)
+    }
+
+    /// The canonical values that gave the watched token so far.
+    pub fn watched(&self) -> Vec<String> {
+        self.watch.as_ref().map_or_else(Vec::new, |watch| {
+            watch
+                .found
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .cloned()
+                .collect()
+        })
     }
 
     /// Remembers the values behind tokens of `categories`, so that a token
@@ -208,9 +252,8 @@ impl Tokenizer {
     }
 
     /// A random master and a random epoch: tokens hold for this process
-    /// only, and no token can be revealed. A stored master comes with the
-    /// key store (docs/plan.md, phase 5); only the source of `master`
-    /// changes then.
+    /// only, and no token can be revealed. The fallback when the stored
+    /// master cannot be had.
     pub fn for_process() -> Result<Self, getrandom::Error> {
         let mut master = [0; 32];
         let mut epoch_id = [0; 8];
@@ -234,6 +277,16 @@ impl Tokenizer {
             if memory.categories.contains(category) {
                 memory.record(digest, category, canonical);
             }
+        }
+        if let Some(watch) = &self.watch
+            && watch.category == category
+            && digest.starts_with(&watch.digits)
+        {
+            watch
+                .found
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(canonical.to_string());
         }
         Token {
             category: category.to_string(),
@@ -480,6 +533,35 @@ mod tests {
         assert_eq!(
             memory.resolve("phone", &first[..6]),
             Err(Unresolved::Evicted)
+        );
+    }
+
+    #[test]
+    fn a_watched_token_collects_only_the_values_that_give_it() {
+        let made = Tokenizer::new(b"master", [3; 8]);
+        let short = text(&made.token("email", "a@example.com"));
+        let long = {
+            let token = made.token("email", "a@example.com");
+            let mut widths = Widths::with_long(LongTokens([token.digest].into()));
+            widths.add(&token);
+            widths.text(&token).to_string()
+        };
+        assert_eq!(long.len(), short.len() + 4);
+        for watched in [&short, &long] {
+            let again = Tokenizer::new(b"master", [3; 8]).watching(watched).unwrap();
+            again.token("email", "b@example.com");
+            again.token("opaque", "a@example.com");
+            again.token("email", "a@example.com");
+            assert_eq!(again.watched(), ["a@example.com"]);
+        }
+        // Another epoch gives other tokens: nothing is found.
+        let other = Tokenizer::new(b"master", [4; 8]).watching(&short).unwrap();
+        other.token("email", "a@example.com");
+        assert!(other.watched().is_empty());
+        assert!(
+            Tokenizer::new(b"master", [3; 8])
+                .watching("<email:xyz>")
+                .is_none()
         );
     }
 
