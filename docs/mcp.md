@@ -7,6 +7,11 @@ Two-stage, like Munin: `timeline` returns a compact summary and a `handle`;
 config directory of every `urd` command (`--config-dir`). stdout carries
 the protocol only; urdr's own logs go to stderr at the level of `URDR_LOG`.
 
+The client's server entry carries no credentials: never a source secret in
+`env` of `.mcp.json` or in `claude mcp add -e`. `urd mcp` finds them in the
+key store or among systemd credentials itself (sources.md, "Secrets").
+Deny rules for the client are in `clients/` (threat-model.md).
+
 ## Tools
 
 | Tool | Parameters | Returns |

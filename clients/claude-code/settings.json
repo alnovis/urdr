@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(urd reveal *)",
+      "Bash(urd secret set *)",
+      "Bash(urd secret remove *)",
+      "Bash(security *)",
+      "Bash(secret-tool *)",
+      "Read(~/.config/urdr/master)",
+      "Read(~/.config/urdr/.master.tmp)",
+      "Read(~/.config/urdr/.master.lock)",
+      "Edit(~/.config/urdr/**)",
+      "Edit(~/.local/state/urdr/**)"
+    ]
+  }
+}

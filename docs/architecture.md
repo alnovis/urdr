@@ -219,7 +219,7 @@ urdr/
     astronomy-shop/       profile.toml, fixture.jsonl, expected.txt
   fixtures/
     canary/               planted values and planted.toml, the list the test checks
-  clients/                deny rules for Claude Code and Cursor
+  clients/                deny rules for Claude Code (Cursor not checked yet)
   fuzz/                   cargo-fuzz targets for urdr-decode and urdr-sanitize
   xtask/                  invariant checks, JSON Schema generation, parity runner
   demo/                   docker compose for the OpenTelemetry demo

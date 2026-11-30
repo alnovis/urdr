@@ -123,10 +123,12 @@ stops a determined agent.
   way the agent can read them: the config is a file of the same user, an
   inherited variable is in the agent's own shell, and the server's
   environment is readable by the same user (`/proc/<pid>/environ` on Linux,
-  `ps -E` on macOS). The server entry's `env` is still the better place: the
-  variables reach only urd, not every command the agent runs, so a command's
-  log or an error dump does not carry them by accident. `urd sources
-  --check` warns of such a variable while a key store is there to hold it.
+  `ps -E` on macOS). Credentials never go into `env` of `.mcp.json` or
+  `claude mcp add -e`: that config is a file the agent can read, and a
+  project's `.mcp.json` may sit in its repository. They go into the key
+  store (`urd secret set`) or, on a host without one, systemd credentials;
+  `urd sources --check` warns of a variable while a key store is there to
+  hold it.
 - `urd reveal` refuses to run without a controlling terminal, asks for
   confirmation there, and writes the value there, never on stdout: a
   redirect or an agent's captured output gets nothing. A credential (any
@@ -153,8 +155,13 @@ stops a determined agent.
   takes a token of this session or the person's answer, nothing else.
   Without elicitation, `urd timeline` in a terminal asks for the key with
   echo off and keeps it out of the conversation entirely.
-- Shipped deny rules for clients, for example Claude Code:
-  `Bash(urd reveal:*)`, `Read(~/.config/urdr/**)`.
+- Shipped deny rules for clients (`clients/`, for Claude Code; Cursor's are
+  not checked yet): no `urd reveal`, no `urd secret set` or `remove`, no
+  `security` or `secret-tool`, no reading the master file, no writing the
+  config directory (profiles decide what reaches the model) or the audit
+  log. Claude Code's documentation says such a rule "isn't a security
+  boundary around the program": `bash -c`, an absolute path or a script
+  gets around it.
 
 Rejected: a local socket through which `urd token` registers a value with the
 running server. The TTY check lives in the CLI, so an agent writes to the
