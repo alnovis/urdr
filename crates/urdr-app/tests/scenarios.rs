@@ -450,7 +450,7 @@ fn a_window_older_than_the_retention_is_fetched_with_a_notice() {
     let page = text(app.timeline_now(&request("store", "1042")));
     assert!(page.contains(" | 19 messages"), "{page}");
     assert!(
-        page.contains("\nnotice: window starts before the retention of source app (1h); older messages may be gone"),
+        page.contains("\nnotice: window starts before the retention of source app (1h); messages older than 1h may be missing"),
         "{page}"
     );
 
@@ -462,7 +462,10 @@ fn a_window_older_than_the_retention_is_fetched_with_a_notice() {
     quiet.from = Some(at("2026-11-24T10:00:00Z"));
     quiet.to = Some(at("2026-11-24T11:00:00Z"));
     let page = text(app.timeline_now(&quiet));
-    assert!(page.contains("(3h); older messages may be gone"), "{page}");
+    assert!(
+        page.contains("(3h); messages older than 3h may be missing"),
+        "{page}"
+    );
     assert!(
         page.ends_with("not the time in the data."),
         "a known retention needs no general guess: {page}"

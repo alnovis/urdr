@@ -126,7 +126,9 @@ The header says what happened, one `notice:` line:
   urdr cannot check it (indices rotate by size, policies change), so a
   window that starts before now minus `retention` is fetched as usual and
   gets `notice: window starts before the retention of source qa (30d);
-  older messages may be gone`. The `sources` tool shows it when set.
+  messages older than 30d may be missing`, whatever the number of
+  messages: the old part of the window may be gone even in a large
+  result. The `sources` tool shows it when set.
 - Request timeout per HTTP source.
 - `expand.max_values` is at most 1000: every value goes into a query.
 

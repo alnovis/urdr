@@ -694,13 +694,16 @@ impl App {
             );
         }
         if let Some(kept) = before_retention {
+            let kept = crate::error::span(kept);
             header = safe_format!(
                 header,
                 "\nnotice: window starts before the retention of source ",
                 SafeText::from(source_name.clone()),
                 " (",
-                crate::error::span(kept),
-                "); older messages may be gone"
+                kept.clone(),
+                "); messages older than ",
+                kept,
+                " may be missing"
             );
         }
         if safe.is_empty() {
