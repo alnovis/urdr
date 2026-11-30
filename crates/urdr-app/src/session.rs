@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::http::{HttpSource, QueryLanguage};
 use urdr_config::pattern;
-use urdr_config::profile::{Profile, Search};
+use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
@@ -47,6 +47,8 @@ pub struct TimelineRequest<'a> {
     pub to: Option<Timestamp>,
     /// The present, for the default window.
     pub now: Timestamp,
+    /// A row filter: a group of the profile's `row.filters` and its value.
+    pub filter: Option<(&'a str, &'a str)>,
 }
 
 #[derive(Default)]
@@ -90,6 +92,126 @@ struct Analysis {
     /// the others only join rows as `bind = "expand"` events.
     first: Option<HashSet<InternalId>>,
     expansion: Option<Expanded>,
+    filter: Option<RowFilter>,
+    /// The filter's `filter_search` replaced the profile's search.
+    narrowed: bool,
+}
+
+/// A row filter of a request, checked against the profile: a group of
+/// `row.filters`, its value in canonical form, and the value as output
+/// shows it (a number made from the parsed value, not the caller's text).
+#[derive(Clone)]
+struct RowFilter {
+    group: ConfigText,
+    value: String,
+    shown: SafeText,
+}
+
+fn row_filter(
+    profile_name: &ConfigText,
+    profile: &Profile,
+    group: &str,
+    value: &str,
+) -> Result<RowFilter, AppError> {
+    let Some(group) = profile.row.filters.iter().find(|f| f.as_str() == group) else {
+        return Err(AppError::UnknownFilter {
+            profile: profile_name.clone(),
+            filters: profile.row.filters.clone(),
+        });
+    };
+    let decimal = matches!(
+        profile.types.get(group.as_str()),
+        Some(GroupType::Simple(SimpleType::Decimal))
+    );
+    let value = value.trim();
+    if decimal {
+        let format = pattern::compile(r"^-?\d{1,20}(\.\d{1,20})?$").expect("a fixed pattern");
+        let Some(shown) = SafeText::checked_key(&NormText::new(value), &format) else {
+            return Err(AppError::FilterValue {
+                group: group.clone(),
+                kind: "a decimal number",
+            });
+        };
+        Ok(RowFilter {
+            group: group.clone(),
+            value: value.to_string(),
+            shown,
+        })
+    } else {
+        let Ok(number) = value.parse::<i64>() else {
+            return Err(AppError::FilterValue {
+                group: group.clone(),
+                kind: "an integer",
+            });
+        };
+        Ok(RowFilter {
+            group: group.clone(),
+            value: number.to_string(),
+            shown: SafeText::from(number),
+        })
+    }
+}
+
+/// A filter's search with its group's value put in; `{key}` stays for the
+/// usual substitution.
+fn filled(search: &Search, group: &ConfigText, value: &str) -> Search {
+    let placeholder = format!("{{{group}}}");
+    match search {
+        Search::Contains(text) => Search::Contains(text.replace(&placeholder, value)),
+        Search::Prefix(text) => Search::Prefix(text.replace(&placeholder, value)),
+        Search::Field { field, equals } => Search::Field {
+            field: field.clone(),
+            equals: equals.replace(&placeholder, value),
+        },
+    }
+}
+
+/// What a narrowed fetch left out, from the filter's search: its template
+/// with the shown key and value put in.
+fn narrowed_notice(filter: &RowFilter, search: &Search, shown_key: &SafeText) -> SafeText {
+    let group = SafeText::from(filter.group.clone());
+    let (field, parts) = search.parts();
+    let mut text = SafeText::default();
+    for part in parts {
+        match part {
+            urdr_config::template::Part::Text(piece) => text.push(&SafeText::from(piece)),
+            urdr_config::template::Part::Name(name) if name == "key" => text.push(shown_key),
+            urdr_config::template::Part::Name(name) if name == filter.group.as_str() => {
+                text.push(&filter.shown)
+            }
+            urdr_config::template::Part::Name(_) => {}
+        }
+    }
+    let target = match field {
+        Some(field) => safe_format!("with ", SafeText::from(field.clone()), " = ", text),
+        None => safe_format!("containing '", text, "'"),
+    };
+    safe_format!(
+        "notice: fetch narrowed by filter ",
+        group.clone(),
+        " = ",
+        filter.shown.clone(),
+        " to messages ",
+        target,
+        "; messages without it are not shown, such as rejections logged without ",
+        group
+    )
+}
+
+/// The engine of a profile for a key, with the request's filter.
+fn engine<'p>(
+    profile: &'p Profile,
+    key: &str,
+    filter: Option<&RowFilter>,
+) -> Result<Engine<'p>, urdr_engine::EngineError> {
+    let engine = Engine::new(profile, key)?;
+    Ok(match filter {
+        Some(filter) => engine.filtered(urdr_engine::Filter {
+            group: filter.group.to_string(),
+            value: filter.value.clone(),
+        }),
+        None => engine,
+    })
 }
 
 /// Expansion values go into a query this many at a time.
@@ -288,6 +410,23 @@ impl App {
                     .is_none()
                     .then(|| profile.example.clone()),
             })?;
+        let filter = request
+            .filter
+            .map(|(group, value)| row_filter(name, profile, group, value))
+            .transpose()?;
+        // A filter with filter_search narrows the fetch: its terms replace
+        // the profile's, since the backend joins terms with OR.
+        let narrowed = filter.as_ref().and_then(|f| {
+            profile
+                .row
+                .filter_search
+                .get(f.group.as_str())
+                .map(|search| filled(search, &f.group, &f.value))
+        });
+        let search = match &narrowed {
+            Some(search) => vec![search.clone()],
+            None => profile.search.clone(),
+        };
         let max_window = source
             .max_window()
             .map(|span| SignedDuration::try_from(span.0).unwrap_or(SignedDuration::MAX));
@@ -315,11 +454,16 @@ impl App {
             window,
             budget: &budget,
         };
-        let fetched = fetch(&at, profile, &key).await?;
+        let filters = &profile.row.filters;
+        let fetched = fetch(&at, &search, &key)
+            .await
+            .map_err(|e| e.with_filters(filters))?;
         let (fetched, first, expansion) = match &profile.expand {
             Some(expand) => {
                 let (fetched, first, expansion) =
-                    expand_fetch(&shared, name, &at, &key, expand, fetched).await?;
+                    expand_fetch(&shared, name, &at, &key, filter.clone(), expand, fetched)
+                        .await
+                        .map_err(|e| e.with_filters(filters))?;
                 (fetched, first, Some(expansion))
             }
             None => (fetched, None, None),
@@ -334,6 +478,8 @@ impl App {
             started,
             first,
             expansion,
+            filter,
+            narrowed: narrowed.is_some(),
         };
         let handle = tokio::task::spawn_blocking(move || Self::analyze(&shared, analysis, fetched))
             .await
@@ -359,6 +505,8 @@ impl App {
             started,
             first,
             expansion,
+            filter,
+            narrowed,
         } = analysis;
         let profile = shared
             .catalog
@@ -377,10 +525,18 @@ impl App {
             .iter()
             .map(|m| tree::fields(&m.fields).tree)
             .collect();
-        let engine = Engine::new(profile, &key).map_err(|_| AppError::ProfileConfig {
-            profile: name.clone(),
-        })?;
+        let engine =
+            engine(profile, &key, filter.as_ref()).map_err(|_| AppError::ProfileConfig {
+                profile: name.clone(),
+            })?;
         let report = engine.run_sorted(&messages, texts.clone(), fields.clone(), &expanded);
+        let without_group = filter.as_ref().map_or(0, |f| {
+            report
+                .rows
+                .iter()
+                .filter(|row| !row.values.contains_key(f.group.as_str()))
+                .count()
+        });
         let sanitizer = Sanitizer::new(
             &shared.catalog.config,
             profile,
@@ -431,6 +587,14 @@ impl App {
             from.clone(),
             ", to=",
             to.clone(),
+            filter
+                .as_ref()
+                .map_or(SafeText::default(), |f| safe_format!(
+                    ", filter=",
+                    SafeText::from(f.group.clone()),
+                    "=",
+                    f.shown.clone()
+                )),
             ")"
         );
         let arguments = safe_format!(
@@ -443,7 +607,15 @@ impl App {
             " --from ",
             from,
             " --to ",
-            to
+            to,
+            filter
+                .as_ref()
+                .map_or(SafeText::default(), |f| safe_format!(
+                    " --filter ",
+                    SafeText::from(f.group.clone()),
+                    "=",
+                    f.shown.clone()
+                ))
         );
         let mut header = safe_format!(
             "handle: ",
@@ -464,9 +636,33 @@ impl App {
             SafeText::from(safe.len()),
             " messages"
         );
+        if let Some(filter) = &filter {
+            let group = SafeText::from(filter.group.clone());
+            header = safe_format!(
+                header,
+                "\nfilter ",
+                group.clone(),
+                " = ",
+                filter.shown.clone()
+            );
+            if without_group > 0 {
+                header = safe_format!(
+                    header,
+                    "; ",
+                    SafeText::from(without_group),
+                    " rows without ",
+                    group,
+                    " kept"
+                );
+            }
+        }
         let sanitized = sanitized_counts(&counts, &report.counts);
         if !sanitized.as_str().is_empty() {
             header = safe_format!(header, "\nsanitized: ", sanitized);
+        }
+        if let (true, Some(filter)) = (narrowed, &filter) {
+            let search = &profile.row.filter_search[filter.group.as_str()];
+            header = safe_format!(header, "\n", narrowed_notice(filter, search, &shown_key));
         }
         for found in &notices {
             header = safe_format!(header, "\n", notice(&source_name, profile, found));
@@ -758,9 +954,9 @@ fn level(text: &str) -> Result<Level, AppError> {
 
 /// The messages of the window that may concern the key, by the profile's
 /// search terms.
-async fn fetch(at: &Place<'_>, profile: &Profile, key: &NormText) -> Result<Fetched, AppError> {
+async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetched, AppError> {
     let request = Request {
-        terms: urdr_source::terms(&profile.search, key),
+        terms: urdr_source::terms(search, key),
         key: key.to_string(),
         from: at.window.0,
         to: at.window.1,
@@ -795,6 +991,7 @@ async fn expand_fetch(
     profile_name: &ConfigText,
     at: &Place<'_>,
     key: &NormText,
+    filter: Option<RowFilter>,
     expand: &urdr_config::profile::Expand,
     first: Fetched,
 ) -> Result<(Fetched, Option<HashSet<InternalId>>, Expanded), AppError> {
@@ -807,7 +1004,7 @@ async fn expand_fetch(
                 .profiles
                 .get(name.as_str())
                 .expect("the profile was looked up before the fetch");
-            Engine::new(profile, &key).map(|engine| engine.expansion(messages))
+            engine(profile, &key, filter.as_ref()).map(|engine| engine.expansion(messages))
         })
         .await
         .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
@@ -862,7 +1059,10 @@ async fn expand_fetch(
         // A batch that alone passes the limit has no exact total.
         let fetched = fetch_from(at, &request).await.map_err(|e| match e {
             FetchError::TooMany { .. } | FetchError::Map(MapError::TooMany { .. }) => {
-                AppError::MoreThanMax { max }
+                AppError::MoreThanMax {
+                    max,
+                    filters: Vec::new(),
+                }
             }
             other => source_error(at.name, other),
         })?;
@@ -882,7 +1082,11 @@ async fn expand_fetch(
         // The limit counts both fetches, each message once.
         let count = first.messages.len() + new_of(found.clone()).len();
         if count > max {
-            return Err(AppError::TooMany { count, max });
+            return Err(AppError::TooMany {
+                count,
+                max,
+                filters: Vec::new(),
+            });
         }
     }
     let new = new_of(found);
@@ -980,11 +1184,18 @@ pub(crate) fn source_error(name: &ConfigText, error: FetchError) -> AppError {
     match error {
         FetchError::TooMany { count, max } => {
             tracing::warn!(source = %name, count, max, "fetch refused");
-            AppError::TooMany { count, max }
+            AppError::TooMany {
+                count,
+                max,
+                filters: Vec::new(),
+            }
         }
         FetchError::Map(MapError::TooMany { max }) => {
             tracing::warn!(source = %name, max, "fetch refused");
-            AppError::MoreThanMax { max }
+            AppError::MoreThanMax {
+                max,
+                filters: Vec::new(),
+            }
         }
         FetchError::File(FileError::Io { .. }) => literal("reading the file"),
         FetchError::File(FileError::Config { .. }) => literal("configuration"),

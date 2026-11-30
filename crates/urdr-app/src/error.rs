@@ -48,13 +48,26 @@ pub enum AppError {
         now: usize,
         expected: usize,
     },
+    /// `filters`: the profile's row filters, offered as a way to narrow.
     TooMany {
         count: usize,
         max: usize,
+        filters: Vec<ConfigText>,
     },
     /// More than `max` messages, counted up to one over the limit.
     MoreThanMax {
         max: usize,
+        filters: Vec<ConfigText>,
+    },
+    /// The filter's group is none of the profile's `row.filters`.
+    UnknownFilter {
+        profile: ConfigText,
+        filters: Vec<ConfigText>,
+    },
+    /// The filter's value is not of its group's type.
+    FilterValue {
+        group: ConfigText,
+        kind: &'static str,
     },
     /// A fetch stopped by a limit, with what to do; a fixed template.
     Refused {
@@ -101,6 +114,38 @@ fn span(length: SignedDuration) -> SafeText {
         out = SafeText::literal("0s");
     }
     out
+}
+
+/// What to do about too many messages: a narrower window, or a filter when
+/// the profile has some.
+fn narrow(filters: &[ConfigText]) -> SafeText {
+    if filters.is_empty() {
+        SafeText::literal("; narrow the window")
+    } else {
+        safe_format!(
+            "; narrow the window or use a filter (filters: ",
+            names(filters),
+            ")"
+        )
+    }
+}
+
+impl AppError {
+    /// A refusal for too many messages with the profile's filters offered.
+    pub(crate) fn with_filters(self, profile_filters: &[ConfigText]) -> Self {
+        match self {
+            AppError::TooMany { count, max, .. } => AppError::TooMany {
+                count,
+                max,
+                filters: profile_filters.to_vec(),
+            },
+            AppError::MoreThanMax { max, .. } => AppError::MoreThanMax {
+                max,
+                filters: profile_filters.to_vec(),
+            },
+            other => other,
+        }
+    }
 }
 
 fn names(known: &[ConfigText]) -> SafeText {
@@ -175,17 +220,39 @@ impl AppError {
                 SafeText::from(*expected),
                 ": numbers changed; rerun timeline"
             ),
-            AppError::TooMany { count, max } => safe_format!(
+            AppError::TooMany {
+                count,
+                max,
+                filters,
+            } => safe_format!(
                 "fetch refused: ",
                 SafeText::from(*count),
                 " messages > max_messages ",
                 SafeText::from(*max),
-                "; narrow the window"
+                narrow(filters)
             ),
-            AppError::MoreThanMax { max } => safe_format!(
+            AppError::MoreThanMax { max, filters } => safe_format!(
                 "fetch refused: more than max_messages ",
                 SafeText::from(*max),
-                " messages; narrow the window"
+                " messages",
+                narrow(filters)
+            ),
+            AppError::UnknownFilter { profile, filters } if filters.is_empty() => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " has no row filters"
+            ),
+            AppError::UnknownFilter { profile, filters } => safe_format!(
+                "unknown filter for profile ",
+                SafeText::from(profile.clone()),
+                "; filters: ",
+                names(filters)
+            ),
+            AppError::FilterValue { group, kind } => safe_format!(
+                "filter ",
+                SafeText::from(group.clone()),
+                " takes ",
+                SafeText::literal(kind)
             ),
             AppError::Refused { reason } => reason.clone(),
             AppError::Source { source, step } => safe_format!(

@@ -107,6 +107,43 @@ the table above). `urd profile check`
 rejects a profile in which a group without a type reaches a label, a column
 or a check.
 
+## Row filters
+
+`row.filters` names groups a caller may filter rows by, one filter per
+timeline (`filter till = 7`; `urd timeline --filter till=7`). A filter's
+group must be typed `int` or `decimal`: the value comes from the caller and
+may go into a query, so it is taken only as a number of its type until a
+filter has its own regex. Values compare in their type (`007` is `7`), and
+output shows the parsed number, never the caller's text.
+
+The core applies the filter after the rows are built and before trace,
+checks and expansion values: rows with another value of the group go, rows
+with none stay -- a row whose till was never logged may be the very one to
+look at -- and the header counts them (`filter till = 7; 3 rows without
+till kept`); a column default (`till unknown`) tells them apart in the
+table. An event no row took goes too when it names another value. The
+services section and the message count still cover the whole fetch.
+
+`row.filter_search` narrows the fetch for a filter: its terms, with the key
+and the value put in, replace the profile's `search`, since a backend joins
+terms with OR and adding them would widen the fetch. The value goes in its
+canonical form, so a log that pads numbers with zeros (`1042_007_418`) is
+not found by `1042_7_`; narrowing assumes values are logged without leading
+zeros. Its price: messages without the pattern are not fetched at all, and
+among them are often the ones looked for, a rejection logged with the
+receipt number but not the till. The header says so (`fetch narrowed by
+filter till = 7 to messages containing '1042_7_'; messages without it are
+not shown, ...`), and `urd profile check` warns for every rule that binds
+without the group -- by other groups, by time (`follows`) or by expansion
+value -- whose events narrowing will lose. It cannot see whether a
+message's text carries the pattern in another form (`tillId: 7` is not
+`1042_7_`): an origin rule may lose its rows under the filter, which only a
+run shows.
+
+Several filters can come later without a backend limit in the way: the
+core can apply them all with AND, and a fetch narrows by one of them that
+has a `filter_search`.
+
 ## Checks
 
 | Kind | Reports |

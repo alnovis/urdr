@@ -123,7 +123,9 @@ only which sections appear.
 The header ends with what the fetch did that changes how to read the
 result, one `notice:` line each from fixed templates (sources.md,
 "Notices"): a field search sent as text, a full page, messages outside the
-window, and what an expansion did (sources.md, "Expansion").
+window, and what an expansion did (sources.md, "Expansion"). A row filter
+adds `filter till = 7`, with the rows kept without a till counted, and a
+fetch it narrowed says what it left out (profiles.md, "Row filters").
 
 ### Budget
 
@@ -178,9 +180,12 @@ Returned as a result with `isError: true` and a text that says what to do next:
 - `key does not match the format of profile orders: ^\d{1,20}$ (example: 1042)`
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
 - `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
-- `fetch refused: 48210 messages > max_messages 10000; narrow the window`
+- `fetch refused: 48210 messages > max_messages 10000; narrow the window`,
+  or `...; narrow the window or use a filter (filters: till)` for a profile
+  with row filters
 - `window 30d is wider than max_window 7d of source graylog-dev; narrow it`
-  (a `filter` hint comes with the `filter` parameter)
+- `unknown filter for profile orders; filters: till`, `filter till takes an
+  integer`
 - `unknown profile; profiles: orders, payments` -- a name nobody configured
   is not echoed
 - `source graylog-dev failed at reading the file; check its configuration`

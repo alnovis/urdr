@@ -86,6 +86,7 @@ fn request(source: &str) -> TimelineRequest<'_> {
         from: Some(at("2026-11-25T10:00:00Z")),
         to: Some(at("2026-11-25T10:30:00Z")),
         now: at("2026-11-25T12:00:00Z"),
+        filter: None,
     }
 }
 

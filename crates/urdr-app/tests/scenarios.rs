@@ -73,6 +73,7 @@ fn request<'a>(profile: &'a str, key: &'a str) -> TimelineRequest<'a> {
         from: Some(at("2026-11-25T10:00:00Z")),
         to: Some(at("2026-11-25T10:30:00Z")),
         now: at("2026-11-25T12:00:00Z"),
+        filter: None,
     }
 }
 
@@ -443,7 +444,7 @@ fn max_messages_comes_from_the_source() {
     let mut app = app_with_source("max_messages = 5\n");
     assert_eq!(
         text(app.timeline_now(&request("store", "1042"))),
-        "error: fetch refused: 19 messages > max_messages 5; narrow the window"
+        "error: fetch refused: 19 messages > max_messages 5; narrow the window or use a filter (filters: till)"
     );
 }
 

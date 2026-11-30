@@ -776,6 +776,43 @@ fn a_key_outside_the_profile_format_is_refused_without_echo() {
     );
 }
 
+#[test]
+fn a_filter_keeps_its_rows_and_those_without_the_group() {
+    let profile = origin_profile();
+    let batch = || {
+        vec![
+            order("01", Some("7"), "418"),
+            order("02", Some("8"), "419"),
+            order("03", None, "420"),
+            // Unattached: one names till 8, one names no till.
+            message("04", "dedup-worker", "order is deduplicated: 1042_8_777"),
+            message(
+                "05",
+                "ledger-etl",
+                "Ignoring message from 1042 receipt 999 is already processed",
+            ),
+        ]
+    };
+    for value in ["7", "007"] {
+        let report = Engine::new(&profile, "1042")
+            .unwrap()
+            .filtered(Filter {
+                group: "till".into(),
+                value: value.into(),
+            })
+            .run(batch());
+        let seqs: Vec<&str> = values(&report).iter().map(|v| v["seq"]).collect();
+        assert_eq!(seqs, ["418", "420"], "till = {value}");
+        let unattached: Vec<String> = report.unattached.iter().map(describe).collect();
+        assert_eq!(
+            unattached,
+            ["m5 rejected receipt [999] is already processed"]
+        );
+        // Services count what was fetched, not what the filter kept.
+        assert_eq!(report.header.messages, 5);
+    }
+}
+
 /// The test profile with an expansion by the `trace` field and a payment
 /// rule bound by it.
 fn expand_profile(create: &str) -> Profile {

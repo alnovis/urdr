@@ -34,6 +34,10 @@ dropping them:
 filter_search = { till = { prefix = "{key}_{till}_" } }
 ```
 
+Its terms replace the profile's `search` for that fetch (OR would widen
+it), so messages without the pattern are not fetched; the header names the
+pattern and what drops out (profiles.md, "Row filters").
+
 A search can also name a field, for backends that keep IDs in attributes:
 
 ```toml

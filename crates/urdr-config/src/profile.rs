@@ -11,7 +11,7 @@ use crate::config::TextMode;
 use crate::error::TomlError;
 use crate::path::{Part, Path};
 use crate::pattern;
-use crate::template::placeholders;
+use crate::template::{self, placeholders};
 use crate::text::{self, ConfigText};
 
 /// The key itself, which every template may use and which never needs a type.
@@ -72,6 +72,21 @@ pub enum Search {
     Contains(String),
     Prefix(String),
     Field { field: ConfigText, equals: String },
+}
+
+impl Search {
+    /// The search as output may name it: the field it compares, if any,
+    /// and its template in parts (`{key}` and a filter's group as names).
+    pub fn parts(&self) -> (Option<&ConfigText>, Vec<template::Part>) {
+        match self {
+            Search::Contains(text) | Search::Prefix(text) => {
+                (None, template::parts(&ConfigText::new(text)))
+            }
+            Search::Field { field, equals } => {
+                (Some(field), template::parts(&ConfigText::new(equals)))
+            }
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for Search {
@@ -185,7 +200,7 @@ pub struct RowConfig {
     #[serde(default)]
     pub backfill: Vec<String>,
     #[serde(default)]
-    pub filters: Vec<String>,
+    pub filters: Vec<ConfigText>,
     #[serde(default)]
     pub filter_search: BTreeMap<String, Search>,
 }
@@ -567,6 +582,30 @@ impl Profile {
             }
         }
 
+        // A filter value comes from the caller and may go into a query: only
+        // numbers are taken until a filter has its own regex.
+        for group in &self.row.filters {
+            if !defined.contains(group.as_str()) {
+                problems.push(format!(
+                    "row.filters: group '{group}' is not defined by any pattern"
+                ));
+            } else if !matches!(
+                self.types.get(group.as_str()),
+                Some(GroupType::Simple(SimpleType::Int | SimpleType::Decimal))
+            ) {
+                problems.push(format!(
+                    "row.filters: group '{group}' needs type int or decimal in [types]"
+                ));
+            }
+        }
+        for group in self.row.filter_search.keys() {
+            if !self.row.filters.iter().any(|f| f.as_str() == group) {
+                problems.push(format!(
+                    "row.filter_search.{group}: '{group}' is not in row.filters"
+                ));
+            }
+        }
+
         let known: BTreeSet<&str> = self
             .rules
             .iter()
@@ -608,6 +647,17 @@ impl Profile {
             .map(|s| ("stages".to_string(), s.as_str()))
             .collect();
         printed.push(("key".to_string(), self.key.as_str()));
+        // A filter's search is named in the header of a narrowed fetch.
+        for (group, search) in &self.row.filter_search {
+            let at = format!("row.filter_search.{group}");
+            match search {
+                Search::Contains(text) | Search::Prefix(text) => printed.push((at, text)),
+                Search::Field { field, equals } => {
+                    printed.push((at.clone(), field.as_str()));
+                    printed.push((at, equals.as_str()));
+                }
+            }
+        }
         printed.push(("example".to_string(), self.example.as_str()));
         for (i, rule) in self.rules.iter().enumerate() {
             let at = format!("rule {}", i + 1);
@@ -899,6 +949,24 @@ mod tests {
                 "search 1: equals '1042' does not use {key}, so it would fetch messages of other keys",
                 "filter_search.till: equals '{tll}' does not use {till}",
             ]
+        );
+    }
+
+    #[test]
+    fn filters_are_defined_numeric_groups() {
+        let filters = r#"filters = ["till"]"#;
+        assert!(store_profile().contains(filters));
+        let with = |text: &str| store_profile().replacen(filters, text, 1);
+        assert_eq!(
+            problems(&with(r#"filters = ["till", "kind", "tll"]"#)),
+            [
+                "row.filters: group 'kind' needs type int or decimal in [types]",
+                "row.filters: group 'tll' is not defined by any pattern",
+            ]
+        );
+        assert_eq!(
+            problems(&with("filters = []")),
+            ["row.filter_search.till: 'till' is not in row.filters"]
         );
     }
 

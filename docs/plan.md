@@ -137,6 +137,12 @@ the key store of phase 5.
 - Search by field, `filter_search`, `max_messages`, `max_window`. Header
   notices from fixed templates: a field search sent as `contains`, a full
   page, messages outside the window.
+- Row filters: one `filter` per timeline on a numeric group of
+  `row.filters`, applied by the core before trace and checks (rows without
+  the group kept and counted); `filter_search` replaces the search and the
+  header names what it drops; `urd profile check` warns for rules
+  narrowing loses. Later, when needed: several filters with AND in the
+  core, text filters with a regex in the profile.
 - Expansion: values validated by `match`, batches, one level, notices in the
   header; `bind = "expand"` comes with it, not before. The core's second
   match of the search terms covers the main fetch only; an expansion fetch

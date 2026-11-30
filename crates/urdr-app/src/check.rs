@@ -5,7 +5,8 @@
 use std::collections::BTreeSet;
 
 use urdr_config::config::{Class, Config, MARKS, TextMode};
-use urdr_config::profile::Profile;
+use urdr_config::pattern;
+use urdr_config::profile::{Bind, Profile, Search};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
 use urdr_sanitize::token::Tokenizer;
@@ -70,7 +71,63 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
             .warnings
             .push("text: \"full\" has no effect: config.toml sets \"rules-only\"".into());
     }
+    narrowing(profile, &mut checked);
     checked
+}
+
+/// The price of each `filter_search`: it replaces the search, so the events
+/// of rules that bind without the filter's group (by other groups, by time
+/// or by expansion value) are not fetched under that filter. Whether a
+/// message's text carries the pattern is not seen here.
+fn narrowing(profile: &Profile, checked: &mut Checked) {
+    let names = |pattern: &str| -> BTreeSet<String> {
+        pattern::compile(pattern)
+            .map(|regex| {
+                regex
+                    .capture_names()
+                    .flatten()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let entity: BTreeSet<String> = profile
+        .entity
+        .as_ref()
+        .map(|e| names(&e.pattern.replace("{key}", "key")))
+        .unwrap_or_default();
+    for (group, search) in &profile.row.filter_search {
+        let fetches = match search {
+            Search::Contains(text) | Search::Prefix(text) => format!("containing '{text}'"),
+            Search::Field { field, equals } => format!("with {field} = '{equals}'"),
+        };
+        for (i, rule) in profile.rules.iter().enumerate() {
+            let carries = |groups: &BTreeSet<String>| {
+                groups.contains(group) || rule.fields.contains_key(group)
+            };
+            let lost = match rule.bind {
+                Some(Bind::Group) => !carries(&names(&rule.pattern)),
+                Some(Bind::Entity) => {
+                    let mut groups = names(&rule.pattern);
+                    groups.extend(entity.iter().cloned());
+                    !carries(&groups)
+                }
+                Some(Bind::Follows | Bind::Expand) => true,
+                None => false,
+            };
+            if lost {
+                let service = rule
+                    .service
+                    .as_deref()
+                    .map(|s| format!(" ({s})"))
+                    .unwrap_or_default();
+                checked.warnings.push(format!(
+                    "filter_search for {group} fetches only messages {fetches}; rule {}{service} binds without {group} and its events will not be fetched under that filter",
+                    i + 1
+                ));
+            }
+        }
+    }
 }
 
 fn key_category(

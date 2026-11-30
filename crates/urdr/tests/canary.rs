@@ -478,6 +478,7 @@ fn a_handle_of_another_session_is_unknown_and_pages_leak_nothing() {
             from: Some(parse_time("from", FROM).unwrap()),
             to: Some(to),
             now: to,
+            filter: None,
         }))
         .unwrap();
     let error = two

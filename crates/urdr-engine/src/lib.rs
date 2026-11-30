@@ -50,6 +50,7 @@ pub struct Engine<'p> {
     rules: Vec<rule::Rule>,
     /// The expansion field and its `match`.
     expand: Option<(String, regex::Regex)>,
+    filter: Option<Filter>,
 }
 
 pub(crate) struct RowState {
@@ -88,6 +89,14 @@ struct Built {
     unattached: Vec<Event<Raw, ConfigText>>,
 }
 
+/// A row filter (profiles.md, "Row filters"): a group of `row.filters` and
+/// a value of its type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Filter {
+    pub group: String,
+    pub value: String,
+}
+
 /// The row an event goes to, and whether the fixed rule had a real choice.
 type Target = Option<(usize, bool)>;
 
@@ -121,6 +130,26 @@ impl<'p> Engine<'p> {
                         .map_err(|err| EngineError::Pattern(format!("expand match: {err}")))
                 })
                 .transpose()?,
+            filter: None,
+        })
+    }
+
+    /// Only the rows whose filter group has the value, compared in its type,
+    /// or has none; events no row took that name another value go too. It
+    /// applies before trace, checks and expansion values.
+    pub fn filtered(mut self, filter: Filter) -> Self {
+        self.filter = Some(filter);
+        self
+    }
+
+    /// Whether group values agree with the filter: equal, or no value.
+    fn passes(&self, groups: &Groups) -> bool {
+        let Some(filter) = &self.filter else {
+            return true;
+        };
+        let group_type = self.profile.types.get(&filter.group);
+        groups.get(&filter.group).is_none_or(|value| {
+            identity::canonical(value, group_type) == identity::canonical(&filter.value, group_type)
         })
     }
 
@@ -398,6 +427,7 @@ impl<'p> Engine<'p> {
             row.messages.sort();
             row.messages.dedup();
         }
+        rows.retain(|row| self.passes(&row.values));
         Built { rows, unattached }
     }
 
@@ -436,7 +466,8 @@ impl<'p> Engine<'p> {
                         rows[row].bind(event.message, !ambiguous);
                         rows[row].events.push(event);
                     }
-                    None => unattached.push(event),
+                    None if self.passes(&event_groups) => unattached.push(event),
+                    None => {}
                 }
             }
         }

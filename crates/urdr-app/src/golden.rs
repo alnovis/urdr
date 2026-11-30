@@ -92,6 +92,7 @@ pub async fn profile_test(dir: &Path, config: &str) -> Result<SafeText, GoldenEr
         from: Some(window.0),
         to: Some(window.1),
         now: window.1,
+        filter: None,
     })
     .await
     .map_err(GoldenError::App)

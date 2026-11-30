@@ -68,6 +68,9 @@ struct RequestArgs {
     from: Option<String>,
     #[arg(long)]
     to: Option<String>,
+    /// A row filter of the profile, GROUP=VALUE (till=7).
+    #[arg(long, value_name = "GROUP=VALUE", value_parser = group_value)]
+    filter: Option<(String, String)>,
     /// The number of messages the window held before; refuses when it holds
     /// another, since message numbers would point elsewhere.
     #[arg(long)]
@@ -211,6 +214,12 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
+fn group_value(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(group, value)| (group.to_string(), value.to_string()))
+        .ok_or_else(|| "expected GROUP=VALUE, such as till=7".to_string())
+}
+
 /// Runs `timeline` in this process and returns its handle.
 fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
     let from = request
@@ -225,14 +234,20 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
         .map(|t| parse_time("to", t))
         .transpose()
         .map_err(|e| refused(&e))?;
-    let handle = block_on(app.open(&TimelineRequest {
-        profile: &request.profile,
-        key: &request.key,
-        source: &request.source,
-        from,
-        to,
-        now: Timestamp::now(),
-    }))
+    let handle = block_on(
+        app.open(&TimelineRequest {
+            profile: &request.profile,
+            key: &request.key,
+            source: &request.source,
+            from,
+            to,
+            now: Timestamp::now(),
+            filter: request
+                .filter
+                .as_ref()
+                .map(|(group, value)| (group.as_str(), value.as_str())),
+        }),
+    )
     .map_err(|e| refused(&e))?;
     if let Some(expected) = request.expect_messages {
         app.expect_messages(&handle, expected)
