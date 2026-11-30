@@ -155,7 +155,9 @@ the key store of phase 5.
   sources can expand, and `expand.margin` to widen the window for the
   second fetch only.
 - The preset tests against real engines check an expansion batch of 50
-  values with `loki`, whose query goes in the URL (GET).
+  values with `loki`, whose query goes in the URL (GET). Done 2026-11-30 for
+  every preset (and the batch with `graylog` too), the engines from
+  `deploy/engines` in k3d in CI and on a k3s node locally.
 - Presets: `graylog`, `loki`, `opensearch`, `clickhouse`, `grafana-loki`,
   `files`, with parameters for what a preset cannot know; the HTTP presets
   set a `max_window` (7d). `grafana-prometheus` moves to metrics in v2:

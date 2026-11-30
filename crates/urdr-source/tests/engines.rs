@@ -5,7 +5,7 @@
 //!
 //! cargo test -p urdr-source --test engines -- --ignored <engine>
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use jiff::{SignedDuration, Timestamp};
@@ -640,6 +640,17 @@ fn graylog(request: reqwest::RequestBuilder, body: Option<Value>) -> reqwest::Re
     }
 }
 
+/// The Graylog tests run in parallel; one input on the port, not two.
+static GRAYLOG_INPUT_MADE: Mutex<()> = Mutex::new(());
+
+/// The GELF HTTP input, made by one test at a time.
+fn graylog_input_once(url: &str) {
+    let _one = GRAYLOG_INPUT_MADE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    block_on(graylog_input(url));
+}
+
 /// The GELF HTTP input on port 12201, made unless it is there.
 async fn graylog_input(url: &str) {
     let inputs = sent(
@@ -754,8 +765,8 @@ fn graylog_finds_phrases_prefixes_and_fields_across_pages() {
         line("checkout", "info", "span done".to_string()),
         line("checkout", "info", format!("span {trace} mentioned")),
     ];
+    graylog_input_once(&url);
     block_on(async {
-        graylog_input(&url).await;
         let times = graylog_send(&gelf, &run, &lines, &[(5, "trace_id", &trace)]).await;
         let source = graylog_source(&url, "page_size = 1");
 
@@ -800,8 +811,8 @@ fn graylog_takes_an_expansion_batch_of_50_values() {
         .iter()
         .map(|(i, v)| (*i, "trace_id", v.as_str()))
         .collect();
+    graylog_input_once(&url);
     block_on(async {
-        graylog_input(&url).await;
         let times = graylog_send(&gelf, &run, &lines, &extra).await;
         let source = graylog_source(&url, "");
         let terms = (0..50)

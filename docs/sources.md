@@ -480,8 +480,13 @@ When the example finds nothing, it says that the map was not exercised.
 Translating `contains` / `prefix` into a backend's language is easy to get
 wrong (Lucene tokenization, Loki substrings). Every preset has an integration
 test against the real engine in a container (Graylog, Loki, OpenSearch,
-ClickHouse): known messages in, the same normalized messages out, including
-keys with characters that need escaping.
+ClickHouse, Grafana over Loki): known messages in, the same normalized
+messages out, including keys with characters that need escaping, neighbours
+that a wrong escaping would let in, paging across pages, and an expansion
+batch of 50 values for `loki` (in the URL) and `graylog`. The engines run in
+Kubernetes from the kustomize manifests in `deploy/engines` (k3d in CI, any
+k3s node locally; its README says how); the tests are
+`crates/urdr-source/tests/engines.rs`, ignored by default.
 
 ## Grafana
 

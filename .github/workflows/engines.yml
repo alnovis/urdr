@@ -1,0 +1,83 @@
+name: Engines
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/urdr-source/**
+      - crates/urdr-config/**
+      - crates/urdr-model/**
+      - deploy/engines/**
+      - Cargo.lock
+      - .github/workflows/engines.yml
+  pull_request:
+    branches: [main]
+    paths:
+      - crates/urdr-source/**
+      - crates/urdr-config/**
+      - crates/urdr-model/**
+      - deploy/engines/**
+      - Cargo.lock
+      - .github/workflows/engines.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  K3D_VERSION: v5.9.0
+
+jobs:
+  engines:
+    name: Presets against real engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the tests
+        run: cargo test --locked -p urdr-source --test engines --no-run
+
+      # OpenSearch refuses to start below this; k3d nodes share the host's kernel.
+      - name: Raise vm.max_map_count
+        run: sudo sysctl -w vm.max_map_count=262144
+
+      - name: Install k3d
+        run: curl -fsSL "https://raw.githubusercontent.com/k3d-io/k3d/${K3D_VERSION}/install.sh" | TAG="${K3D_VERSION}" bash
+
+      - name: Create the cluster
+        run: k3d cluster create urdr --port "31000-31010:31000-31010@server:0" --wait
+
+      - name: Deploy the engines
+        run: kubectl apply -k deploy/engines/overlays/ci
+
+      - name: Wait for the engines
+        run: kubectl -n urdr-engines wait --for=condition=available deploy --all --timeout=15m
+
+      - name: Run the preset tests
+        env:
+          URDR_ENGINE_LOKI_URL: http://127.0.0.1:31000
+          URDR_ENGINE_OPENSEARCH_URL: http://127.0.0.1:31001
+          URDR_ENGINE_CLICKHOUSE_URL: http://127.0.0.1:31002
+          URDR_ENGINE_GRAFANA_URL: http://127.0.0.1:31003
+          URDR_ENGINE_GRAYLOG_URL: http://127.0.0.1:31004
+          URDR_ENGINE_GRAYLOG_GELF_URL: http://127.0.0.1:31005
+        run: cargo test --locked -p urdr-source --test engines -- --ignored --nocapture
+
+      - name: Engines on failure
+        if: failure()
+        run: |
+          kubectl -n urdr-engines get pods -o wide
+          kubectl -n urdr-engines get events --sort-by=.lastTimestamp | tail -n 40
+          for engine in loki opensearch clickhouse grafana graylog graylog-mongodb graylog-opensearch; do
+            echo "== $engine"
+            kubectl -n urdr-engines logs "deploy/$engine" --tail=40 || true
+          done
