@@ -13,10 +13,9 @@ use urdr_config::profile::{Check, Profile};
 use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::{ExternalId, identify};
-use urdr_model::message::Message;
+use urdr_model::message::{Level, Message};
 use urdr_model::raw::Raw;
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Report, Row};
-use urdr_source::level::level;
 use urdr_source::time::parse_time;
 
 #[derive(clap::Args)]
@@ -280,8 +279,8 @@ fn message(number: usize, raw: &Value, mapping: &Mapping) -> Result<Message, Str
         .unwrap_or("")
         .to_string();
     let message_level = match object.get(&mapping.level) {
-        Some(Value::String(s)) => level(s),
-        Some(Value::Number(n)) => level(&n.to_string()),
+        Some(Value::String(s)) => Level::from_source(s),
+        Some(Value::Number(n)) => Level::from_source(&n.to_string()),
         _ => Default::default(),
     };
     let mapped: BTreeSet<&str> = [mapping.time.as_str(), mapping.level.as_str()]

@@ -10,10 +10,9 @@ use serde_json::error::Category;
 
 use urdr_config::pattern;
 use urdr_config::source::{FileFormat, FileSource as FileConfig};
-use urdr_model::message::Message;
+use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 
-use crate::level::level;
 use crate::time::parse_time;
 use crate::{FetchError, Fetched, Request, Source, Term};
 
@@ -195,7 +194,7 @@ pub fn parse_lines(
             service: NormText::new(group("service")),
             level: caps
                 .name("level")
-                .map(|m| level(m.as_str()))
+                .map(|m| Level::from_source(m.as_str()))
                 .unwrap_or_default(),
             text: NormText::new(group("text")),
             fields: BTreeMap::new(),
@@ -241,7 +240,6 @@ pub fn parse_jsonl(reader: impl BufRead, origin: &str) -> Result<Vec<Message>, F
 #[cfg(test)]
 mod tests {
     use super::*;
-    use urdr_model::message::Level;
 
     fn parse(input: &str) -> Result<Vec<Message>, FileError> {
         parse_jsonl(input.as_bytes(), "test.jsonl")
@@ -263,6 +261,22 @@ mod tests {
     }
 
     #[test]
+    fn levels_read_as_in_a_map() {
+        let input = [r#""DEBUG""#, r#""trace""#, "3", r#""loud""#]
+            .map(|level| {
+                format!(
+                    r#"{{"time":"2026-11-28T10:00:00Z","service":"a","text":"x","level":{level}}}"#
+                )
+            })
+            .join("\n");
+        let levels: Vec<Level> = parse(&input).unwrap().iter().map(|m| m.level).collect();
+        assert_eq!(
+            levels,
+            [Level::Debug, Level::Debug, Level::Error, Level::Unknown]
+        );
+    }
+
+    #[test]
     fn rejects_time_without_offset() {
         let input = r#"{"time":"2026-11-28T10:00:00","service":"a","text":"x"}"#;
         assert!(matches!(parse(input), Err(FileError::Line { line: 1, .. })));
@@ -271,7 +285,7 @@ mod tests {
     #[test]
     fn error_text_carries_no_content() {
         let cases = [
-            r#"{"time":"2026-11-28T10:00:00Z","service":"a","text":"x","level":"PLANTED-1"}"#,
+            r#"{"time":"2026-11-28T10:00:00Z","service":"a","text":"x","level":["PLANTED-1"]}"#,
             r#"{"time":"2026-11-28T10:00:00Z","service":"a","text":"x","PLANTED-2":1}"#,
             r#"{"time":"PLANTED-3","service":"a","text":"x"}"#,
             r#"{"time":"2026-11-28T10:00:00Z","service":"a","text":"PLANTED-4"#,

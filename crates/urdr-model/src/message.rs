@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
 use jiff::Timestamp;
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use crate::norm::NormText;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Level {
     Error,
     Warn,
@@ -15,6 +15,32 @@ pub enum Level {
     Debug,
     #[default]
     Unknown,
+}
+
+impl Level {
+    /// A level name or syslog number as sources write it; anything else is
+    /// `Unknown`. A source will be able to override the mapping in config;
+    /// this is the default.
+    pub fn from_source(text: &str) -> Level {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "0" | "1" | "2" | "3" | "emerg" | "emergency" | "alert" | "crit" | "critical"
+            | "fatal" | "panic" | "err" | "error" | "e" | "f" => Level::Error,
+            "4" | "warn" | "warning" | "w" => Level::Warn,
+            "5" | "6" | "notice" | "info" | "information" | "informational" | "i" => Level::Info,
+            "7" | "debug" | "trace" | "verbose" | "d" | "t" | "v" => Level::Debug,
+            _ => Level::Unknown,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Level {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match Value::deserialize(deserializer)? {
+            Value::String(s) => Ok(Level::from_source(&s)),
+            Value::Number(n) => Ok(Level::from_source(&n.to_string())),
+            _ => Err(D::Error::custom("level is not a string or a number")),
+        }
+    }
 }
 
 /// A log message as every source reduces it (docs/sources.md, "Normalized message").
@@ -64,5 +90,20 @@ fn as_text(value: &Value) -> Option<String> {
         Value::Number(n) => Some(n.to_string()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Array(_) | Value::Object(_) | Value::Null => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_syslog_numbers() {
+        assert_eq!(Level::from_source("ERR"), Level::Error);
+        assert_eq!(Level::from_source("3"), Level::Error);
+        assert_eq!(Level::from_source(" Warning "), Level::Warn);
+        assert_eq!(Level::from_source("6"), Level::Info);
+        assert_eq!(Level::from_source("TRACE"), Level::Debug);
+        assert_eq!(Level::from_source("loud"), Level::Unknown);
     }
 }

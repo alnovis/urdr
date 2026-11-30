@@ -14,10 +14,9 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 use urdr_config::http::TimeUnit;
-use urdr_model::message::Message;
+use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 
-use crate::level::level;
 use crate::time::parse_time;
 
 /// Filters left out of the expression's library: the environment holds the
@@ -222,9 +221,9 @@ fn message(value: &Val, times: &Times<'_>) -> Result<Message, &'static str> {
         _ => return Err("text is not a string"),
     };
     let level = match take("level") {
-        None => urdr_model::message::Level::Unknown,
-        Some(Value::String(s)) => level(&s),
-        Some(Value::Number(n)) => level(&n.to_string()),
+        None => Level::Unknown,
+        Some(Value::String(s)) => Level::from_source(&s),
+        Some(Value::Number(n)) => Level::from_source(&n.to_string()),
         Some(_) => return Err("level is not a string or a number"),
     };
     let fields: BTreeMap<String, Value> = match take("fields") {

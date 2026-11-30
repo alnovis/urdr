@@ -136,7 +136,7 @@ Everything below the core is reduced to:
 |---|---|
 | `time` | UTC; parsed from RFC3339, epoch s/ms/ns, numbers or strings. A timestamp without a zone is read in the source's `tz` (config, default UTC, always explicit in `urd sources`) |
 | `service` | string |
-| `level` | `error`, `warn`, `info`, `debug`, `unknown`; mapped from source values in config (syslog `3`, `ERR`, `error`, ...) |
+| `level` | `error`, `warn`, `info`, `debug`, `unknown`; mapped from a name or a syslog number (`3`, `ERR`, `TRACE`, ...), the same in `map`, line logs and JSONL; anything else is `unknown` |
 | `text` | string |
 | `fields` | map; only allowed fields survive, see obfuscation.md |
 
