@@ -1,7 +1,8 @@
 # Loki behind Grafana through POST /api/ds/query: one service-account token
 # (URDR_SOURCE_<NAME>_TOKEN) for every data source Grafana guards. Set url
 # and datasource. Times go as strings of epoch milliseconds; the frame's
-# columns become rows in the map. Per-query errors are counted.
+# columns become rows in the map. Per-query errors are counted. The labels
+# are the fields, less those already read as service and level.
 type = "http"
 query = "logql"
 time_format = "epoch_ms"
@@ -19,7 +20,7 @@ map = '''
     service: (.labels.service_name // .labels.app // .labels.job // "unknown"),
     level: (.labels.level // .labels.detected_level),
     text: (.Line // .body),
-    fields: (.labels // {}) }
+    fields: (.labels // {} | del(.service_name, .level, .detected_level)) }
 '''
 
 [parameters]

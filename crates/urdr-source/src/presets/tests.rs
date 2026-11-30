@@ -211,8 +211,10 @@ fn opensearch_sorts_with_a_tie_breaker_and_counts_shard_failures() {
     run(async {
         let hits = |failed: u64| {
             answer(json!({ "_shards": { "failed": failed }, "hits": { "hits": [
-                { "_source": { "@timestamp": "2026-11-25T10:00:01Z", "service": { "name": "orders" },
-                               "log": { "level": "error" }, "message": "order 1042 failed" },
+                { "_source": { "@timestamp": "2026-11-25T10:00:01Z",
+                               "service": { "name": "orders", "version": "1.4" },
+                               "log": { "level": "error" }, "message": "order 1042 failed",
+                               "host": "web-1" },
                   "sort": [1795600801000_u64, 7] }
             ] } }))
         };
@@ -222,6 +224,12 @@ fn opensearch_sorts_with_a_tie_breaker_and_counts_shard_failures() {
         assert_eq!(texts(&fetched), ["order 1042 failed"]);
         assert_eq!(fetched.messages[0].service.as_str(), "orders");
         assert_eq!(fetched.messages[0].level, Level::Error);
+        // What was read as time, service, level and text is not a field
+        // again; an emptied object goes too.
+        assert_eq!(
+            json!(fetched.messages[0].fields),
+            json!({ "host": "web-1", "service": { "version": "1.4" } })
+        );
         let seen = seen.await.unwrap();
         assert!(
             seen[0].line.starts_with("POST /logs-*/_search "),
@@ -298,6 +306,8 @@ fn grafana_loki_turns_frames_into_rows() {
         assert_eq!(texts(&fetched), ["order 1042 paid", "order 1042 failed"]);
         assert_eq!(fetched.messages[1].level, Level::Error);
         assert_eq!(fetched.messages[1].fields["app"], "orders");
+        // The level label was read as the level, not kept as a field.
+        assert!(!fetched.messages[1].fields.contains_key("level"));
         let seen = seen.await.unwrap();
         assert!(seen[0].line.starts_with("POST /api/ds/query "));
         assert_eq!(seen[0].headers["authorization"], "Bearer secret");

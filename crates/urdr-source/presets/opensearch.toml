@@ -2,7 +2,8 @@
 # and index. The sort breaks ties by _doc, which is unique per shard only:
 # pages may skip documents that share a timestamp across shards; a point in
 # time with _shard_doc would close that and needs a request the preset
-# cannot send yet. Shard failures are counted as errors.
+# cannot send yet. Shard failures are counted as errors. The document is the
+# fields, less what is already read as time, service, level and text.
 type = "http"
 query = "lucene"
 time_format = "rfc3339"
@@ -16,7 +17,11 @@ map = '''
     service: ($s.service.name? // $s["service.name"] // "unknown"),
     level: ($s.log.level? // $s["log.level"] // $s.level),
     text: ($s.message // ""),
-    fields: $s }
+    fields: ($s
+      | del(.["@timestamp"], .message, .["service.name"], .["log.level"], .level)
+      | if (.service | type) == "object" then .service |= del(.name) else . end
+      | if (.log | type) == "object" then .log |= del(.level) else . end
+      | with_entries(select(.value != {}))) }
 '''
 
 [parameters]
