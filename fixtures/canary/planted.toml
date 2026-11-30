@@ -35,6 +35,22 @@ wrapped = "ZXlKbElqb2libVZ6ZEM1allXNWhjbmswUUdWNFlXMXdiR1V1YjNKbkluMCUzRA=="
 layers = ["base64", "url", "base64", "json"]
 
 [[planted]]
+name = "person name after a personal key"
+value = "Wilhelmina Quastmeyer"
+
+[[planted]]
+name = "personal id after a personal key"
+value = "500100732259"
+
+[[planted]]
+name = "email in a hex dump"
+value = "quill.canary5@example.org"
+
+[[planted]]
+name = "email in octal escapes"
+value = "qu\u0456ll.canary6@example.org"
+
+[[planted]]
 name = "phone"
 value = "+49 30 90182736"
 

@@ -1462,7 +1462,7 @@ fn window(
     }
 }
 
-/// `epoch 7c41a2d9e0b35f18 | tokens 1`, with the reason when the tokens
+/// `epoch 7c41a2d9e0b35f18 | tokens 2`, with the reason when the tokens
 /// cannot be revealed.
 fn epoch_text(shared: &Shared) -> SafeText {
     safe_format!(

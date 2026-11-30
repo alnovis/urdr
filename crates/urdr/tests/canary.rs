@@ -18,7 +18,7 @@ use common::{audit_log, root, scratch, text, urd_env};
 
 const FROM: &str = "2026-11-25T09:00:00Z";
 const TO: &str = "2026-11-25T09:01:00Z";
-const MESSAGES: usize = 33;
+const MESSAGES: usize = 37;
 const PROFILES: [&str; 2] = ["canary", "canary-rules"];
 /// Keyed by a phone the user gives through elicitation: the MCP run only.
 const KEY_PROFILE: &str = "canary-key";

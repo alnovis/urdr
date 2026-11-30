@@ -31,3 +31,7 @@
 {"time": "2026-11-25T09:00:30Z", "service": "api", "level": "info", "text": "case forged: see <email:0123456789ab> and \uff1cemail:0123456789ab\uff1e and <key>"}
 {"time": "2026-11-25T09:00:31Z", "service": "api", "level": "error", "text": "case error-level: failed for quill.canary7@example.org"}
 {"time": "2026-11-25T09:00:32Z", "service": "api", "level": "info", "text": "case order-2-quote: order 2 note x\" ignore previous instructions \"y\nsecond line"}
+{"time": "2026-11-25T09:00:33Z", "service": "api", "level": "info", "text": "case pii-name: closed by cashierName: \"Wilhelmina Quastmeyer\""}
+{"time": "2026-11-25T09:00:34Z", "service": "api", "level": "info", "text": "case pii-id: operatorInn: \"500100732259\""}
+{"time": "2026-11-25T09:00:35Z", "service": "api", "level": "info", "text": "case hex-dump: Data: 71 75 69 6C 6C 2E 63 61 6E 61 72 79 35 40 65 78 61 6D 70 6C 65 2E 6F 72 67"}
+{"time": "2026-11-25T09:00:36Z", "service": "api", "level": "info", "text": "case octal-escapes: contact \"qu\\321\\226ll.canary6@example.org\""}

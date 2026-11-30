@@ -423,6 +423,14 @@ impl<'a> Sanitizer<'a> {
                 self.whole(value, "secret")
             });
         }
+        if self.detectors.is_person_key(key) && matches!(shape(value), Shape::Scalar) {
+            let unset = matches!(value, Tree::Text(text) if is_unset(text));
+            return Some(if unset {
+                self.scalar(value, counts)
+            } else {
+                self.whole(value, "person")
+            });
+        }
         let allowed = states.iter().any(|s| self.complete(s));
         match (allowed, shape(value)) {
             (true, Shape::Scalar) => Some(self.scalar(value, counts)),

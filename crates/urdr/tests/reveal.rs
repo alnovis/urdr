@@ -67,7 +67,7 @@ fn messages(dir: &Path) -> (String, String) {
     (epoch.to_string(), page.to_string())
 }
 
-/// The epoch of `epoch 7c41a2d9e0b35f18 | tokens 1`.
+/// The epoch of `epoch 7c41a2d9e0b35f18 | tokens 2`.
 fn epoch(line: &str) -> String {
     line.strip_prefix("epoch ").unwrap()[..16].to_string()
 }
@@ -231,14 +231,14 @@ fn another_token_scheme_is_refused_by_both_versions() {
         &dir,
         "<email:0123456789ab>",
         "0123456789abcdef",
-        &["--tokens", "2"],
+        &["--tokens", "1"],
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = urd_env(&dir, &args, &[]);
     assert_eq!(out.status.code(), Some(1));
     assert_eq!(
         stderr(&out),
-        "error: the token is of token scheme 2; this urd makes scheme 1 and cannot reveal it\n"
+        "error: the token is of token scheme 1; this urd makes scheme 2 and cannot reveal it\n"
     );
 }
 
@@ -257,7 +257,7 @@ fn a_master_open_to_others_marks_the_epoch_not_revealable() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let line = text(&out.stdout).lines().next().unwrap().to_string();
     assert!(
-        line.ends_with(" (not revealable: master file open to others) | tokens 1"),
+        line.ends_with(" (not revealable: master file open to others) | tokens 2"),
         "{line}"
     );
     assert!(

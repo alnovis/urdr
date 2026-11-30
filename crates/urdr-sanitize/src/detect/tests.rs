@@ -120,6 +120,74 @@ mod categories {
     }
 
     #[test]
+    fn a_person_after_a_personal_key_name() {
+        // Quoted: the whole name, words and all; the canonical form is
+        // lower case with single spaces.
+        assert_eq!(
+            plain(r#"operator: "Ivan  Petrov" kind: "SALE""#),
+            format!(
+                r#"operator: "{}" kind: "SALE""#,
+                token("person", "ivan petrov")
+            )
+        );
+        // By ending: compound names, the main form in real logs.
+        assert_eq!(
+            plain(r#"{"customerLastName": "Petrova", "operatorInn": "500100732259"}"#),
+            format!(
+                r#"{{"customerLastName": "{}", "operatorInn": "{}"}}"#,
+                token("person", "petrova"),
+                token("person", "500100732259")
+            )
+        );
+        assert_eq!(
+            plain("cashier=Sidorov shift 5"),
+            format!("cashier={} shift 5", token("person", "sidorov"))
+        );
+        // Whole only: these mean something else inside a longer name.
+        assert_eq!(
+            plain(r#"ipAddress: "lab" operatorMessage: "2" buyerId: "7""#),
+            r#"ipAddress: "lab" operatorMessage: "2" buyerId: "7""#
+        );
+        // Bare `name` and `user` are no person keys; unset values stay.
+        assert_eq!(
+            plain(r#"name: "Milk" user: "Shop 7""#),
+            r#"name: "Milk" user: "Shop 7""#
+        );
+        assert_eq!(plain("surname: null"), "surname: null");
+    }
+
+    #[test]
+    fn person_keys_from_config_and_turning_the_category_off() {
+        let more =
+            detectors("person_keys = [\"courier_name\"]\nperson_key_endings = [\"nickname\"]");
+        assert_eq!(
+            out(&more, r#"courierName: "Oleg""#, None),
+            format!(r#"courierName: "{}""#, token("person", "oleg"))
+        );
+        assert!(more.is_person_key("COURIER-NAME"));
+        assert!(more.is_person_key("buyerNickname"));
+        assert!(!more.is_person_key("mainCourierName"));
+        let off = detectors("disable = [\"person\"]");
+        assert_eq!(
+            out(&off, r#"operator: "Ivan""#, None),
+            r#"operator: "Ivan""#
+        );
+        assert!(!off.is_person_key("operator"));
+    }
+
+    #[test]
+    fn a_hex_dump_goes_whole_and_short_hex_stays() {
+        let dump = "05 00 8C 05 F4 03 04 00 92 AA 07 6B FA 03 0A 00 35 38";
+        assert_eq!(
+            plain(&format!("Data: {dump}")),
+            format!("Data: {}", token("opaque", dump))
+        );
+        // A MAC address and a short run are not dumps.
+        assert_eq!(plain("mac 00:1A:2B:3C:4D:5E"), "mac 00:1A:2B:3C:4D:5E");
+        assert_eq!(plain("bytes 01 02 03"), "bytes 01 02 03");
+    }
+
+    #[test]
     fn email_with_letters_of_any_script() {
         // A Cyrillic letter in the domain: a homoglyph of Latin "a".
         let address = "alice@ex\u{430}mple.com";

@@ -21,6 +21,7 @@ pub const BUILT_IN: &[&str] = &[
     "bearer",
     "connection",
     "secret",
+    "person",
     "ip",
     "opaque",
 ];
@@ -43,6 +44,13 @@ pub struct Config {
     pub categories: BTreeMap<Path, String>,
     #[serde(default, rename = "category")]
     pub custom: Vec<Category>,
+    /// Key names whose values in text are a person's, on top of the
+    /// built-in ones; compared lower-cased, without `_` and `-`.
+    #[serde(default)]
+    pub person_keys: Vec<String>,
+    /// Endings of such key names, on top of the built-in ones.
+    #[serde(default)]
+    pub person_key_endings: Vec<String>,
     /// The audit log; by default `urdr/audit.jsonl` in the state directory.
     /// A relative path is taken from the config directory.
     pub audit_log: Option<std::path::PathBuf>,
@@ -248,7 +256,7 @@ impl Config {
     /// and IP address are contact data), declared by config categories.
     pub fn class_of(&self, category: &str) -> Option<Class> {
         match category {
-            "email" | "phone" | "ip" => Some(Class::Contact),
+            "email" | "phone" | "ip" | "person" => Some(Class::Contact),
             other if BUILT_IN.contains(&other) => Some(Class::Credential),
             other => self
                 .custom

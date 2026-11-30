@@ -113,6 +113,27 @@ mod algorithms {
     }
 
     #[test]
+    fn unescape_resolves_bytes_that_spell_non_ascii_utf8() {
+        // Protobuf text writes non-ASCII as octal bytes, C as \x bytes.
+        assert_eq!(
+            unescape(r#"user: "\320\234\320\221 \342\204\226 47""#).as_deref(),
+            Some("user: \"\u{41c}\u{411} \u{2116} 47\"")
+        );
+        assert_eq!(
+            unescape(r"name \xd0\x9c\xd0\x91").as_deref(),
+            Some("name \u{41c}\u{411}")
+        );
+        // Escaped quotes and octal bytes in one text.
+        assert_eq!(
+            unescape(r#"a \"b\" \320\234"#).as_deref(),
+            Some("a \"b\" \u{41c}")
+        );
+        // ASCII bytes alone change nothing; bytes that are not UTF-8 stay.
+        assert_eq!(unescape(r"C:\123\x41"), None);
+        assert_eq!(unescape(r"\377\376"), None);
+    }
+
+    #[test]
     fn json_at_takes_structures_and_reports_what_it_read() {
         let (found, read) = json_at(r#"{"a":{"b":[1,{"c":2}]}} tail"#);
         assert_eq!(found.map(|(_, len)| len), Some(23));

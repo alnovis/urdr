@@ -197,6 +197,20 @@ its engine in a container.
 - Audit log.
 - Deny rules for Claude Code and Cursor in `clients/`.
 - Snapshot test of tool descriptions and instructions.
+- Personal values with no form of their own, found in the live e2e: a full
+  name and a 12-digit personal id in `name: "value"` lines of a logged
+  document, and the same again as hex bytes in a dump after it. Detectors
+  find values by form (email, phone, card), and a name has none; hex bytes
+  hide anything. Before 0.2.0:
+  - a detector by key name in text, as the secret detector does for
+    `password: ...`: a built-in list of personal key names (`name`,
+    `firstName`, `lastName`, `surname`, `fullName`, `operator`, `cashier`,
+    `inn`, `snils`, `passport`, `address`, `birthDate`, ...) that
+    `config.toml` extends; the value after `key: "..."`, `key=...` or
+    `"key": "..."` becomes a token. A heuristic that errs toward hiding;
+  - hex byte dumps and escaped strings (`\320\234...`) decoded as layers of
+    the decoder, as base64, URL and JSON in text are, so detectors see what
+    they hold; a long dump that decodes to nothing becomes `opaque`.
 
 Done when: Claude Code answers "what happened to order X" end to end over the
 file source and over Loki, and the canary passes through the MCP channel.
@@ -236,6 +250,16 @@ Done when: acceptance check 4 passes.
 - `urd profile explain`; the JSON Schema of the config.
 - The work profile moves its protobuf fields from regexes to the schema;
   parity still passes.
+- For text without a schema (the gap found in phase 5, beyond the key-name
+  detector):
+  - deny by default for quoted string values of `key: value` pairs in text:
+    hidden unless the profile allows the key. Guessing structure is unsafe
+    for allowing, safe for hiding;
+  - the text mode per service, not only per profile or config:
+    `rules-only` for one service, full text for the rest;
+  - the data probe (`urd sources --check NAME --profile P`) reports string
+    values under personal-looking keys that the profile does not hide, by
+    key name and count only.
 
 Done when: the work profile allows protobuf fields by path and its output
 keeps parity.

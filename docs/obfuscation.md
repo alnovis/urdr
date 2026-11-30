@@ -169,7 +169,7 @@ the flag gives it `class = "contact"`.
 Every process builds its tokens on the stored master. When it cannot have
 it (the store refuses, the file is open to others), it uses a random one,
 warns on stderr, and its headers say so: `epoch 7c41a2d9e0b35f18 (not
-revealable: key store refused) | tokens 1`, so a person who later wants a
+revealable: key store refused) | tokens 2`, so a person who later wants a
 value knows at once that it cannot be had.
 On the team server `token` computes a token for a value typed on a page, so a
 person can hand a sensitive key to the model (mcp.md, "Sensitive keys");
@@ -214,13 +214,14 @@ other categories (`postgres://u:p@host` holds something like an email):
 | 2 | `bearer` | `bearer` or `basic`, spaces, a value of 16 characters or more | the value; the word stays | none |
 | 3 | `connection` | a URL with a password in its userinfo, the user possibly empty (`redis://:pass@host`) | `user:pass@host`; scheme and path stay | none |
 | 4 | `secret` | a value after a secret key name and `=` or `:` (see below) | the value; the key stays | none |
-| 5 | `email` | Unicode letters and digits around `@` and a dotted domain | the address | lower case |
-| 6 | `iban` | an IBAN, grouped by spaces or not, passing mod 97 | the IBAN | upper case, letters and digits |
-| 7 | `card` | 13 to 19 digits, plain or grouped by spaces or dashes, passing Luhn | the number | digits |
-| 8 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
-| 9 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
-| 10 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
-| 11 | `opaque` | a UUID, or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, not a name of words and numbers (see below), hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run or the part | none |
+| 5 | `person` | a value after a personal key name and `=` or `:` (see below) | the value, inside its quotes whole; the key stays | lower case, words apart by one space |
+| 6 | `email` | Unicode letters and digits around `@` and a dotted domain | the address | lower case |
+| 7 | `iban` | an IBAN, grouped by spaces or not, passing mod 97 | the IBAN | upper case, letters and digits |
+| 8 | `card` | 13 to 19 digits, plain or grouped by spaces or dashes, passing Luhn | the number | digits |
+| 9 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
+| 10 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
+| 11 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
+| 12 | `opaque` | a UUID; a dump of 16 bytes or more as hex pairs apart (`05 00 8C 05 ...`); or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, not a name of words and numbers (see below), hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run, the part or the dump | none |
 
 - **Phone.** A number with `+` that `phonenumber` finds valid, needing no
   region; or a number in a phone shape: groups `(3) 3-2-2`, `(3) 3-4`,
@@ -242,6 +243,29 @@ other categories (`postgres://u:p@host` holds something like an email):
   `Authorization: Bearer` and `Basic` stay with the `bearer` detector. In a
   tree, see "No exemptions per field". The cost: `PWD=/home/user` becomes a
   token too.
+- **Personal key names.** A name, a personal id or a birth date has no
+  form a detector could see; only the key in front of it tells. A key,
+  lower-cased and without `_` and `-`, is personal when it is one of
+  `operator`, `cashier`, `address`, `buyer` (whole only: inside a longer
+  name they mean something else, `ipAddress`, `systemOperator`), or ends
+  with `inn`, `snils`, `passport`, `passportnumber`, `documentdata`,
+  `citizenship`, `lastname`, `firstname`, `middlename`, `fullname`,
+  `surname`, `patronymic`, `givenname`, `familyname`, `fio`, `birthdate`,
+  `dateofbirth`, `birthday`, `customername`, `buyername`, `clientname`,
+  `personname`, `cashiername`, `operatorname`, `cardholdername`,
+  `holdername`, `payername`, `recipientname`, `person`, `postaladdress`,
+  `deliveryaddress`, `shippingaddress`, `billingaddress`, `homeaddress`,
+  `buyeraddress` or `street` (`operatorInn`, `customerLastName`,
+  `orderDeliveryAddress`). Bare `name` and `user` are not: they are as
+  often a product or an organization. `person_keys` and
+  `person_key_endings` in `config.toml` add more. A value in quotes is
+  taken whole, so a name of several words is one token; an unquoted one
+  ends at a space. In a tree, a scalar under such a key is a `person`
+  token even on an allowed path, as with secret keys. The lists come from
+  real logs and err toward hiding: `userInn` is often an organization's
+  id, and goes too. A name in the middle of a key (`operatorInnToTransfer`)
+  is not caught. The category is `contact`: `urd reveal` shows it without
+  `--credential`.
 - **Unset values** are no secrets: a whole value of `null`, `none`,
   `undefined`, `nil`, the empty string, `<redacted>`, or only `*`, `x` or
   U+2022, in any case, stays as it is. Tokens for them would only join every
@@ -265,6 +289,15 @@ other categories (`postgres://u:p@host` holds something like an email):
   identifier that carries no secret, such as a Kubernetes pod suffix, may
   pass and is readable then. On the QA sample `thread_name` went from 1463
   opaque tokens to 427.
+- **Hex dumps.** A dump of bytes as hex pairs apart, 16 bytes or more
+  (`Data: 05 00 8C ...`), goes whole as `opaque`: it often repeats a
+  document byte by byte, a name included, and no detector can see inside.
+  Shorter runs (a MAC address, `01 02 03`) stay.
+- **Escaped bytes.** Bytes written as `\320\234` (protobuf text) or
+  `\xd0\x9c` (C) are decoded before detection when they spell non-ASCII
+  UTF-8, so an address or a phone written that way is found, and the model
+  reads the text instead of escapes. ASCII bytes alone (`C:\123`) and
+  bytes that are not UTF-8 stay as written.
 - **IP.** Internal addresses become tokens too, and so do version numbers
   of four parts up to 255; both cost readability only, and the links stay.
 - **Overlaps.** A match inside one of higher priority is dropped. A match
@@ -652,6 +685,8 @@ phone_region = "DE"          # for numbers written without a country code
 disable = ["iban"]           # built-in categories turned off
 text = "rules-only"          # the floor: a profile can be stricter, never looser
 audit_log = "/var/log/urdr/audit.jsonl"  # default: urdr/audit.jsonl in the state directory
+person_keys = ["courier"]        # whole key names whose values are a person's
+person_key_endings = ["nickname"]  # endings of such names, beyond the built-in ones
 
 [categories]
 "shop.v1.Order.buyer.name" = "name"

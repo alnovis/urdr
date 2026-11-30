@@ -108,7 +108,7 @@ fn messages_and_message_need_a_closed_window() {
     let stdout = text(&out.stdout);
     let (epoch, page) = stdout.split_once('\n').unwrap();
     assert!(
-        epoch.starts_with("epoch ") && epoch.ends_with(" | tokens 1"),
+        epoch.starts_with("epoch ") && epoch.ends_with(" | tokens 2"),
         "{stdout}"
     );
     assert!(page.starts_with("m1 "), "{stdout}");

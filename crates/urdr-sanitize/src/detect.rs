@@ -39,6 +39,57 @@ pub const SECRET_ENDINGS: &[&str] = &[
 /// Header names whose whole values are credentials.
 pub const SECRET_HEADERS: &[&str] = &["authorization", "cookie", "setcookie"];
 
+/// Key names whose values are a person's, in text and in trees: values with
+/// no form a detector could see. Names are compared lower-cased, without
+/// `_` and `-`. These match whole: as part of a longer name they mean
+/// something else (`ipAddress`, `systemOperator`). Bare `name` and `user`
+/// are left out, being as often a product or an organization.
+/// `person_keys` in config.toml adds more.
+pub const PERSON_KEYS: &[&str] = &["operator", "cashier", "address", "buyer"];
+
+/// Endings of key names whose values are a person's: unambiguous at the end
+/// of a longer name (`operatorInn`, `customerLastName`, `deliveryAddress`).
+/// `inn` also hides an organization's id (`userInn`): hiding too much, not a
+/// leak. `person_key_endings` in config.toml adds more.
+pub const PERSON_KEY_ENDINGS: &[&str] = &[
+    "inn",
+    "snils",
+    "passport",
+    "passportnumber",
+    "documentdata",
+    "citizenship",
+    "lastname",
+    "firstname",
+    "middlename",
+    "fullname",
+    "surname",
+    "patronymic",
+    "givenname",
+    "familyname",
+    "fio",
+    "birthdate",
+    "dateofbirth",
+    "birthday",
+    "customername",
+    "buyername",
+    "clientname",
+    "personname",
+    "cashiername",
+    "operatorname",
+    "cardholdername",
+    "holdername",
+    "payername",
+    "recipientname",
+    "person",
+    "postaladdress",
+    "deliveryaddress",
+    "shippingaddress",
+    "billingaddress",
+    "homeaddress",
+    "buyeraddress",
+    "street",
+];
+
 /// A part of scanned text: sanitized text, a token, or the requested key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {
@@ -59,6 +110,10 @@ pub struct Detectors {
     custom: Vec<Custom>,
     disabled: BTreeSet<String>,
     region: Option<Region>,
+    /// `PERSON_KEYS` and the config's `person_keys`, normalized.
+    person_keys: BTreeSet<String>,
+    /// `PERSON_KEY_ENDINGS` and the config's `person_key_endings`.
+    person_key_endings: Vec<String>,
 }
 
 struct Custom {
@@ -80,6 +135,7 @@ enum Kind {
     Bearer,
     Connection,
     Secret,
+    Person,
     Email,
     Iban,
     Card,
@@ -94,6 +150,7 @@ const BUILT_IN: &[Kind] = &[
     Kind::Bearer,
     Kind::Connection,
     Kind::Secret,
+    Kind::Person,
     Kind::Email,
     Kind::Iban,
     Kind::Card,
@@ -120,6 +177,15 @@ static CONNECTION: LazyLock<Regex> = LazyLock::new(|| {
 static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b([a-z0-9][a-z0-9_-]*)["']?\s*[:=]"#).unwrap());
 static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*["']?([^\s"',;&]+)"#).unwrap());
+/// A person's value: inside its quotes when quoted, a name of several words
+/// included; else one word.
+static PERSON_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"',;&]+))"#).unwrap()
+});
+/// A dump of bytes as hex pairs apart, 16 bytes or more: what it holds no
+/// detector can see, so it goes whole.
+static HEX_DUMP: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b[0-9A-Fa-f]{2}(?:[ :][0-9A-Fa-f]{2}){15,}\b").unwrap());
 /// A header value: inside its quotes when quoted, else to the end of the
 /// line, quotes within it included.
 static HEADER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
@@ -204,11 +270,49 @@ impl Detectors {
                 Some(Region { id, prefix })
             }
         };
+        let person_keys = PERSON_KEYS
+            .iter()
+            .map(|k| k.to_string())
+            .chain(config.person_keys.iter().map(|k| normal_key(k)))
+            .collect();
+        let person_key_endings = PERSON_KEY_ENDINGS
+            .iter()
+            .map(|k| k.to_string())
+            .chain(config.person_key_endings.iter().map(|k| normal_key(k)))
+            .collect();
         Ok(Self {
             custom,
             disabled: config.disable.iter().cloned().collect(),
             region,
+            person_keys,
+            person_key_endings,
         })
+    }
+
+    /// Whether values under `key` are a person's, in text or in a tree; never
+    /// when the person category is turned off.
+    pub fn is_person_key(&self, key: &str) -> bool {
+        !self.disabled.contains("person") && self.person_name(&normal_key(key))
+    }
+
+    fn person_name(&self, key: &str) -> bool {
+        self.person_keys.contains(key) || self.person_key_endings.iter().any(|e| key.ends_with(e))
+    }
+
+    /// Values after person keys in free text: a quoted value whole, an
+    /// unquoted one to the next space or separator.
+    fn persons(&self, text: &str) -> Vec<(usize, usize)> {
+        KEY.captures_iter(text)
+            .filter_map(|c| {
+                if !self.person_name(&normal_key(c.get(1)?.as_str())) {
+                    return None;
+                }
+                let after = c.get(0)?.end();
+                let captures = PERSON_VALUE.captures(&text[after..])?;
+                let m = (1..captures.len()).find_map(|i| captures.get(i))?;
+                (!is_unset(m.as_str())).then_some((after + m.start(), after + m.end()))
+            })
+            .collect()
     }
 
     /// Escapes forged tokens, finds values and replaces them; `key` is the
@@ -293,6 +397,7 @@ impl Detectors {
             Kind::Bearer => "bearer",
             Kind::Connection => "connection",
             Kind::Secret => "secret",
+            Kind::Person => "person",
             Kind::Email => "email",
             Kind::Iban => "iban",
             Kind::Card => "card",
@@ -306,6 +411,7 @@ impl Detectors {
     fn canonical(&self, kind: Kind, raw: &str) -> String {
         match kind {
             Kind::Email => canonical::lower(raw),
+            Kind::Person => canonical::words(raw),
             Kind::Iban => canonical::iban(raw),
             Kind::Card => canonical::digits(raw),
             Kind::Phone => self.phone_canonical(raw),
@@ -355,14 +461,15 @@ impl Detectors {
 
     /// Whether a bare value, such as a profile's example key, passes the
     /// detector of `category`: its whole text is one match. None where that
-    /// cannot be told: a category without a regex; bearer, connection and
-    /// secret, whose detectors need words around the value; opaque. A
+    /// cannot be told: a category without a regex; bearer, connection,
+    /// secret and person, whose detectors need words around the value;
+    /// opaque. A
     /// config category with a group `value` has its context outside the
     /// value, so only its checksum is tried.
     pub fn detects(&self, category: &str, text: &NormText) -> Option<bool> {
         let kind = self.kind_named(category)?;
         match kind {
-            Kind::Bearer | Kind::Connection | Kind::Secret | Kind::Opaque => None,
+            Kind::Bearer | Kind::Connection | Kind::Secret | Kind::Person | Kind::Opaque => None,
             Kind::Custom(i) => {
                 let custom = &self.custom[i];
                 let regex = custom.regex.as_ref()?;
@@ -432,6 +539,7 @@ impl Detectors {
             }
             Kind::Connection => group(&CONNECTION),
             Kind::Secret => secrets(text),
+            Kind::Person => self.persons(text),
             Kind::Email => whole(&EMAIL),
             Kind::Iban => checked(text, &IBAN, |c| {
                 let m = c.get(0)?;
@@ -483,6 +591,7 @@ impl Detectors {
                     .flat_map(|(s, e)| opaque_parts(&text[s..e], s))
                     .collect();
                 found.extend(whole(&UUID));
+                found.extend(whole(&HEX_DUMP));
                 found
             }
         }
@@ -812,12 +921,16 @@ fn resolve(hits: Vec<Span>) -> (Vec<Span>, usize) {
 /// Whether a key names a secret: lower-cased, `-` read as `_`, it equals a
 /// secret name or ends with `_` and one.
 pub fn is_secret_key(key: &str) -> bool {
-    let key: String = key
-        .chars()
+    let key = normal_key(key);
+    SECRET_HEADERS.contains(&key.as_str()) || SECRET_ENDINGS.iter().any(|e| key.ends_with(e))
+}
+
+/// A key name as the key lists hold it: lower-cased, without `_` and `-`.
+fn normal_key(key: &str) -> String {
+    key.chars()
         .filter(|&c| c != '_' && c != '-')
         .flat_map(char::to_lowercase)
-        .collect();
-    SECRET_HEADERS.contains(&key.as_str()) || SECRET_ENDINGS.iter().any(|e| key.ends_with(e))
+        .collect()
 }
 
 /// A value that holds no secret: unset or already masked, as a whole.

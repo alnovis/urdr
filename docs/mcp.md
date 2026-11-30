@@ -268,7 +268,7 @@ Not in v1: the consumer is a model, and it needs text. `structuredContent` with
 ## Example: `timeline` response (abridged)
 
 ```
-handle: h-3fa91c0e7b2d4f18 | epoch 7c41a2d9e0b35f18 | tokens 1
+handle: h-3fa91c0e7b2d4f18 | epoch 7c41a2d9e0b35f18 | tokens 2
 key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages
 
 ## Checks
@@ -345,7 +345,7 @@ means nothing to the next command. So `urd messages` and `urd message` take
 the arguments of `urd timeline` (`--profile`, `--key`, `--source`, `--from`,
 `--to`) and fetch again. Before the page, `urd messages` and `urd message`
 print the epoch of their own process, as the `timeline` header has it
-(`epoch 7c41a2d9e0b35f18 | tokens 1`): the page itself is the one the MCP
+(`epoch 7c41a2d9e0b35f18 | tokens 2`): the page itself is the one the MCP
 tool returns, and without the line the tokens on it could not be revealed.
 After the page, `urd timeline` prints the command to go on with, the
 window explicit:

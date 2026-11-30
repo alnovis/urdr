@@ -14,7 +14,7 @@ use crate::safe::SafeText;
 
 /// The token scheme version printed as `tokens N` in the header: it goes up
 /// when Unicode normalization, canonical forms or category priorities change.
-pub const TOKEN_SCHEME: u32 = 1;
+pub const TOKEN_SCHEME: u32 = 2;
 
 /// Values a session remembers for its tokens, and evicted tokens it still
 /// tells apart from unknown ones.

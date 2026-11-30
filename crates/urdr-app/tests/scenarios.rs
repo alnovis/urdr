@@ -102,7 +102,7 @@ fn a_timeline_has_its_header_and_sections() {
     let first = lines.next().unwrap();
     assert!(first.starts_with("handle: h-"), "{page}");
     assert!(
-        first.ends_with(" | epoch 0707070707070707 | tokens 1"),
+        first.ends_with(" | epoch 0707070707070707 | tokens 2"),
         "{page}"
     );
     assert_eq!(handle(&page).len(), 18);
@@ -522,7 +522,7 @@ fn golden_output_is_the_same_on_every_run() {
     let first = block_on(profile_test(&dir, "")).unwrap().to_string();
     assert_eq!(block_on(profile_test(&dir, "")).unwrap().to_string(), first);
     assert!(
-        first.starts_with("handle: h-0000000000000001 | epoch 0000000000000000 | tokens 1\n"),
+        first.starts_with("handle: h-0000000000000001 | epoch 0000000000000000 | tokens 2\n"),
         "{first}"
     );
 }

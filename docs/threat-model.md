@@ -53,9 +53,12 @@ determined agent). The docs never present friction as a boundary.
   on the same machine as the agent. It can read them, call the backend with
   `curl`, or run `urd reveal` through a pseudo-terminal (`script`,
   `pty.spawn`). Only a boundary (below) stops that.
-- Names and postal addresses in free text are not detected (no NER). They are
-  removed only where they sit in fields or JSON keys that are not allowed. The
-  `text = "rules-only"` mode drops original text entirely.
+- Names and postal addresses in free text are not detected (no NER), except
+  after a personal key name (`operator: "..."`, `customerLastName=...`,
+  obfuscation.md, "Personal key names"). Elsewhere they are removed only
+  where they sit in fields or JSON keys that are not allowed, or inside a
+  hex dump that goes whole. The `text = "rules-only"` mode drops original
+  text entirely.
 - Values of categories nobody configured.
 - That the model has no other path to the logs. That is the operator's job,
   see "Operator responsibilities".

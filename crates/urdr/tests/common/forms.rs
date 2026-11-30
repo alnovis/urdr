@@ -57,6 +57,20 @@ pub fn forms(raw: &str, wrapped: Option<&str>, layers: &[String]) -> Vec<(String
         })
         .collect();
     out.push(("JSON, ASCII escapes".into(), ascii));
+    let hex: Vec<String> = raw.bytes().map(|b| format!("{b:02X}")).collect();
+    out.push(("hex bytes".into(), hex.join(" ")));
+    out.push(("hex bytes, lower case".into(), hex.join(" ").to_lowercase()));
+    let octal: String = raw
+        .bytes()
+        .map(|b| {
+            if b.is_ascii() {
+                char::from(b).to_string()
+            } else {
+                format!("\\{b:03o}")
+            }
+        })
+        .collect();
+    out.push(("octal escapes".into(), octal));
     if let Some(wrapped) = wrapped {
         for (i, layer) in unwrap(wrapped, layers).into_iter().enumerate() {
             out.push((format!("encoding layer {}", i + 1), layer));

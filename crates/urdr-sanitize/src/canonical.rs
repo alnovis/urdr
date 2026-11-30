@@ -7,6 +7,15 @@ pub fn lower(value: &str) -> String {
     value.to_lowercase()
 }
 
+/// A person's name or id: lower case, words apart by one space.
+pub fn words(value: &str) -> String {
+    value
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Card numbers and config categories with `canonical = "digits"`.
 pub fn digits(value: &str) -> String {
     value.chars().filter(char::is_ascii_digit).collect()

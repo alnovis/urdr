@@ -120,7 +120,7 @@ Over Loki, with the window `seed-loki` printed:
   deduplicated, one receipt already processed, and one such message
   attached to no row.
 - The Loki answer says the same; only the times differ.
-- The header of each page says `epoch ... | tokens 1`, without `(not
+- The header of each page says `epoch ... | tokens 2`, without `(not
   revealable: ...)`: the master secret was there.
 - The audit log has every call, by tokens and counts:
 

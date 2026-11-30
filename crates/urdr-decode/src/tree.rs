@@ -500,9 +500,65 @@ fn jwt_parts(original: &str, header: &Value, depth: usize, ctx: &mut Ctx) -> Tre
     ])
 }
 
+/// The text with its escapes resolved, or None when it has none worth
+/// resolving: JSON string escapes, then bytes written as `\320` or `\xd0`
+/// when they spell non-ASCII UTF-8, as protobuf text and C write it.
+fn unescape(text: &str) -> Option<String> {
+    let json = unescape_json(text);
+    let after_json = json.as_deref().unwrap_or(text);
+    unescape_bytes(after_json).or(json)
+}
+
+/// Bytes written as `\NNN` (three octal digits) or `\xNN`, resolved when
+/// one of them is above 0x7F and all of them make UTF-8; an ASCII path
+/// such as `C:\123` stays as it is.
+fn unescape_bytes(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let escape_at = |i: usize| -> Option<(u8, usize)> {
+        if bytes.get(i) != Some(&b'\\') {
+            return None;
+        }
+        match bytes.get(i + 1)? {
+            b'x' => {
+                let hex = text.get(i + 2..i + 4)?;
+                u8::from_str_radix(hex, 16).ok().map(|b| (b, 4))
+            }
+            b'0'..=b'3' => {
+                let oct = text.get(i + 1..i + 4)?;
+                oct.bytes()
+                    .all(|b| (b'0'..=b'7').contains(&b))
+                    .then(|| u8::from_str_radix(oct, 8).ok())
+                    .flatten()
+                    .map(|b| (b, 4))
+            }
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut high = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match escape_at(i) {
+            Some((byte, len)) => {
+                high |= byte > 0x7F;
+                out.push(byte);
+                i += len;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    if !high {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
 /// The text with JSON string escapes resolved, when it holds an escaped
 /// quote or a `\uXXXX`; other backslashes stay.
-fn unescape(text: &str) -> Option<String> {
+fn unescape_json(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let escaped = bytes
         .windows(2)
