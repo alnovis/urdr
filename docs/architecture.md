@@ -1,9 +1,24 @@
 # Architecture
 
-How the design in the other documents turns into code: the two lanes every
-request goes through, the data model, the crates and what each may not depend
-on, state, errors and testing. Decisions it relies on are in README.md;
-details of each part are in the documents it links.
+How the design in the other documents turns into code: the decisions it
+rests on, the two lanes every request goes through, the data model, the
+crates and what each may not depend on, state, errors and testing. Details
+of each part are in the documents it links.
+
+## Decisions
+
+| # | Decision | Detail |
+|---|---|---|
+| 1 | The server only prepares data; it never calls a model | The client decides when to call tools; which model runs, local ones included, is the client's business |
+| 2 | Rust, MCP over stdio, plus a CLI for humans | `rmcp`; `reqwest`, `jaq`, `regex`, `toml`, `serde`. Streamable HTTP in v1.x for a team server; the core does not depend on the transport |
+| 3 | Sources are declared in config, not compiled in | Built-in presets as data; new backend = new file. [sources.md](sources.md) |
+| 4 | A backend query is only a coarse prefilter | Exact matching runs in the core, so one profile gives one result on any backend; `max_messages` per fetch, row filters pushed down |
+| 5 | Profiles are pure config | No code escape hatch in v1. Proven on one domain so far; a second domain must fit before the format is frozen. [profiles.md](profiles.md) |
+| 6 | Pseudonymization is mandatory and lives in the server | Keyed HMAC tokens, 48 bits, canonical values, per-process epochs; no value map stored. [obfuscation.md](obfuscation.md) |
+| 7 | No raw search tool for the model | urdr never hands out raw data; that the model has no other path to the logs is the operator's job. [threat-model.md](threat-model.md) |
+| 8 | `regex` crate only (linear time), no lookaround | Patterns run over untrusted log text; lookaround is replaced by a declarative `boundary`; input length and automaton size are capped |
+| 9 | Two-stage MCP contract | `timeline` -> summary + `handle`; `messages` / `message` drill into the cache; tokens accepted as input; capped output, never silent truncation. [mcp.md](mcp.md) |
+| 10 | Threat model separates boundary from friction | The only boundary against an agent with a shell is a team server; key store, TTY-only reveal and client deny rules are friction. [threat-model.md](threat-model.md) |
 
 ## Two lanes
 
