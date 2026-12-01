@@ -123,6 +123,56 @@ fn a_session_answers_from_memory_and_ends_on_exit() {
 }
 
 #[test]
+fn the_ways_on_of_a_page_become_commands_of_the_prompt() {
+    let page = "Errors and warnings: errors 0, warnings 3, next: messages(h-1, level=warn)\n\
+        trace: shown 40 of 90 rows, next: timeline(handle=h-1, offset=40)\n\
+        follow: timeline(profile=payments, key=pay-71) for r1\n\
+        follow: timeline(profile=customers, key=<phone:3fa91c0e7b2d>) for r2, r3\n\
+        shown 50 of 120, next: messages(h-2, contains=\"paid, \\\"in\\\" full\", offset=50)\n\
+        again: next: messages(h-1, level=warn)";
+    assert_eq!(
+        hints(page, "h-1"),
+        [
+            "messages --level warn",
+            "timeline --offset 40",
+            "timeline --profile payments --key pay-71",
+            "timeline --profile customers --key '<phone:3fa91c0e7b2d>'",
+            "messages --handle h-2 --contains 'paid, \"in\" full' --offset 50",
+        ]
+    );
+    // Each one splits back into the words it was made of.
+    assert_eq!(
+        shell_words::split("messages --handle h-2 --contains 'paid, \"in\" full' --offset 50")
+            .unwrap()[4],
+        "paid, \"in\" full"
+    );
+    assert!(hints("no way on here, next: nothing", "h-1").is_empty());
+}
+
+#[test]
+fn a_new_fetch_keeps_what_it_does_not_change() {
+    let (mut app, _) = app("again");
+    let input = Cursor::new(b"timeline --to 2026-11-25T10:05:00Z\n".to_vec());
+    let mut output = Vec::new();
+    run(&mut app, request(), 0, input, &mut output)
+        .unwrap()
+        .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let first = output.split("urd> ").next().unwrap();
+    assert!(
+        first.contains("\n\nsession: messages --level warn\n"),
+        "{first}"
+    );
+    let again = output.split("urd> ").nth(1).unwrap();
+    assert!(
+        again.contains(
+            "key 1042 | profile store | source app | 2026-11-25 10:00:00..10:05:00 UTC | "
+        ),
+        "{again}"
+    );
+}
+
+#[test]
 fn the_end_of_input_ends_the_session() {
     let (mut app, _) = app("end");
     let mut output = Vec::new();

@@ -112,9 +112,30 @@ fn a_session_at_the_terminal_takes_commands_until_exit() {
     session.send_line("message m1").unwrap();
     let card = session.exp_string("urd> ").unwrap();
     assert!(card.contains("customer <key> signed in"), "{card}");
+    // A new window keeps the key: the person typed it once.
+    session
+        .send_line("timeline --to 2026-11-25T10:20:00Z")
+        .unwrap();
+    let again = session.exp_string("urd> ").unwrap();
+    assert!(!again.contains("phone for profile"), "{again}");
+    assert!(
+        again.contains("10:00:00..10:20:00 UTC | 1 messages"),
+        "{again}"
+    );
+    // A token of this session passes as the key, as a follow hint gives it.
+    let token = page
+        .split_once("key ")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .unwrap()
+        .0;
+    session
+        .send_line(&format!("timeline --profile customers --key '{token}'"))
+        .unwrap();
+    let followed = session.exp_string("urd> ").unwrap();
+    assert!(followed.contains(&format!("key {token} | ")), "{followed}");
     session.send_line("exit").unwrap();
     let after = session.exp_eof().unwrap();
-    for shown in [page, card, after] {
+    for shown in [page, card, again, after] {
         assert!(!shown.contains(DIGITS), "echoed or printed: {shown}");
     }
 }

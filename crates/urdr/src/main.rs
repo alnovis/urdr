@@ -555,12 +555,28 @@ fn group_value(text: &str) -> Result<(String, String), String> {
 
 /// Runs `timeline` in this process and returns its handle.
 fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
-    open_on(&runtime(), app, request).map_err(|e| refused(&e))
+    command_line_key(app, request)
+        .and_then(|key| open_on(&runtime(), app, request, &key))
+        .map_err(|e| refused(&e))
 }
 
-/// `open` on a given runtime: a session keeps one for all its commands, since
-/// an HTTP client's connections belong to the runtime that made them.
-fn open_on(runtime: &Runtime, app: &mut App, request: &RequestArgs) -> Result<String, AppError> {
+/// The key of a command: `--key`, or for a sensitive key what the person
+/// types at the terminal, turned into a token.
+fn command_line_key(app: &App, request: &RequestArgs) -> Result<String, AppError> {
+    app.command_line_key(&request.profile, request.key.as_deref(), |category| {
+        prompt_key(category, &request.profile)
+    })
+}
+
+/// `open` with the key decided, on a given runtime: a session keeps one for
+/// all its commands, since an HTTP client's connections belong to the
+/// runtime that made them.
+fn open_on(
+    runtime: &Runtime,
+    app: &mut App,
+    request: &RequestArgs,
+    key: &str,
+) -> Result<String, AppError> {
     let from = request
         .from
         .as_deref()
@@ -571,13 +587,10 @@ fn open_on(runtime: &Runtime, app: &mut App, request: &RequestArgs) -> Result<St
         .as_deref()
         .map(|t| parse_time("to", t))
         .transpose()?;
-    let key = app.command_line_key(&request.profile, request.key.as_deref(), |category| {
-        prompt_key(category, &request.profile)
-    })?;
     let handle = runtime.block_on(
         app.open(&TimelineRequest {
             profile: &request.profile,
-            key: &key,
+            key,
             source: &request.source,
             from,
             to,

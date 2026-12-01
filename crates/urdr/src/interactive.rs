@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 use urdr_app::{App, AppError, MessagesRequest};
 
-use crate::{Filters, RequestArgs, group_value, open_on};
+use crate::{Filters, RequestArgs, command_line_key, group_value, open_on};
 
 /// One line at the session prompt: the subcommands and flags of the CLI,
 /// without the fetch arguments the session already has.
@@ -72,7 +72,9 @@ enum Command {
 struct Session<'a> {
     app: &'a mut App,
     runtime: Runtime,
-    /// The arguments of the last fetch, for the next one to start from.
+    /// The arguments of the last fetch, for the next one to start from; its
+    /// key is the one searched, a token for a sensitive key, so the person
+    /// types it once.
     request: RequestArgs,
     /// The handle of the last fetch.
     current: String,
@@ -90,18 +92,24 @@ pub fn run(
     mut output: impl Write,
 ) -> io::Result<Result<(), AppError>> {
     let runtime = crate::runtime();
-    let current = match open_on(&runtime, app, &request) {
-        Ok(handle) => handle,
+    // The first key comes from the command line, under its rules.
+    let first = command_line_key(app, &request)
+        .and_then(|key| open_on(&runtime, app, &request, &key).map(|handle| (handle, key)));
+    let (current, key) = match first {
+        Ok(opened) => opened,
         Err(error) => return Ok(Err(error)),
     };
     let mut session = Session {
         app,
         runtime,
-        request,
+        request: RequestArgs {
+            key: Some(key),
+            ..request
+        },
         current,
     };
     match session.page(None, offset) {
-        Ok(page) => writeln!(output, "{page}")?,
+        Ok(page) => writeln!(output, "{}", session.with_hints(page))?,
         Err(error) => return Ok(Err(error)),
     }
     let mut line = String::new();
@@ -132,7 +140,7 @@ pub fn run(
             return Ok(Ok(()));
         }
         match session.command(command) {
-            Ok(text) => writeln!(output, "{text}")?,
+            Ok(text) => writeln!(output, "{}", session.with_hints(text))?,
             Err(error) => writeln!(output, "error: {}", error.text())?,
         }
     }
@@ -160,16 +168,27 @@ impl Session<'_> {
                 if !anew {
                     return self.page(handle.as_deref(), offset);
                 }
-                let request = RequestArgs {
-                    profile: profile.unwrap_or_else(|| self.request.profile.clone()),
-                    key: key.or_else(|| self.request.key.clone()),
+                let profile = profile.unwrap_or_else(|| self.request.profile.clone());
+                // The key of another profile means nothing to this one.
+                let same = profile == self.request.profile;
+                let mut request = RequestArgs {
+                    key: key.or_else(|| same.then(|| self.request.key.clone()).flatten()),
+                    profile,
                     source: source.unwrap_or_else(|| self.request.source.clone()),
                     from: from.or_else(|| self.request.from.clone()),
                     to: to.or_else(|| self.request.to.clone()),
                     filter: filter.or_else(|| self.request.filter.clone()),
                     expect_messages: None,
                 };
-                self.current = open_on(&self.runtime, self.app, &request)?;
+                // A key given here is taken as written: for a sensitive key
+                // only a token of this session passes, as in MCP, and a
+                // line at this prompt is in no shell history.
+                let key = match &request.key {
+                    Some(key) => key.clone(),
+                    None => command_line_key(self.app, &request)?,
+                };
+                self.current = open_on(&self.runtime, self.app, &request, &key)?;
+                request.key = Some(key);
                 self.request = request;
                 self.page(None, offset)
             }
@@ -196,6 +215,19 @@ impl Session<'_> {
         }
     }
 
+    /// `text` and, after it, the ways on it offers in the syntax of this
+    /// prompt, one `session: ...` line each.
+    fn with_hints(&self, text: String) -> String {
+        let lines: Vec<String> = hints(&text, &self.current)
+            .into_iter()
+            .map(|hint| format!("session: {hint}"))
+            .collect();
+        if lines.is_empty() {
+            return text;
+        }
+        format!("{text}\n\n{}", lines.join("\n"))
+    }
+
     /// A page of a fetch already made: the first one of the last fetch
     /// without a handle and an offset, as `opened_page` has it.
     fn page(&self, handle: Option<&str>, offset: usize) -> Result<String, AppError> {
@@ -207,6 +239,87 @@ impl Session<'_> {
         }
         .to_string())
     }
+}
+
+/// The calls a page offers to go on with (`next: messages(h-1, level=warn)`,
+/// `follow: timeline(profile=p, key=v)`) as commands of this prompt, each
+/// once, in page order; the handle is left out when it is `current`.
+fn hints(page: &str, current: &str) -> Vec<String> {
+    let mut starts: Vec<usize> = ["next: ", "follow: "]
+        .iter()
+        .flat_map(|marker| page.match_indices(marker).map(|(at, m)| at + m.len()))
+        .collect();
+    starts.sort_unstable();
+    let mut out: Vec<String> = Vec::new();
+    for start in starts {
+        let Some((name, args)) = call(&page[start..]) else {
+            continue;
+        };
+        let mut words = vec![name.to_string()];
+        let mut flags = Vec::new();
+        for (key, value) in args {
+            match key.as_deref() {
+                Some("handle") | None if value.starts_with("h-") => {
+                    if value != current {
+                        words.extend(["--handle".to_string(), value]);
+                    }
+                }
+                None => words.push(shell_words::quote(&value).into_owned()),
+                Some(key) => {
+                    flags.push(format!("--{key}"));
+                    flags.push(shell_words::quote(&value).into_owned());
+                }
+            }
+        }
+        words.extend(flags);
+        let hint = words.join(" ");
+        if !out.contains(&hint) {
+            out.push(hint);
+        }
+    }
+    out
+}
+
+/// An argument of a call: its name when it has one, and its value unquoted.
+type Arg = (Option<String>, String);
+
+/// A call at the start of `text`, `name(a, b=c, d="e, f")`: its name and
+/// its arguments. None when `text` holds no such call.
+fn call(text: &str) -> Option<(&str, Vec<Arg>)> {
+    let (name, rest) = text.split_once('(')?;
+    if !matches!(name, "messages" | "message" | "timeline") {
+        return None;
+    }
+    let mut args = Vec::new();
+    let (mut key, mut value) = (None, String::new());
+    let (mut quoted, mut escaped) = (false, false);
+    for c in rest.chars() {
+        if escaped {
+            value.push(match c {
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                c => c,
+            });
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ if quoted => value.push(c),
+            '=' if key.is_none() => key = Some(std::mem::take(&mut value).trim().to_string()),
+            ',' | ')' => {
+                let value = std::mem::take(&mut value);
+                args.push((key.take(), value.trim().to_string()));
+                if c == ')' {
+                    return Some((name, args));
+                }
+            }
+            c => value.push(c),
+        }
+    }
+    None
 }
 
 #[cfg(test)]
