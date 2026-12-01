@@ -278,6 +278,15 @@ keeps parity.
 
 All five acceptance checks green, the format frozen, docs matching the code.
 
+- Prebuilt macOS binaries signed with a Developer ID Application
+  certificate and notarized, with a way to get them (GitHub releases, a
+  Homebrew tap or cask that ships the binary). A build signed ad-hoc, as
+  `cargo install` makes it, is a new app to the Keychain after every
+  update: each secret asks for the login keychain password once more. A
+  Developer ID signature ties the Keychain's access list to the
+  certificate, so updates ask nothing, and Gatekeeper lets the binary run
+  without a warning. Users who build from source keep the prompts.
+
 ## 1.x: team server
 
 - `urdr-server`: Streamable HTTP, one session per MCP session.
