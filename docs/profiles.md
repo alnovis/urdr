@@ -398,7 +398,7 @@ This is where outside users come in, so it gets its own tooling:
   `path:line:column: message`; a problem found after parsing as
   `path: place: message`, where the place is logical (`rule 3 label`,
   `column 'Till' value`, `check 2 from`, `example`, `key_category`) until
-  positions arrive (plan.md, phase 6).
+  positions arrive.
   - Problems: schema with `deny_unknown_fields`, regex compilation, the
     example key against `key`, `search` and `filter_search` entries (one of
     `{ contains }`, `{ prefix }`, `{ field, equals }`; a plain field name;
@@ -455,7 +455,6 @@ Before the format is frozen, a second profile is written for a different
 domain -- the OpenTelemetry demo (Astronomy Shop) -- and must be expressed
 without code. It also becomes the public demo.
 
-The paper version is in [profile-astronomy-shop.md](profile-astronomy-shop.md).
-It added two mechanisms: values from fields (OpenTelemetry keeps IDs in
-attributes, not in the text) and expansion by trace ID (some related messages
-never mention the order).
+Writing it on paper first added two mechanisms: values from fields
+(OpenTelemetry keeps IDs in attributes, not in the text) and expansion by
+trace ID (some related messages never mention the order).

@@ -58,5 +58,5 @@ localhost. The tests use the same values.
 `cargo xtask seed-loki --url http://<node address>:31000 --fixture
 profiles/store/fixture.jsonl` pushes a fixture to Loki, moved to now and
 under a label of its own run, and prints the selector and window to ask
-with. The end-to-end check in Claude Code uses it (docs/e2e.md), and so
-does the Engines workflow.
+with. The manual end-to-end check in Claude Code uses it, and so does the
+Engines workflow.

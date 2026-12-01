@@ -16,8 +16,8 @@ ask for Apache-2.0's patent grant; the sibling projects are MIT-only), see
 [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
 
 Status: 0.1.0, a sanitizing CLI over log files (see below); the MCP server
-comes in 0.2.0. The order of work is in [plan.md](docs/plan.md), the code
-structure in [architecture.md](docs/architecture.md).
+comes in 0.2.0. The code structure is in
+[architecture.md](docs/architecture.md).
 
 ## 0.1.0: what works
 
@@ -80,16 +80,14 @@ secrets to the model provider:
 3. Deny by default, aware of log structure: fields and JSON keys pass only
    if allowed; encoded bodies are decoded before detection.
 
-Connectors to backends are a means. These three are the product. Details of
-the market: [prior-art.md](docs/prior-art.md).
+Connectors to backends are a means. These three are the product.
 
 ## Origin
 
 A Python prototype built for one team's Graylog proved the idea: a timeline by
 key, profiles with pipeline rules, masking, an agent skill with a command
 guard. It also mixed two jobs -- preparing data and driving the model -- and
-was tied to one backend and one domain. What carries over and what does not:
-[prototype.md](docs/prototype.md).
+was tied to one backend and one domain.
 
 ## Decisions
 
@@ -144,8 +142,7 @@ plugins.
    frames (columns) both go through presets, and no line of the core
    mentions Graylog or Grafana.
 4. Second domain: the OpenTelemetry demo (Astronomy Shop) profile is
-   expressed without code; it is the public demo. Paper version:
-   [profile-astronomy-shop.md](docs/profile-astronomy-shop.md).
+   expressed without code; it is the public demo.
 5. Every preset passes its integration test against the real engine in a
    container.
 

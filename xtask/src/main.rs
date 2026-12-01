@@ -1,6 +1,6 @@
 //! Repository checks run in CI (`cargo xtask check-deps`, `cargo xtask
 //! check-names`), the local parity run against the prototype (`cargo xtask
-//! parity`, docs/parity.md) and the local decoder run over log samples
+//! parity`) and the local decoder run over log samples
 //! (`cargo xtask sample`).
 
 mod parity;
@@ -28,7 +28,7 @@ enum Task {
     CheckDeps,
     /// No backend names in crates other than urdr-source.
     CheckNames,
-    /// The engine against the prototype on one fixture (docs/parity.md).
+    /// The engine against the prototype on one fixture.
     Parity(parity::Args),
     /// The decoder over a directory of JSONL samples; counts only.
     Sample(sample::Args),

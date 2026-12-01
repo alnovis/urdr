@@ -233,7 +233,7 @@ urdr/
 
 The parity runner in `xtask` takes a local settings file naming the
 prototype's fixtures, its `--dump-json` output and the ported profile
-(parity.md, "Settings"); nothing from the work repository is committed here.
+nothing from the work repository is committed here.
 `xtask sample` runs the decoder (and with `--sanitize` the sanitizer) over a
 directory of JSONL samples and prints counts only. `xtask` itself depends on
 `urdr-config`, `urdr-decode`, `urdr-sanitize`, `urdr-source` and

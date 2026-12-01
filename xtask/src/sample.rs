@@ -1,5 +1,5 @@
-//! A local run of the decoder over a directory of normalized JSONL samples
-//! (docs/plan.md, phase 3). It prints counts only: no text or value of a
+//! A local run of the decoder over a directory of normalized JSONL samples.
+//! It prints counts only: no text or value of a
 //! sample reaches the output; with `--sanitize`, top-level field names do,
 //! except names that look like values or occur rarely.
 

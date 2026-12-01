@@ -278,7 +278,7 @@ code-signing certificate of one's own (Keychain Access, Certificate
 Assistant, type Code Signing) does it for a local install:
 `codesign -f -s "<certificate name>" ~/.local/bin/urd` after each
 `cargo install`; the first signed build is prompted once more. Signed and
-notarized release binaries are planned for 1.0 (plan.md).
+notarized release binaries are planned for 1.0.
 
 #### Transport
 

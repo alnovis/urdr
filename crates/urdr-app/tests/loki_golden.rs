@@ -1,5 +1,5 @@
-//! The store profile over Loki against its golden over the file source
-//! (docs/e2e.md): the same fixture, pushed to Loki under a label of this
+//! The store profile over Loki against its golden over the file source:
+//! the same fixture, pushed to Loki under a label of this
 //! run and moved to now, must give the same timeline page, times aside.
 //! Runs with the engines (deploy/engines/README.md), as the preset tests do.
 

@@ -1,4 +1,4 @@
-//! `cargo xtask parity` (docs/parity.md): the engine against the prototype on
+//! `cargo xtask parity`: the engine against the prototype on
 //! the prototype's fixtures. It prints counts and paths only; values stay in
 //! the files a person reads. This module defines the parity JSON schema.
 
@@ -20,7 +20,7 @@ use urdr_source::time::parse_time;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// The parity settings (docs/parity.md, "Settings").
+    /// The parity settings, a local TOML file.
     #[arg(long)]
     config: PathBuf,
     /// Print fixture names and profile names in paths as numbers.
@@ -301,7 +301,7 @@ fn message(number: usize, raw: &Value, mapping: &Mapping) -> Result<Message, Str
     })
 }
 
-/// The parity JSON of urdr's report (docs/parity.md, "Schema"): rows sorted
+/// The parity JSON of urdr's report: rows sorted
 /// by start and identity, checks sorted by their JSON text, so that the order
 /// in which either side builds them does not matter.
 pub fn parity_json(profile: &Profile, key: &str, messages: Vec<Message>) -> Result<Value, String> {
@@ -611,8 +611,8 @@ pub struct Divergence {
 
 fn load_divergences(path: &Path) -> Result<Vec<Divergence>, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let file: DivergenceFile = toml::from_str(&text)
-        .map_err(|_| format!("{}: not a divergence file (docs/parity.md)", path.display()))?;
+    let file: DivergenceFile =
+        toml::from_str(&text).map_err(|_| format!("{}: not a divergence file", path.display()))?;
     Ok(file.divergence)
 }
 

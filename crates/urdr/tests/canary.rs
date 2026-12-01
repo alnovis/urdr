@@ -544,7 +544,7 @@ fn handle_of(page: &str) -> String {
         .to_string()
 }
 
-/// The canary through the MCP channel (plan.md, phase 5): one `urd mcp`
+/// The canary through the MCP channel: one `urd mcp`
 /// session takes every tool over both profiles, the planted values as
 /// `contains`, refused requests, arguments of the wrong type, and a phone
 /// given through elicitation. No planted value may be in any string of any

@@ -1,4 +1,4 @@
-//! `cargo xtask seed-loki` (docs/e2e.md): a normalized JSONL fixture into
+//! `cargo xtask seed-loki`: a normalized JSONL fixture into
 //! Loki, moved so its last message is a minute ago, under a label of its
 //! own run. Prints the label, the window and the source selector to ask
 //! with, so seeds of other runs never join it.

@@ -1,3 +1,5 @@
 /target
 !/Cargo.lock
 .DS_Store
+# Development notes: plans, the prototype, parity and the manual e2e.
+/docs/flow/
