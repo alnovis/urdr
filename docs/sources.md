@@ -258,11 +258,27 @@ A store that opens but does not answer -- a denied keychain prompt, a
 locked keyring -- is skipped for source secrets too, but no master secret
 is made while it refuses (see "Master secret" in obfuscation.md).
 
-On macOS, access to a keychain item is bound to the code signature of the
-binary that made it. A `urd` built by `cargo install` is unsigned, so after
-every rebuild or update macOS asks again whether `urd` may read its items.
-That is expected, not a broken install: allow it, or deny it and urd goes
-on to the next place.
+On macOS, the access list of a keychain item names the binaries that may
+read it by their code signature. A `urd` built by `cargo install` is
+signed ad-hoc, and an ad-hoc signature is the hash of the code, so every
+rebuild or update is a new binary to the Keychain. The first time a new
+build reads an item -- the master secret, each secret of each source --
+macOS asks for the login keychain password, once per item: with three
+sources that is up to seven prompts, each when its source is first used.
+Choose "Always Allow" and that build reads the item silently from then on.
+That is expected, not a broken install; deny instead and urd goes on to the
+next place. An MCP client that starts the new build first waits on these
+prompts, so after an update run `urd sources` at the terminal, which reads
+the secrets of every source, and one timeline, which reads the master
+secret.
+
+A build signed with a stable certificate keeps its access across updates:
+the access list then names the certificate, not the hash. A self-signed
+code-signing certificate of one's own (Keychain Access, Certificate
+Assistant, type Code Signing) does it for a local install:
+`codesign -f -s "<certificate name>" ~/.local/bin/urd` after each
+`cargo install`; the first signed build is prompted once more. Signed and
+notarized release binaries are planned for 1.0 (plan.md).
 
 #### Transport
 

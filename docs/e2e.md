@@ -50,7 +50,8 @@ configured`), and nothing else changes.
 `urd sources` lists the source; `urd timeline --profile store --key 1042
 --source file --from 2026-11-25T10:00:00Z --to 2026-11-25T10:08:00Z` in a
 terminal shows the page Claude Code will read. On macOS the first command
-asks the Keychain for the master secret: allow it (sources.md, "Secrets").
+asks for the login keychain password to read the master secret: enter it
+and choose "Always Allow" (sources.md, "Secrets").
 
 ## 3. Loki
 
