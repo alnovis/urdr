@@ -92,6 +92,33 @@ fn a_sensitive_key_is_read_at_the_terminal_without_echo() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_session_at_the_terminal_takes_commands_until_exit() {
+    let dir = config("prompt-session");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_urd"));
+    command
+        .args(timeline(&dir, "customers"))
+        .arg("--interactive")
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_STATE_HOME", state_home(&dir))
+        .env(KEY_STORE.0, KEY_STORE.1);
+    let mut session = rexpect::session::spawn_command(command, Some(10_000)).unwrap();
+    session.exp_string("phone for profile customers: ").unwrap();
+    session.send_line(TYPED).unwrap();
+    let page = session.exp_string("urd> ").unwrap();
+    assert!(page.contains("key <phone:"), "{page}");
+    session.send_line("message m1").unwrap();
+    let card = session.exp_string("urd> ").unwrap();
+    assert!(card.contains("customer <key> signed in"), "{card}");
+    session.send_line("exit").unwrap();
+    let after = session.exp_eof().unwrap();
+    for shown in [page, card, after] {
+        assert!(!shown.contains(DIGITS), "echoed or printed: {shown}");
+    }
+}
+
 #[test]
 fn a_sensitive_key_on_the_command_line_is_refused() {
     let dir = config("prompt-flag");

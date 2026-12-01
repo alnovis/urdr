@@ -3,6 +3,7 @@
 //!
 //! Depends on `urdr-app`, `urdr-mcp` and `urdr-config`.
 
+mod interactive;
 mod reveal;
 mod store;
 
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
+use tokio::runtime::Runtime;
 use urdr_app::audit::{Audit, Field};
 use urdr_app::golden::{self, GoldenError, Layout};
 use urdr_app::secrets::{self, MasterSource};
@@ -43,6 +45,10 @@ enum Command {
         /// offset=N)` asks; the window is fetched again.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// Stay open and take messages, message and timeline at a prompt, so
+        /// handles, numbers and tokens live from one command to the next.
+        #[arg(short, long)]
+        interactive: bool,
     },
     /// Message cards of a timeline, filtered on sanitized text.
     Messages {
@@ -235,7 +241,14 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let dir = cli.config_dir.as_deref();
     match cli.command {
-        Command::Timeline { request, offset } => timeline(dir, &request, offset),
+        Command::Timeline {
+            request,
+            offset,
+            interactive: true,
+        } => session(dir, request, offset),
+        Command::Timeline {
+            request, offset, ..
+        } => timeline(dir, &request, offset),
         Command::Messages { request, filters } => messages(dir, &request, &filters),
         Command::Message { id, request } => message(dir, &request, &id),
         Command::Reveal(args) => reveal::reveal(dir, &args),
@@ -494,11 +507,14 @@ fn refused(error: &AppError) -> ExitCode {
 /// Runs a use case to the end on a single-threaded runtime: one CLI command
 /// is one request.
 fn block_on<T>(future: impl Future<Output = T>) -> T {
+    runtime().block_on(future)
+}
+
+fn runtime() -> Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("a runtime for one command")
-        .block_on(future)
 }
 
 /// A sensitive key read at the controlling terminal with echo off; None
@@ -539,24 +555,26 @@ fn group_value(text: &str) -> Result<(String, String), String> {
 
 /// Runs `timeline` in this process and returns its handle.
 fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
+    open_on(&runtime(), app, request).map_err(|e| refused(&e))
+}
+
+/// `open` on a given runtime: a session keeps one for all its commands, since
+/// an HTTP client's connections belong to the runtime that made them.
+fn open_on(runtime: &Runtime, app: &mut App, request: &RequestArgs) -> Result<String, AppError> {
     let from = request
         .from
         .as_deref()
         .map(|t| parse_time("from", t))
-        .transpose()
-        .map_err(|e| refused(&e))?;
+        .transpose()?;
     let to = request
         .to
         .as_deref()
         .map(|t| parse_time("to", t))
-        .transpose()
-        .map_err(|e| refused(&e))?;
-    let key = app
-        .command_line_key(&request.profile, request.key.as_deref(), |category| {
-            prompt_key(category, &request.profile)
-        })
-        .map_err(|e| refused(&e))?;
-    let handle = block_on(
+        .transpose()?;
+    let key = app.command_line_key(&request.profile, request.key.as_deref(), |category| {
+        prompt_key(category, &request.profile)
+    })?;
+    let handle = runtime.block_on(
         app.open(&TimelineRequest {
             profile: &request.profile,
             key: &key,
@@ -569,11 +587,9 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
                 .as_ref()
                 .map(|(group, value)| (group.as_str(), value.as_str())),
         }),
-    )
-    .map_err(|e| refused(&e))?;
+    )?;
     if let Some(expected) = request.expect_messages {
-        app.expect_messages(&handle, expected)
-            .map_err(|e| refused(&e))?;
+        app.expect_messages(&handle, expected)?;
     }
     Ok(handle)
 }
@@ -596,6 +612,31 @@ fn timeline(dir: Option<&Path>, request: &RequestArgs, offset: usize) -> ExitCod
         Ok(())
     };
     run().err().unwrap_or(ExitCode::SUCCESS)
+}
+
+/// `urd timeline --interactive`: for a person at a terminal only; an agent
+/// has the same session in MCP.
+fn session(dir: Option<&Path>, request: RequestArgs, offset: usize) -> ExitCode {
+    use std::io::IsTerminal;
+    if !(std::io::stdin().is_terminal() && controlling_terminal()) {
+        eprintln!(
+            "error: interactive mode needs a terminal; use separate urd commands or the MCP server"
+        );
+        return ExitCode::FAILURE;
+    }
+    let mut app = match app(dir, "cli") {
+        Ok(app) => app,
+        Err(code) => return code,
+    };
+    let input = std::io::stdin().lock();
+    match interactive::run(&mut app, request, offset, input, std::io::stdout().lock()) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(error)) => refused(&error),
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `messages`, `message` and `timeline --offset` refuse an open window:

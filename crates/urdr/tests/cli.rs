@@ -120,6 +120,17 @@ fn timeline_goes_on_from_a_row_as_a_cut_page_asks() {
 }
 
 #[test]
+fn the_interactive_mode_refuses_without_a_terminal() {
+    // `output()` gives the child no stdin, as an agent's pipe would.
+    let out = store(&["timeline", "--interactive"], &WINDOW);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "error: interactive mode needs a terminal; use separate urd commands or the MCP server\n"
+    );
+}
+
+#[test]
 fn messages_and_message_need_a_closed_window() {
     let out = store(&["messages"], &["--from", "2026-11-25T10:00:00Z"]);
     assert_eq!(out.status.code(), Some(1));
