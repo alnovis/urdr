@@ -20,9 +20,8 @@ frozen (see "Validation").
 | Row origin | rule with `role = "origin"`; `fields` are extra regexes, first match anywhere in the text | A message that starts a row of the trace |
 | Values from fields | `fields.<group> = { field, match }`; `root` on a rule | A group takes the value of a normalized field, or of a path into decoded JSON, instead of a regex over the text; an optional `match` with one group cuts it. A path names one value: no `*` or `[]`. JSON inside the text has no name of its own: `root`, one plain name, names the first JSON in the text, and paths into it start with that name |
 | Group types | `[types]`: `int`, `decimal`, `text`, `{ category }` | A group used in a label, a column or a check reaches output only with a declared type (see "Group values in output") |
-| Expansion | `expand = { field, match, max_values }`, `bind = "expand"` | A second fetch by values of a field (a trace ID) taken from messages the profile matched; such messages join the row that shares the value (sources.md, "Expansion") |
+| Expansion | `expand = { field, match, max_values }`, `bind = "expand"` | A second fetch by values of a field (a trace ID) taken from messages the profile matched; such messages join the row that shares the value (sources.md, "Expansion"). `max_values` is 1 to 1000, 100 by default |
 | Notes | `outcome = "note"` | Shown under the row, not a trace point |
-| Payload type | `type` on a rule, fixed or `{group}`; `schema`, `encoding`; group `payload` | Which schema message the payload is; never guessed (obfuscation.md, "Schema-described payloads") |
 | Field categories | `[categories]`, path -> category | Categories for structured fields in any format, names and addresses included; added to those of `config.toml`, never changing one (obfuscation.md, "Configuration") |
 | Allowed fields | `allow`, a list of paths | Structured fields and JSON keys that may reach output; `*` for any key, `[]` for array items, the longest existing key at every level (obfuscation.md, "Allow-list paths") |
 | Text mode | `text = "full"` or `"rules-only"` | `"rules-only"` sends no message text and no fields at all; `config.toml` can make it stricter, never looser |
@@ -73,9 +72,9 @@ the row, chosen as for a `passed` event: in the trace `-` means no log line
 of the service, not only no classified one.
 
 Rows are created either by origin rules (`create = "origin"`) or on the first
-mention of an entity (`create = "mention"`). The default profile is a set of
-defaults: `create = "mention"`, identity is the matched entity text, key
-`^[A-Za-z0-9_.:-]{1,128}$`, standard layout.
+mention of an entity (`create = "mention"`, the default, which needs
+`[entity]`: without one no row is ever made). Every key and its default is
+in "Reference" below.
 
 ## Group values in output
 
@@ -350,6 +349,108 @@ reach labels and columns only through their types (see "Group values in
 output"); `kind` is used only in `compare`, which names the fields that
 differ, not their values, and `payment_id` only in `links`.
 
+## Reference
+
+Every key a profile may hold. Any other key is refused at load
+(`deny_unknown_fields`). A group is a named capture group, `(?P<name>...)`,
+of the entity pattern, of a rule's `match`, of its `each.match`, or a key
+of its `fields`. A template is text with `{group}` and `{key}` in it.
+
+### Top level
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `key` | regex | required | The form of a valid key; a key must match it whole. With `key_category`, the form of the canonical value |
+| `example` | text | required | A valid key, matching `key`. `profiles` shows it, `urd profile test` and `urd sources --profile` search for it |
+| `key_category` | a category name | none | The key is sensitive: asked from a person, shown as a token (mcp.md, "Sensitive keys") |
+| `description` | one line, at most 200 characters | none (a warning) | What the profile is for; the model chooses a profile by it |
+| `search` | list of `{ contains }`, `{ prefix }`, `{ field, equals }` | empty | What the source looks for, with `{key}` put in (sources.md). Empty means no terms: the source returns every message of the window, up to `max_messages` |
+| `expand` | `{ field, match, max_values }` | none | A second fetch by values of `field` that match `match` whole; `max_values` 1 to 1000, 100 by default |
+| `stages` | list of stage names | empty | The expected order of stages, for `missing`, `latency` and the first trace columns; each must be the `stage` or the `service` of a rule |
+| `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no category is not checked and gives no lines |
+| `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile |
+| `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed |
+| `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
+| `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
+| `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
+| `[types]` | group = `"int"`, `"decimal"`, `"text"` or `{ category = "name" }` | none | How a group's value may reach output (see "Group values in output") |
+
+### `[entity]`
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `pattern` | regex | required in `[entity]` | A mention of the entity in message text. `{key}` stands for the requested key, escaped; named groups become the mention's values |
+| `boundary` | regex over one character | none | A match counts only when the character before it and the one after it do not match `boundary` (`[0-9_]` keeps `1042_7_418` from matching inside `11042_7_4189`) |
+
+Without `[entity]` there are no mentions: no rows by `create = "mention"`,
+and `bind = "entity"` finds nothing.
+
+### `[row]`
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `identity` | list of groups | empty | Groups that tell rows apart (see "Row identity" above). Empty: no two value sets are one entity, so every mention makes a row and `group` and `entity` events find none |
+| `required` | list of groups | empty | A row is made only when all of them have a value |
+| `create` | `"origin"` or `"mention"` | `"mention"` | Rows come from rules with `role = "origin"`, or from the first mention of each entity |
+| `backfill` | list of groups | empty | Identity values a row lacks, taken from the entity mentions bound to it |
+| `filters` | list of groups typed `int` or `decimal` | empty | Groups a caller may filter rows by (see "Row filters") |
+| `filter_search` | group = a search term | none | The terms that replace `search` under a filter; the term uses `{key}` and `{group}` |
+
+### `[[rule]]`
+
+Rules are tried in order; the first one that applies decides what the
+message is.
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `service` | a service name | any service | The rule applies only to messages of this service |
+| `match` | regex | required | Matched against the message text after the Unicode step; its named groups are the rule's values |
+| `role` | `"origin"` | none | The message starts a row, under `create = "origin"` |
+| `fields` | group = regex, or group = `{ field, match }` | none | Extra values: a regex with exactly one capture group, first match anywhere in the text; or a field of the message or a path into decoded JSON, cut by an optional `match` with one group (see "Values from fields") |
+| `root` | one plain name | none | The name of the first JSON in the text, for paths in `fields` |
+| `bind` | `"follows"`, `"group"`, `"entity"`, `"expand"` | none | How the event finds its row (above) |
+| `outcome` | `"passed"`, `"rejected"`, `"note"` | none | What the event means for the row |
+| `label` | template | none: the event has no label | What the event says |
+| `category` | text | none | For checks of kind `category` |
+| `each` | `{ group, match }` | none | One event per match of `match` inside the value of `group`, a group of the rule's `match` |
+| `stage` | text | the service | The trace column of the rule's events |
+
+A rule that is not an origin makes an event only with both `bind` and
+`outcome`; without them its message still belongs to the row it mentions,
+as an unclassified one does.
+
+### `[[check]]`
+
+Every check has `kind` and an optional `title`; without a title the output
+names it by its kind (`Duplicates`, `Gaps`, `Category`, `Missing`,
+`Latency`).
+
+| `kind` | Keys | What it reports |
+|---|---|---|
+| `duplicate` | `value` (group, required), `group_by` (group), `compare` (list of groups) | Rows with the same `value` within the same `group_by`, and which `compare` groups differ between them |
+| `gaps` | `value` (group, required), `group_by` (group) | Missing numbers in the integer values of `value` within each `group_by`; values that are not integers are skipped |
+| `category` | `category` (required) | Events of rules with this `category` |
+| `missing` | `from`, `to` (stages, required) | Rows that reached `from` but not `to` |
+| `latency` | `from`, `to` (stages), `max` (required) | Rows whose delay from `from` to `to` is above `max`: a whole number with `ms`, `s` or `m` (`500ms`, `5s`, `2m`) |
+
+Without `group_by`, all rows are one group.
+
+### `[[column]]`
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `title` | text | required | The column's heading |
+| `value` | template | required | The cell |
+| `default` | text | none: an empty cell | The cell when none of the template's groups has a value (`{key}` always has one) |
+| `format` | `enum = { "1" = "card", ... }` or `money = N` | none | `enum`: an integer value is shown by its label, any other value as it is. `money`: an integer of minor units with `N` digits after the point; a value that is not an integer is `<invalid>` |
+
+### `[[json_root]]`
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `service` | a service name | required | Whose messages it names |
+| `root` | one plain name | required | The name of the first JSON in their text, for paths of `allow` and `[categories]`; a rule's `root` wins |
+
 ## Regexes
 
 The `regex` crate guarantees linear time and has no lookaround.
@@ -359,9 +460,9 @@ the core checks the characters before and after a match itself. `(?s)`,
 `(?m)`, lazy `.*?` and named groups are supported by `regex`.
 
 Linear is not free: a multi-megabyte message times dozens of rules is still
-seconds. Messages are capped before matching (default 64 KB, the cut is
-marked), and patterns are built with `RegexBuilder::size_limit` and
-`dfa_size_limit`.
+seconds. Text past the first 64 KiB of a message is not matched, a fixed
+limit, and the header counts the messages cut; patterns are built with
+`RegexBuilder::size_limit` and `dfa_size_limit`.
 
 Every pattern of a profile -- `match`, regex `fields`, the entity, `each` --
 runs over the message text after the Unicode step (obfuscation.md,
@@ -403,8 +504,8 @@ This is where outside users come in, so it gets its own tooling:
     example key against `key`, `search` and `filter_search` entries (one of
     `{ contains }`, `{ prefix }`, `{ field, equals }`; a plain field name;
     `equals` using `{key}` or the filter's group), `expand` (a plain field
-    name, a valid `match`, `max_values` from 1 to 1000), fixed `type` names,
-    a type for every group
+    name, a valid `match`, `max_values` from 1 to 1000), a type for every
+    group
     that reaches output, printed strings without hidden characters or token
     shapes, `config.toml` itself, categories of fields (declared, not
     changed by the profile). For `key_category`: it names a declared
@@ -423,8 +524,6 @@ This is where outside users come in, so it gets its own tooling:
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
     primitives").
-- `urd profile explain --profile <name> <message-file>`: which rules matched,
-  with groups, and why each other rule did not.
 - `urd profile test [--config-dir <dir>] <dir> [--update]`: a golden test.
   The directory holds `profile.toml`, `fixture.jsonl` (normalized messages,
   the file source's `jsonl` format) and `expected.txt`; the profile is named
@@ -433,14 +532,14 @@ This is where outside users come in, so it gets its own tooling:
   first page with `expected.txt`: exit 0 when equal, 1 with the first line
   that differs, 2 when the directory or the config cannot be used.
   `--update` writes the output to `expected.txt` instead. A profile with
-  `key_category` cannot be tested until urdr asks for keys (phase 5).
+  `key_category` cannot be tested this way: the test takes the example as
+  written, and such a profile takes only a token of its session.
   - **Golden fixtures must be synthetic.** The output is the same on every
     run because the master secret is a constant in the binary: anyone can
     recompute the tokens in `expected.txt`, and a phone number or a card
     number from real logs comes back by trying candidates in minutes. The
     header shows `epoch 0000000000000000` for such output; handles are
     counted from `h-0000000000000001`, in the format of real ones.
-- A JSON Schema of the config for editor completion.
 
 ## Boundary of the declarative model
 
