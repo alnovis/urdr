@@ -8,9 +8,18 @@ use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
 use urdr_app::{App, AppError, MessagesRequest};
 
-use crate::{Filters, RequestArgs, RevealArgs, command_line_key, group_value, open_on};
+use crate::{Filters, RequestArgs, RevealArgs, command_line_key, group_value, open_async};
+
+/// Where interrupts come from: Ctrl-C at the terminal, or a channel in
+/// tests. One cancels a fetch under way; at the prompt it ends nothing.
+pub enum Interrupts {
+    CtrlC,
+    #[cfg(test)]
+    From(UnboundedReceiver<()>),
+}
 
 /// One line at the session prompt: the subcommands and flags of the CLI,
 /// without the fetch arguments the session already has.
@@ -88,6 +97,7 @@ struct Session<'a> {
     app: &'a mut App,
     dir: Option<&'a Path>,
     runtime: Runtime,
+    interrupts: UnboundedReceiver<()>,
     /// The arguments of the last fetch, for the next one to start from; its
     /// key is the one searched, a token for a sensitive key, so the person
     /// types it once.
@@ -101,19 +111,38 @@ struct Session<'a> {
 /// Runs the session: the first fetch, its page from `offset`, then one
 /// command per line of `input` until `exit`, `quit` or the end of input.
 /// An error of the first fetch ends the session; later ones are printed and
-/// the prompt comes back.
+/// the prompt comes back. `input` is read on a thread of its own, so an
+/// interrupt is heard while the prompt waits.
 pub fn run(
     app: &mut App,
     dir: Option<&Path>,
     request: RequestArgs,
     offset: usize,
-    mut input: impl BufRead,
+    input: impl BufRead + Send + 'static,
     mut output: impl Write,
+    interrupts: Interrupts,
 ) -> io::Result<Result<(), AppError>> {
     let runtime = crate::runtime();
+    let mut interrupts = match interrupts {
+        #[cfg(test)]
+        Interrupts::From(receiver) => receiver,
+        Interrupts::CtrlC => {
+            // From here on Ctrl-C no longer ends the process.
+            let (sender, receiver) = mpsc::unbounded_channel();
+            runtime.spawn(async move {
+                while tokio::signal::ctrl_c().await.is_ok() {
+                    if sender.send(()).is_err() {
+                        break;
+                    }
+                }
+            });
+            receiver
+        }
+    };
     // The first key comes from the command line, under its rules.
-    let first = command_line_key(app, &request)
-        .and_then(|key| open_on(&runtime, app, &request, &key).map(|handle| (handle, key)));
+    let first = command_line_key(app, &request).and_then(|key| {
+        fetch(&runtime, &mut interrupts, app, &request, &key).map(|handle| (handle, key))
+    });
     let (current, key) = match first {
         Ok(opened) => opened,
         Err(error) => return Ok(Err(error)),
@@ -126,6 +155,7 @@ pub fn run(
         app,
         dir,
         runtime,
+        interrupts,
         requests: HashMap::from([(current.clone(), request.clone())]),
         request,
         current,
@@ -134,15 +164,33 @@ pub fn run(
         Ok(page) => writeln!(output, "{}", session.with_hints(page))?,
         Err(error) => return Ok(Err(error)),
     }
-    let mut line = String::new();
+    let mut lines = Lines::new(input);
     loop {
         write!(output, "urd> ")?;
         output.flush()?;
-        line.clear();
-        if input.read_line(&mut line)? == 0 {
-            writeln!(output)?;
-            return Ok(Ok(()));
-        }
+        let Session {
+            runtime,
+            interrupts,
+            ..
+        } = &mut session;
+        let line = runtime.block_on(async {
+            tokio::select! {
+                line = lines.next() => Some(line),
+                Some(()) = interrupts.recv() => None,
+            }
+        });
+        let line = match line {
+            None => {
+                writeln!(output)?;
+                writeln!(output, "to end the session: exit or Ctrl-D")?;
+                continue;
+            }
+            Some(None) => {
+                writeln!(output)?;
+                return Ok(Ok(()));
+            }
+            Some(Some(line)) => line?,
+        };
         let words = match shell_words::split(&line) {
             Ok(words) if words.is_empty() => continue,
             Ok(words) => words,
@@ -170,6 +218,78 @@ pub fn run(
             Err(Failure::Reveal(text)) => writeln!(output, "error: {text}")?,
         }
     }
+}
+
+/// Lines of `input`, read on a thread of their own, one for each request
+/// and only then: while a command runs nothing reads the terminal, so a
+/// key typed at a prompt of the command (`reveal`) reaches that prompt and
+/// never becomes a line of the session. A read error comes as the last
+/// line; the end of input closes the channel.
+struct Lines {
+    requests: std::sync::mpsc::Sender<()>,
+    lines: UnboundedReceiver<io::Result<String>>,
+    /// A line was asked for and has not come yet.
+    pending: bool,
+}
+
+impl Lines {
+    fn new(mut input: impl BufRead + Send + 'static) -> Self {
+        let (requests, asked) = std::sync::mpsc::channel::<()>();
+        let (sender, lines) = mpsc::unbounded_channel();
+        std::thread::spawn(move || {
+            while asked.recv().is_ok() {
+                let mut line = String::new();
+                match input.read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if sender.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        let _ = sender.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            requests,
+            lines,
+            pending: false,
+        }
+    }
+
+    /// The next line, asked for unless an earlier ask is still open; None
+    /// at the end of input.
+    async fn next(&mut self) -> Option<io::Result<String>> {
+        if !self.pending {
+            self.pending = self.requests.send(()).is_ok();
+        }
+        let line = self.lines.recv().await;
+        self.pending = false;
+        line
+    }
+}
+
+/// A fetch that an interrupt cancels: its future is dropped, so it holds
+/// no source and leaves no handle. Interrupts from before it are dropped.
+fn fetch(
+    runtime: &Runtime,
+    interrupts: &mut UnboundedReceiver<()>,
+    app: &App,
+    request: &RequestArgs,
+    key: &str,
+) -> Result<String, AppError> {
+    while interrupts.try_recv().is_ok() {}
+    runtime.block_on(async {
+        tokio::select! {
+            opened = open_async(app, request, key) => opened,
+            Some(()) = interrupts.recv() => Err(AppError::Call {
+                reason: "the fetch was interrupted",
+            }),
+        }
+    })
 }
 
 /// Why a command of the session failed.
@@ -226,7 +346,13 @@ impl Session<'_> {
                     Some(key) => key.clone(),
                     None => command_line_key(self.app, &request)?,
                 };
-                self.current = open_on(&self.runtime, self.app, &request, &key)?;
+                self.current = fetch(
+                    &self.runtime,
+                    &mut self.interrupts,
+                    self.app,
+                    &request,
+                    &key,
+                )?;
                 request.key = Some(key);
                 self.requests.insert(self.current.clone(), request.clone());
                 self.request = request;

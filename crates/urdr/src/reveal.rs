@@ -171,7 +171,7 @@ fn reveal_with(
             master
         }
     };
-    let mut app = App::for_reveal(catalog, &master, epoch, token)?.with_secrets(Arc::new(secrets));
+    let app = App::for_reveal(catalog, &master, epoch, token)?.with_secrets(Arc::new(secrets));
 
     if let Some(warning) = app.before_retention(&args.request.source, from, Timestamp::now()) {
         tty.say(&format!("warning: {warning}"));
@@ -194,7 +194,7 @@ fn reveal_with(
             .to_string()
             .into());
     }
-    open_on(&runtime(), &mut app, &args.request, &key).map_err(|e| e.text().to_string())?;
+    open_on(&runtime(), &app, &args.request, &key).map_err(|e| e.text().to_string())?;
     let values = app.revealed();
     match values.as_slice() {
         [] => Err(format!(

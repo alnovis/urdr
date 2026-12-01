@@ -1,5 +1,8 @@
-use std::io::{BufRead, Cursor, Read};
+use std::io::{BufRead, Cursor, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use urdr_config::catalog::Catalog;
 
@@ -11,6 +14,11 @@ fn root() -> PathBuf {
 
 /// A copy of the store fixture as source `app`, in a directory of this test.
 fn app(name: &str) -> (App, PathBuf) {
+    app_with(name, "")
+}
+
+/// `app` with `more` sources.
+fn app_with(name: &str, more: &str) -> (App, PathBuf) {
     let dir = root()
         .join("target/urd-session-test")
         .join(format!("{}-{name}", std::process::id()));
@@ -18,12 +26,49 @@ fn app(name: &str) -> (App, PathBuf) {
     let fixture = dir.join("fixture.jsonl");
     std::fs::copy(root().join("profiles/store/fixture.jsonl"), &fixture).unwrap();
     let sources = format!(
-        "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n",
+        "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n{more}",
         fixture.display()
     );
     let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
     let catalog = Catalog::from_texts("", &sources, &[("store", &store)]).unwrap();
     (App::for_process(catalog, Ok([7; 32])).unwrap(), fixture)
+}
+
+/// No interrupt ever comes.
+fn quiet() -> Interrupts {
+    let (_, receiver) = mpsc::unbounded_channel();
+    Interrupts::From(receiver)
+}
+
+/// An HTTP source `remote` whose first request is answered after `first`
+/// and every later one at once, with the store fixture.
+fn slow_then_fast(first: Duration) -> String {
+    let fixture = std::fs::read_to_string(root().join("profiles/store/fixture.jsonl")).unwrap();
+    let hits: Vec<&str> = fixture.lines().filter(|l| !l.trim().is_empty()).collect();
+    let body = format!("{{\"hits\": [{}]}}", hits.join(","));
+    let answer = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for (n, stream) in listener.incoming().enumerate() {
+            let Ok(mut stream) = stream else { break };
+            let answer = answer.clone();
+            thread::spawn(move || {
+                let mut buf = [0u8; 65536];
+                let _ = stream.read(&mut buf);
+                if n == 0 {
+                    thread::sleep(first);
+                }
+                let _ = stream.write_all(answer.as_bytes());
+            });
+        }
+    });
+    format!(
+        "[source.remote]\ntype = \"http\"\nurl = \"http://127.0.0.1:{port}\"\nquery = \"logql\"\nmap = \".hits[]\"\n\n[source.remote.request]\npath = \"/search\"\nparams = {{ query = \"{{query}}\", start = \"{{from}}\", end = \"{{to}}\" }}\n"
+    )
 }
 
 fn request() -> RequestArgs {
@@ -94,7 +139,7 @@ fn a_session_answers_from_memory_and_ends_on_exit() {
         lines: Cursor::new(format!("{}\n", lines.join("\n")).into_bytes()),
     };
     let mut output = Vec::new();
-    run(&mut app, None, request(), 0, input, &mut output)
+    run(&mut app, None, request(), 0, input, &mut output, quiet())
         .unwrap()
         .unwrap();
     let output = String::from_utf8(output).unwrap();
@@ -154,7 +199,7 @@ fn a_new_fetch_keeps_what_it_does_not_change() {
     let (mut app, _) = app("again");
     let input = Cursor::new(b"timeline --to 2026-11-25T10:05:00Z\n".to_vec());
     let mut output = Vec::new();
-    run(&mut app, None, request(), 0, input, &mut output)
+    run(&mut app, None, request(), 0, input, &mut output, quiet())
         .unwrap()
         .unwrap();
     let output = String::from_utf8(output).unwrap();
@@ -173,6 +218,78 @@ fn a_new_fetch_keeps_what_it_does_not_change() {
 }
 
 #[test]
+fn an_interrupt_cancels_a_fetch_and_frees_its_source() {
+    let (mut app, _) = app_with("interrupt", &slow_then_fast(Duration::from_secs(5)));
+    let (interrupt, interrupts) = mpsc::unbounded_channel();
+    let lines = "timeline --source remote\ntimeline\ntimeline --source remote\nexit\n";
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(500));
+        let _ = interrupt.send(());
+    });
+    let started = Instant::now();
+    let mut output = Vec::new();
+    run(
+        &mut app,
+        None,
+        request(),
+        0,
+        Cursor::new(lines.as_bytes().to_vec()),
+        &mut output,
+        Interrupts::From(interrupts),
+    )
+    .unwrap()
+    .unwrap();
+    // The second fetch did not wait for the first: its source was free.
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "the interrupted fetch still held the source: {:?}",
+        started.elapsed()
+    );
+    let output = String::from_utf8(output).unwrap();
+    let answers: Vec<&str> = output.split("urd> ").skip(1).collect();
+    assert_eq!(answers[0], "error: the fetch was interrupted\n", "{output}");
+    // It left no handle: the session is still on the first fetch.
+    assert!(answers[1].contains("| source app |"), "{output}");
+    assert!(
+        answers[2].contains("| source remote |") && answers[2].contains("(fetch complete)"),
+        "{output}"
+    );
+}
+
+#[test]
+fn an_interrupt_at_the_prompt_ends_nothing() {
+    let (mut app, _) = app("prompt");
+    let (interrupt, interrupts) = mpsc::unbounded_channel();
+    let (typed, mut keyboard) = std::io::pipe().unwrap();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        let _ = interrupt.send(());
+        thread::sleep(Duration::from_millis(300));
+        let _ = keyboard.write_all(b"message m1\nexit\n");
+    });
+    let mut output = Vec::new();
+    run(
+        &mut app,
+        None,
+        request(),
+        0,
+        std::io::BufReader::new(typed),
+        &mut output,
+        Interrupts::From(interrupts),
+    )
+    .unwrap()
+    .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let answers: Vec<&str> = output.split("urd> ").skip(1).collect();
+    assert_eq!(
+        answers[0], "\nto end the session: exit or Ctrl-D\n",
+        "{output}"
+    );
+    assert!(answers[1].starts_with("m1 2026-11-25"), "{output}");
+    assert_eq!(answers.len(), 3, "{output}");
+}
+
+#[test]
 fn the_end_of_input_ends_the_session() {
     let (mut app, _) = app("end");
     let mut output = Vec::new();
@@ -183,6 +300,7 @@ fn the_end_of_input_ends_the_session() {
         0,
         Cursor::new(Vec::new()),
         &mut output,
+        quiet(),
     )
     .unwrap()
     .unwrap();
@@ -203,6 +321,7 @@ fn a_failed_first_fetch_ends_the_session_with_its_error() {
         0,
         Cursor::new(Vec::new()),
         &mut output,
+        quiet(),
     )
     .unwrap()
     .unwrap_err();

@@ -573,10 +573,16 @@ fn command_line_key(app: &App, request: &RequestArgs) -> Result<String, AppError
 /// runtime that made them.
 fn open_on(
     runtime: &Runtime,
-    app: &mut App,
+    app: &App,
     request: &RequestArgs,
     key: &str,
 ) -> Result<String, AppError> {
+    runtime.block_on(open_async(app, request, key))
+}
+
+/// The fetch of `open_on`; dropping the future cancels it and leaves no
+/// handle.
+async fn open_async(app: &App, request: &RequestArgs, key: &str) -> Result<String, AppError> {
     let from = request
         .from
         .as_deref()
@@ -587,8 +593,8 @@ fn open_on(
         .as_deref()
         .map(|t| parse_time("to", t))
         .transpose()?;
-    let handle = runtime.block_on(
-        app.open(&TimelineRequest {
+    let handle = app
+        .open(&TimelineRequest {
             profile: &request.profile,
             key,
             source: &request.source,
@@ -599,8 +605,8 @@ fn open_on(
                 .filter
                 .as_ref()
                 .map(|(group, value)| (group.as_str(), value.as_str())),
-        }),
-    )?;
+        })
+        .await?;
     if let Some(expected) = request.expect_messages {
         app.expect_messages(&handle, expected)?;
     }
@@ -641,7 +647,7 @@ fn session(dir: Option<&Path>, request: RequestArgs, offset: usize) -> ExitCode 
         Ok(app) => app,
         Err(code) => return code,
     };
-    let input = std::io::stdin().lock();
+    let input = std::io::BufReader::new(std::io::stdin());
     match interactive::run(
         &mut app,
         dir,
@@ -649,6 +655,7 @@ fn session(dir: Option<&Path>, request: RequestArgs, offset: usize) -> ExitCode 
         offset,
         input,
         std::io::stdout().lock(),
+        interactive::Interrupts::CtrlC,
     ) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => refused(&error),

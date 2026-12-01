@@ -112,6 +112,12 @@ fn a_session_at_the_terminal_takes_commands_until_exit() {
     session.send_line("message m1").unwrap();
     let card = session.exp_string("urd> ").unwrap();
     assert!(card.contains("customer <key> signed in"), "{card}");
+    // Ctrl-C at the prompt ends nothing.
+    session.send_control('c').unwrap();
+    session
+        .exp_string("to end the session: exit or Ctrl-D")
+        .unwrap();
+    session.exp_string("urd> ").unwrap();
     // A new window keeps the key: the person typed it once.
     session
         .send_line("timeline --to 2026-11-25T10:20:00Z")
