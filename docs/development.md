@@ -1,7 +1,8 @@
 # Development
 
 How to check a change to urdr and get it into `main`. How the code is laid
-out, and the invariants CI enforces, is in [architecture.md](architecture.md).
+out, and the invariants CI enforces, is in [architecture.md](architecture.md);
+releases are in [releasing.md](releasing.md).
 
 ## Prerequisites
 
@@ -37,6 +38,11 @@ Tests never read or write your config, your audit log or your key store:
 every test that runs `urd` gives it its own `HOME`, `XDG_CONFIG_HOME` and
 `XDG_STATE_HOME` and sets `URDR_KEY_STORE=off` (`crates/urdr/tests/common`).
 A new test that starts the binary goes through those helpers.
+
+A test that talks to `urd mcp` waits at most 60 seconds for a response, a
+guard against a hang rather than a speed test; `URDR_TEST_TIMEOUT`, in
+seconds, sets it for a slower runner. When the time runs out, the failure
+shows the last lines of the server's stderr.
 
 Two kinds of tests carry the security promises and fail loudly:
 

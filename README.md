@@ -64,6 +64,10 @@ messages behind it with `messages` and `message` ([mcp.md](docs/mcp.md)).
 cargo install --locked urdr
 ```
 
+or take the archive for your platform (Apple Silicon or x86_64 Linux) from
+[Releases](https://github.com/alnovis/urdr/releases)
+([details](docs/install.md#from-a-release)).
+
 Describe a source in `~/.config/urdr/sources/` and a profile in
 `~/.config/urdr/profiles/`; [profiles/store](profiles/store) is an example
 profile with its fixture. Then look at a key yourself and connect the agent,
@@ -99,6 +103,7 @@ OpenTelemetry demo, is expressed in it. What changed in each release is in
 | [Threat model](docs/threat-model.md) | What urdr protects, where the boundary is, the audit log |
 | [Architecture](docs/architecture.md) | Decisions, the two lanes, crates, invariants |
 | [Development](docs/development.md) | Checks, tests, engines, CI |
+| [Releasing](docs/releasing.md) | What a version number promises, how a release is cut |
 
 ## Name
 

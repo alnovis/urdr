@@ -3,6 +3,24 @@
 urdr is one binary, `urd`. The crate is `urdr` (`urd` is taken on
 crates.io).
 
+## From a release
+
+Each [release](https://github.com/alnovis/urdr/releases) carries an
+archive for Macs with Apple Silicon (`aarch64-apple-darwin`) and one for
+x86_64 Linux (`x86_64-unknown-linux-musl`, statically linked), each with a
+`.sha256` next to it:
+
+```bash
+curl -LO https://github.com/alnovis/urdr/releases/download/vX.Y.Z/urdr-vX.Y.Z-aarch64-apple-darwin.tar.gz
+curl -LO https://github.com/alnovis/urdr/releases/download/vX.Y.Z/urdr-vX.Y.Z-aarch64-apple-darwin.tar.gz.sha256
+shasum -a 256 -c urdr-vX.Y.Z-aarch64-apple-darwin.tar.gz.sha256
+tar -xzf urdr-vX.Y.Z-aarch64-apple-darwin.tar.gz
+mv urdr-vX.Y.Z-aarch64-apple-darwin/urd ~/.local/bin/
+```
+
+The macOS binary is not notarized: downloaded with `curl` it runs as is,
+a browser download needs `xattr -d com.apple.quarantine urd` once.
+
 ## With Cargo
 
 Rust 1.89 or newer:

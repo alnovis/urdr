@@ -2,16 +2,27 @@
 //! sends every message itself, so it can declare any capabilities, answer
 //! the server's requests any way, and speak a protocol without initialize.
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a response may take: a guard against a hang, not a speed
+/// test. `URDR_TEST_TIMEOUT` in seconds sets it for a slower runner.
+fn timeout() -> Duration {
+    std::env::var("URDR_TEST_TIMEOUT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(Duration::from_secs(60), Duration::from_secs)
+}
+
+/// Lines of stderr shown when a response does not come.
+const STDERR_TAIL: usize = 20;
 
 /// The protocol without initialize: each request says its version and the
 /// client's capabilities in `_meta`.
@@ -21,7 +32,10 @@ pub struct Session {
     child: Child,
     stdin: Option<ChildStdin>,
     lines: Receiver<String>,
-    stderr: thread::JoinHandle<String>,
+    /// stderr so far, line by line: its tail tells a slow server from a
+    /// stuck one.
+    stderr: Arc<Mutex<Vec<String>>>,
+    stderr_done: thread::JoinHandle<()>,
     seen: Vec<String>,
     next_id: i64,
     /// For the protocol without initialize: the `_meta` of every request.
@@ -81,11 +95,14 @@ impl Session {
                 }
             }
         });
-        let mut stderr = child.stderr.take().unwrap();
-        let stderr = thread::spawn(move || {
-            let mut text = String::new();
-            let _ = stderr.read_to_string(&mut text);
-            text
+        let pipe = child.stderr.take().unwrap();
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let written = Arc::clone(&stderr);
+        let stderr_done = thread::spawn(move || {
+            for line in BufReader::new(pipe).lines() {
+                let Ok(line) = line else { break };
+                written.lock().unwrap().push(line);
+            }
         });
         let stdin = child.stdin.take();
         Session {
@@ -93,6 +110,7 @@ impl Session {
             stdin,
             lines,
             stderr,
+            stderr_done,
             seen: Vec::new(),
             next_id: 1,
             meta,
@@ -126,12 +144,20 @@ impl Session {
     /// The response with `id`; `serve` answers each request the server
     /// sends meanwhile (method and params in, result out).
     pub fn answer_with(&mut self, id: i64, mut serve: impl FnMut(&str, &Value) -> Value) -> Value {
-        let deadline = Instant::now() + TIMEOUT;
+        let wait = timeout();
+        let deadline = Instant::now() + wait;
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            let message = self
-                .next(left)
-                .unwrap_or_else(|| panic!("no response to request {id}"));
+            let Some(message) = self.next(left) else {
+                // urdr's own logs carry no values (the canary checks it),
+                // so their tail can be shown.
+                let stderr = self.stderr.lock().unwrap();
+                let tail = &stderr[stderr.len().saturating_sub(STDERR_TAIL)..];
+                panic!(
+                    "no response to request {id} in {wait:?}; the last lines of stderr:\n{}",
+                    tail.join("\n")
+                );
+            };
             if message["id"] == id && message.get("method").is_none() {
                 return message;
             }
@@ -169,7 +195,11 @@ impl Session {
         for _ in 0..100 {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success(), "urd mcp exited with {status}");
-                let stderr = self.stderr.join().unwrap();
+                self.stderr_done.join().unwrap();
+                let mut stderr = self.stderr.lock().unwrap().join("\n");
+                if !stderr.is_empty() {
+                    stderr.push('\n');
+                }
                 return (self.seen, stderr);
             }
             thread::sleep(Duration::from_millis(50));
