@@ -354,8 +354,14 @@ window explicit:
 rerun: urd messages --profile orders --key 1042 --source graylog-dev --from 2026-11-25T10:00:00Z --to 2026-11-25T10:30:00Z --expect-messages 312
 ```
 
-Message numbers depend on the window, so `urd messages` and `urd message`
-refuse to run without `--to`. Late delivery can still change the window
+A cut `timeline` page says how to go on in the tool's form,
+`next: timeline(handle=h-..., offset=40)`; at the terminal that is `urd
+timeline` with the arguments of the `rerun:` line and `--offset 40`, a new
+fetch whose page starts at row 41, as `next: messages(h-..., offset=40)`
+is `urd messages ... --offset 40`.
+
+Message and row numbers depend on the window, so `urd messages`, `urd
+message` and `urd timeline --offset` refuse to run without `--to`. Late delivery can still change the window
 afterwards (the window is ingestion time, not data time), so
 `--expect-messages` refuses when the window holds another number of
 messages. `--expect-messages` catches messages added or removed, not one

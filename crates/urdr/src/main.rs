@@ -39,6 +39,10 @@ enum Command {
     Timeline {
         #[command(flatten)]
         request: RequestArgs,
+        /// Rows from this one, as a cut page's `next: timeline(handle=...,
+        /// offset=N)` asks; the window is fetched again.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
     },
     /// Message cards of a timeline, filtered on sanitized text.
     Messages {
@@ -231,7 +235,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let dir = cli.config_dir.as_deref();
     match cli.command {
-        Command::Timeline { request } => timeline(dir, &request),
+        Command::Timeline { request, offset } => timeline(dir, &request, offset),
         Command::Messages { request, filters } => messages(dir, &request, &filters),
         Command::Message { id, request } => message(dir, &request, &id),
         Command::Reveal(args) => reveal::reveal(dir, &args),
@@ -574,11 +578,19 @@ fn open(app: &mut App, request: &RequestArgs) -> Result<String, ExitCode> {
     Ok(handle)
 }
 
-fn timeline(dir: Option<&Path>, request: &RequestArgs) -> ExitCode {
+fn timeline(dir: Option<&Path>, request: &RequestArgs, offset: usize) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
+        if offset > 0 {
+            fixed_window(request, "row")?;
+        }
         let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
-        let page = app.opened_page(&handle).map_err(|e| refused(&e))?;
+        let page = if offset > 0 {
+            app.timeline_page(&handle, offset)
+        } else {
+            app.opened_page(&handle)
+        }
+        .map_err(|e| refused(&e))?;
         let next = app.continuation(&handle).map_err(|e| refused(&e))?;
         println!("{page}\n\n{next}");
         Ok(())
@@ -586,11 +598,11 @@ fn timeline(dir: Option<&Path>, request: &RequestArgs) -> ExitCode {
     run().err().unwrap_or(ExitCode::SUCCESS)
 }
 
-/// `messages` and `message` refuse an open window: without `--to` new
-/// messages shift the numbers.
-fn fixed_window(request: &RequestArgs) -> Result<(), ExitCode> {
+/// `messages`, `message` and `timeline --offset` refuse an open window:
+/// without `--to` new messages shift the numbers.
+fn fixed_window(request: &RequestArgs, what: &str) -> Result<(), ExitCode> {
     if request.to.is_none() {
-        eprintln!("error: --to is required: message numbers depend on the window");
+        eprintln!("error: --to is required: {what} numbers depend on the window");
         return Err(ExitCode::FAILURE);
     }
     Ok(())
@@ -598,7 +610,7 @@ fn fixed_window(request: &RequestArgs) -> Result<(), ExitCode> {
 
 fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
-        fixed_window(request)?;
+        fixed_window(request, "message")?;
         let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
         let cards = app
@@ -620,7 +632,7 @@ fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> Exi
 
 fn message(dir: Option<&Path>, request: &RequestArgs, id: &str) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
-        fixed_window(request)?;
+        fixed_window(request, "message")?;
         let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
         let card = app.message(&handle, id).map_err(|e| refused(&e))?;

@@ -92,6 +92,34 @@ fn timeline_prints_the_page_and_how_to_go_on() {
 }
 
 #[test]
+fn timeline_goes_on_from_a_row_as_a_cut_page_asks() {
+    let mut rest = WINDOW.to_vec();
+    rest.extend_from_slice(&["--offset", "3", "--expect-messages", "19"]);
+    let out = store(&["timeline"], &rest);
+    let stdout = text(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let trace = stdout.split_once("## Trace\n").unwrap().1;
+    let rows: Vec<&str> = trace
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with('r'))
+        .map(|l| l.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(rows, ["r4", "r5", "r6"], "{stdout}");
+
+    // Row numbers depend on the window as message numbers do.
+    let out = store(
+        &["timeline"],
+        &["--from", "2026-11-25T10:00:00Z", "--offset", "3"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "error: --to is required: row numbers depend on the window\n"
+    );
+}
+
+#[test]
 fn messages_and_message_need_a_closed_window() {
     let out = store(&["messages"], &["--from", "2026-11-25T10:00:00Z"]);
     assert_eq!(out.status.code(), Some(1));
