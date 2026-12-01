@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 The MCP server, HTTP sources, secrets and revealing.
 
 ### Added

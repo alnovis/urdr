@@ -1,6 +1,6 @@
 [package]
 name = "urdr"
-description = "A CLI that prepares log data for an LLM: correlation by business key, checks, pseudonymization"
+description = "An MCP server and CLI that prepares log data for an LLM: correlation by business key, checks, pseudonymization"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

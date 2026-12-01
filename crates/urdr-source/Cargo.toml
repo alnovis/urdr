@@ -1,6 +1,6 @@
 [package]
 name = "urdr-source"
-description = "urdr log sources: files of JSONL or lines. Part of urdr, not meant for use on its own"
+description = "urdr log sources: files, and HTTP sources declared in config with presets for Graylog, Loki, Grafana, OpenSearch and ClickHouse. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

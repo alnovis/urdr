@@ -1,6 +1,6 @@
 [package]
 name = "urdr-app"
-description = "urdr use cases: session, handles, cache, timeline, messages. Part of urdr, not meant for use on its own"
+description = "urdr use cases: session, handles, cache, timeline, messages, secrets, audit log. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,8 +1,6 @@
 [package]
 name = "urdr-mcp"
-description = "urdr MCP adapter: tools, server instructions, elicitation"
-# Published with 0.2.0, when phase 5 fills it.
-publish = false
+description = "urdr MCP adapter: tools, server instructions, elicitation. Part of urdr, not meant for use on its own"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
