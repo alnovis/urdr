@@ -1038,8 +1038,10 @@ impl App {
         let handle_name = safe_format!("h-", SafeText::hex(id));
         let source_text = SafeText::from(source_name.clone());
         let profile_text = SafeText::from(name.clone());
-        let from = SafeText::time(window.0, "%Y-%m-%dT%H:%M:%SZ");
-        let to = SafeText::time(window.1, "%Y-%m-%dT%H:%M:%SZ");
+        // Fractions of a second stay: a message at the edge of the window
+        // would fall out of a rerun cut to whole seconds.
+        let from = SafeText::time(window.0, "%Y-%m-%dT%H:%M:%S%.fZ");
+        let to = SafeText::time(window.1, "%Y-%m-%dT%H:%M:%S%.fZ");
         let rerun = safe_format!(
             "timeline(profile=",
             profile_text.clone(),

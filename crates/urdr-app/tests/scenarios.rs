@@ -517,6 +517,18 @@ fn the_cli_goes_on_with_the_window_explicit_and_the_count_checked() {
 }
 
 #[test]
+fn the_rerun_window_keeps_fractions_of_a_second() {
+    let mut app = app_with(5);
+    let mut open = request("store", "1042");
+    open.from = Some(at("2026-11-25T10:00:00.003Z"));
+    open.to = Some(at("2026-11-25T10:07:11.25Z"));
+    let h = app.open_now(&open).unwrap();
+    assert!(app.continuation(&h).unwrap().to_string().contains(
+        " --from 2026-11-25T10:00:00.003Z --to 2026-11-25T10:07:11.25Z --expect-messages "
+    ));
+}
+
+#[test]
 fn golden_output_is_the_same_on_every_run() {
     let dir = root().join("profiles/store");
     let first = block_on(profile_test(&dir, "")).unwrap().to_string();
