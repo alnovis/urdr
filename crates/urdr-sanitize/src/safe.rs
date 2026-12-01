@@ -108,6 +108,12 @@ impl SafeText {
         Self(time.strftime(format).to_string())
     }
 
+    /// `part` when this text holds it: a piece of safe text is safe, so a
+    /// filter the caller wrote can be said back once it matched output.
+    pub fn part(&self, part: &str) -> Option<Self> {
+        self.0.contains(part).then(|| Self(part.to_string()))
+    }
+
     /// At most `chars` characters of this text.
     pub fn truncated(&self, chars: usize) -> Self {
         Self(self.0.chars().take(chars).collect())
@@ -202,6 +208,16 @@ mod tests {
         );
         assert_eq!(safe_format!().as_str(), "");
         assert_eq!(safe_format!("only").to_string(), "only");
+    }
+
+    #[test]
+    fn a_part_is_safe_only_when_the_text_holds_it() {
+        let card = SafeText::new("m3 order-api | paid by <email:3fa91c0e7b2d>".into());
+        assert_eq!(
+            card.part("paid by <email:").map(|p| p.to_string()),
+            Some("paid by <email:".to_string())
+        );
+        assert_eq!(card.part("ivan@example.com"), None);
     }
 
     #[test]

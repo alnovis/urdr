@@ -184,9 +184,45 @@ fn messages_filter_on_sanitized_text() {
         ..MessagesRequest::default()
     }));
     assert!(
-        first.contains(&format!("next: messages({h}, offset=1)")),
+        first.contains(&format!("next: messages({h}, limit=1, offset=1)")),
         "{first}"
     );
+}
+
+#[test]
+fn the_next_page_of_filtered_messages_keeps_the_filters() {
+    let mut app = app_with(5);
+    let page = text(app.timeline_now(&request("store", "1042")));
+    let h = handle(&page);
+    let cards = |offset| {
+        text(app.messages(&MessagesRequest {
+            handle: &h,
+            service: Some("order-api"),
+            level: Some("info"),
+            contains: Some("Order parsed"),
+            offset,
+            limit: Some(1),
+            ..MessagesRequest::default()
+        }))
+    };
+    let first = cards(0);
+    assert!(
+        first.ends_with(&format!(
+            ", next: messages({h}, service=order-api, level=info, contains=\"Order parsed\", limit=1, offset=1)"
+        )),
+        "{first}"
+    );
+    // The hint leads to the next card of the same selection.
+    let second = cards(1);
+    assert_ne!(first.lines().nth(1), second.lines().nth(1), "{second}");
+    assert!(second.contains(" order-api info | "), "{second}");
+    // A filter nothing matched is never said back.
+    let none = text(app.messages(&MessagesRequest {
+        handle: &h,
+        contains: Some("ivan@example.com"),
+        ..MessagesRequest::default()
+    }));
+    assert_eq!(none, "no messages match");
 }
 
 #[test]

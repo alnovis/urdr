@@ -182,7 +182,11 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   fetch.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
   characters; more cards end with `shown 50 of 312, next:
-  messages(h-3fa91c0e7b2d4f18, offset=50)`.
+  messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request
+  repeated before the offset (`level=error, contains="paid", offset=50`),
+  so the next page is of the same selection. A filter is said back only
+  as the text of a card it matched: a value that matched nothing yields no
+  page to go on from.
 - `message`: up to 20 000 characters of text.
 - Delays: `+80 ms` below a second, `+1.1 s` below a minute, `+2m 05s` below
   an hour, `+3h 12m` above. Times are `HH:MM:SS` UTC, with the date when the

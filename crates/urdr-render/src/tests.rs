@@ -257,10 +257,32 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         .enumerate()
         .map(|(i, m)| (ExternalId::from_position(i), m))
         .collect();
-    let out = cards(&page, 5, &handle(), 0, &LongTokens::default()).to_string();
+    let out = cards(
+        &page,
+        5,
+        &handle(),
+        &SafeText::default(),
+        0,
+        &LongTokens::default(),
+    )
+    .to_string();
     insta::assert_snapshot!(out);
     assert_eq!(out.lines().filter(|l| l.starts_with("m13")).count(), 0);
     assert!(out.ends_with("shown 2 of 5, next: messages(h-0000000000000003, offset=2)"));
+    // The next page repeats the filters of this one.
+    let filtered = cards(
+        &page,
+        5,
+        &handle(),
+        &SafeText::literal(", level=info"),
+        0,
+        &LongTokens::default(),
+    )
+    .to_string();
+    assert!(
+        filtered
+            .ends_with("shown 2 of 5, next: messages(h-0000000000000003, level=info, offset=2)")
+    );
 }
 
 #[test]
@@ -270,6 +292,7 @@ fn rules_only_cards_have_no_block() {
         &[(ExternalId::from_position(0), &messages[0])],
         1,
         &handle(),
+        &SafeText::default(),
         0,
         &LongTokens::default(),
     )
@@ -285,6 +308,7 @@ fn a_long_card_is_cut() {
         &[(ExternalId::from_position(0), &messages[0])],
         1,
         &handle(),
+        &SafeText::default(),
         0,
         &LongTokens::default(),
     )

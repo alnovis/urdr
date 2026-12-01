@@ -1335,10 +1335,14 @@ impl App {
             .take(limit)
             .copied()
             .collect();
+        let first = matching
+            .first()
+            .map(|(id, m)| urdr_render::message(*id, m, &long));
         Ok(urdr_render::cards(
             &page,
             matching.len(),
             &handle.name,
+            &next_filters(request, first.as_ref()),
             request.offset,
             &long,
         ))
@@ -1527,6 +1531,45 @@ fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCou
                 " (values of fields and JSON keys the profile does not allow; hiding does not remove messages)",
             ));
         }
+    }
+    out
+}
+
+/// The filters of a `messages` request as its next page repeats them,
+/// `, row=r2, level=error`. A filter is said back only as part of `card`, a
+/// message it matched: what the caller wrote is shown only once it is in
+/// the output already.
+fn next_filters(request: &MessagesRequest, card: Option<&SafeText>) -> SafeText {
+    let mut out = SafeText::default();
+    let Some(card) = card else {
+        return out;
+    };
+    let shown = |text: Option<&str>| text.and_then(|t| card.part(t));
+    if let Some(row) = request
+        .row
+        .and_then(|r| r.strip_prefix('r'))
+        .and_then(|n| n.parse::<usize>().ok())
+    {
+        out = safe_format!(out, ", row=r", SafeText::from(row));
+    }
+    if let Some(service) = shown(request.service) {
+        out = safe_format!(out, ", service=", service);
+    }
+    if let Some(level) = request.level.and_then(|l| level(l).ok()) {
+        let name = match level {
+            Level::Error => "error",
+            Level::Warn => "warn",
+            Level::Info => "info",
+            Level::Debug => "debug",
+            Level::Unknown => "unknown",
+        };
+        out = safe_format!(out, ", level=", SafeText::literal(name));
+    }
+    if let Some(contains) = shown(request.contains) {
+        out = safe_format!(out, ", contains=\"", contains.escaped_for_quotes(), "\"");
+    }
+    if let Some(limit) = request.limit {
+        out = safe_format!(out, ", limit=", SafeText::from(limit));
     }
     out
 }

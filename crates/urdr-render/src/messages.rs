@@ -66,13 +66,15 @@ fn head(id: ExternalId, message: &SafeMessage, widths: &Widths, format: &'static
     )
 }
 
-/// A page of cards; `next` is the handle and offset to go on with when
-/// `total` cards exist past this page. `long`: the session's tokens printed
-/// with sixteen digits.
+/// A page of cards; `next` is the handle, the filters of the request
+/// (`, row=r2, level=error`) and the offset to go on with when `total`
+/// cards exist past this page. `long`: the session's tokens printed with
+/// sixteen digits.
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
     handle: &SafeText,
+    filters: &SafeText,
     offset: usize,
     long: &LongTokens,
 ) -> SafeText {
@@ -103,6 +105,7 @@ pub fn cards(
             SafeText::from(total),
             ", next: messages(",
             handle.clone(),
+            filters.clone(),
             ", offset=",
             SafeText::from(offset + cards.len()),
             ")"
