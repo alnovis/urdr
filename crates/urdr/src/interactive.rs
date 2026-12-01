@@ -29,7 +29,10 @@ pub enum Interrupts {
     name = "urd",
     override_usage = "<COMMAND> [OPTIONS]",
     disable_version_flag = true,
-    disable_help_flag = true
+    disable_help_flag = true,
+    after_help = "Handles, message numbers and tokens live until the session ends. After that \
+                  its tokens are revealed only with urd reveal, the epoch and the rerun line of \
+                  the header. Ctrl-C cancels a fetch; exit, quit or Ctrl-D end the session."
 )]
 struct Line {
     #[command(subcommand)]

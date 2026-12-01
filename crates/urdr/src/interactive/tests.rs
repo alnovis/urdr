@@ -290,6 +290,32 @@ fn an_interrupt_at_the_prompt_ends_nothing() {
 }
 
 #[test]
+fn help_lists_the_commands_and_what_ends_with_the_session() {
+    let (mut app, _) = app("help");
+    let mut output = Vec::new();
+    run(
+        &mut app,
+        None,
+        request(),
+        0,
+        Cursor::new(b"help\n".to_vec()),
+        &mut output,
+        quiet(),
+    )
+    .unwrap()
+    .unwrap();
+    let output = String::from_utf8(output).unwrap();
+    let help = output.split("urd> ").nth(1).unwrap();
+    for command in ["timeline", "messages", "message", "reveal", "exit"] {
+        assert!(help.contains(&format!("  {command} ")), "{help}");
+    }
+    assert!(
+        help.contains("its tokens are revealed only with urd reveal"),
+        "{help}"
+    );
+}
+
+#[test]
 fn the_end_of_input_ends_the_session() {
     let (mut app, _) = app("end");
     let mut output = Vec::new();

@@ -365,11 +365,67 @@ fetch whose page starts at row 41, as `next: messages(h-..., offset=40)`
 is `urd messages ... --offset 40`.
 
 Message and row numbers depend on the window, so `urd messages`, `urd
-message` and `urd timeline --offset` refuse to run without `--to`. Late delivery can still change the window
-afterwards (the window is ingestion time, not data time), so
-`--expect-messages` refuses when the window holds another number of
-messages. `--expect-messages` catches messages added or removed, not one
-replaced by another; the interactive mode (phase 5) keeps numbers in memory
-and does not have this limit. Exit codes: 0 with the output, 1 when the
-request is refused (`error: ...` from the templates above), 2 when the
-config directory cannot be loaded.
+message` and `urd timeline --offset` refuse to run without `--to`. Late
+delivery can still change the window afterwards (the window is ingestion
+time, not data time), so `--expect-messages` refuses when the window holds
+another number of messages. `--expect-messages` catches messages added or
+removed, not one replaced by another; the interactive session below keeps
+numbers in memory and does not have this limit. Exit codes: 0 with the
+output, 1 when the request is refused (`error: ...` from the templates
+above), 2 when the config directory cannot be loaded.
+
+### Interactive session
+
+`urd timeline ... --interactive` (`-i`) shows the first page and stays
+open with a prompt, `urd> `. It is one process, as an MCP session is:
+handles, message numbers, the epoch and the tokens live from one command
+to the next, and nothing is fetched again until a command asks for it.
+It is for a person at a terminal: without one it refuses with `interactive
+mode needs a terminal; use separate urd commands or the MCP server`, since
+an agent has the same session in MCP.
+
+A line is split as a shell splits it (quotes, no other shell syntax) and
+read as the CLI's subcommands and flags, without the fetch arguments the
+session already has:
+
+```
+urd> messages --row r2 --level error
+urd> messages --contains "<email:3fa91c0e7b2d>"
+urd> message m12
+urd> timeline --offset 40
+urd> reveal '<email:3fa91c0e7b2d>'
+urd> help
+```
+
+- `messages`, `message` and `reveal` work on the last fetch; `--handle`
+  names an earlier one, which stays until the cache lets it go.
+- `timeline` alone shows the first page of the last fetch again, and with
+  `--offset` its rows from there, both from memory. With any of
+  `--profile`, `--key`, `--source`, `--from`, `--to` or `--filter` it is a
+  new fetch and a new handle; what it does not change is taken from the
+  last fetch, the key too while the profile stays the same.
+- Under each page the session repeats its ways on in the prompt's own
+  syntax, one `session: ...` line each: `next: messages(h-..., level=warn)`
+  becomes `session: messages --level warn`, and `follow:
+  timeline(profile=payments, key=pay-71)` becomes `session: timeline
+  --profile payments --key pay-71`.
+- A sensitive key (`key_category`) is typed once, at the first fetch, under
+  the command line's rules. A later fetch keeps it as its token, and
+  `--key` at the prompt takes a token of this session, as MCP does; a value
+  typed there is refused.
+- `reveal <token>` goes the way of `urd reveal` with the session's epoch
+  and the fetch's request, its window exact and its number of messages
+  checked; the confirmation and the value are at the terminal only, and
+  the reveal goes to the audit log. A sensitive key is asked again, and
+  since the reveal runs in the session's epoch, the token of what is typed
+  must be the token of the timeline's key: `the key you typed is not the
+  key of this timeline` otherwise, before any fetch.
+- `exit`, `quit` and Ctrl-D end the session. Ctrl-C during a fetch cancels
+  it (the source is free again, no handle is left); at the prompt it ends
+  nothing and says how to leave. While a command runs the session does
+  not read the terminal, so a key typed at a prompt of the command, such
+  as `reveal`'s, reaches that prompt.
+- When the session ends, its cache, its tokens and its epoch end with it:
+  a token it showed is revealed afterwards only with `urd reveal` and the
+  epoch and `rerun:` arguments of its header, as a token of any other
+  process is.
