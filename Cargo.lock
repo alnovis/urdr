@@ -3137,7 +3137,6 @@ dependencies = [
  "base64 0.22.1",
  "percent-encoding",
  "serde_json",
- "urdr-config",
  "urdr-model",
 ]
 
