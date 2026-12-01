@@ -238,6 +238,16 @@ Release 0.2.0.
   output lane (until then `[[json_root]]` by service does); and whether paths
   of rules without `root` fall back to `[[json_root]]` of the service.
 - README with the demo.
+- From field use of the MCP tools on service starts after a deploy:
+  - Kubernetes pod names stay readable: the random suffix of a pod name
+    (five characters of the Kubernetes alphabet without vowels, after a
+    template hash or a job number) counts as a name part in the opaque
+    test, so a pod can be matched with the name CI or kubectl prints. The
+    test on random strings and secret shapes (obfuscation.md, "Opaque
+    parts") must still pass with the same bound;
+  - the services section can show, per service, the distinct values of
+    allowed fields a profile names (a version, an image), so a deploy is
+    seen without opening single messages.
 
 Done when: acceptance check 4 passes.
 

@@ -1101,7 +1101,16 @@ impl App {
             window_text(window),
             " | ",
             SafeText::from(safe.len()),
-            " messages"
+            " messages",
+            // Limits refuse a fetch rather than cut it; only a full page of
+            // a source without paging may have lost some.
+            SafeText::literal(
+                if notices.iter().any(|n| matches!(n, Notice::PageFull { .. })) {
+                    ""
+                } else {
+                    " (fetch complete)"
+                }
+            )
         );
         if let Some(filter) = &filter {
             let group = SafeText::from(filter.group.clone());
@@ -1511,6 +1520,11 @@ fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCou
             SafeText::literal(label),
             SafeText::from(count)
         ));
+        if label == "hidden " {
+            out.push(&SafeText::literal(
+                " (values of fields and JSON keys the profile does not allow; hiding does not remove messages)",
+            ));
+        }
     }
     out
 }
@@ -1542,7 +1556,12 @@ async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetc
         .map_err(|e| source_error(at.name, e))?;
     // The backend's match is coarse; the file source's is the reference,
     // and the result is the intersection of the two.
+    let returned = fetched.messages.len();
     fetched.messages.retain(|m| matches(m, &request.terms));
+    let count = returned - fetched.messages.len();
+    if count > 0 {
+        fetched.notices.push(Notice::NotMatched { count });
+    }
     Ok(fetched)
 }
 
@@ -1614,6 +1633,7 @@ async fn expand_fetch(
     let mut found = Vec::new();
     let mut notices = Vec::new();
     let mut text_search = false;
+    let mut unmatched = 0;
     for batch in expansion.values.chunks(EXPAND_BATCH) {
         let terms: Vec<Term> = batch
             .iter()
@@ -1647,12 +1667,15 @@ async fn expand_fetch(
             }
         }
         // The expansion's own condition, not the key's terms.
+        let returned = fetched.messages.len();
+        let before = found.len();
         found.extend(
             fetched
                 .messages
                 .into_iter()
                 .filter(|m| matches(m, &request.terms)),
         );
+        unmatched += returned - (found.len() - before);
         // The limit counts both fetches, each message once.
         let count = first.messages.len() + new_of(found.clone()).len();
         if count > max {
@@ -1662,6 +1685,9 @@ async fn expand_fetch(
                 filters: Vec::new(),
             });
         }
+    }
+    if unmatched > 0 {
+        notices.push(Notice::NotMatched { count: unmatched });
     }
     let new = new_of(found);
     let done = Expanded::Done {
@@ -1928,6 +1954,11 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
             "notice: page is full (page_size ",
             SafeText::from(*page_size),
             ") and the source has no paging; messages may be missing"
+        ),
+        Notice::NotMatched { count } => safe_format!(
+            "notice: ",
+            SafeText::from(*count),
+            " messages from the source did not match the search exactly and were dropped"
         ),
         Notice::OutsideWindow { count, by } => {
             let count = SafeText::from(*count);

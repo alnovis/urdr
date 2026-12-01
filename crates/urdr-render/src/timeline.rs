@@ -60,17 +60,20 @@ pub fn timeline(page: &Timeline) -> SafeText {
     }
     let shown =
         |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
+    // Rows that neither an entity nor a rule made: the row sections would
+    // be a table head alone.
+    let has_rows = page.profile.entity.is_some() || !page.report.report.rows.is_empty();
     let mut sections = Vec::new();
     if shown(Layout::Checks) {
         sections.push(checks(page, &widths));
     }
-    if shown(Layout::Trace) {
+    if has_rows && shown(Layout::Trace) {
         sections.push(trace(page, &widths));
     }
-    if shown(Layout::Rows) {
+    if has_rows && shown(Layout::Rows) {
         sections.push(rows(page, &widths));
     }
-    if shown(Layout::RowLinks) {
+    if has_rows && shown(Layout::RowLinks) {
         sections.push(row_links(page, &widths));
     }
     if shown(Layout::Services) {

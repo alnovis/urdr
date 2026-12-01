@@ -193,7 +193,7 @@ fn the_store_profile_over_loki_matches_its_file_golden() {
     let hidden = sanitized
         .strip_prefix("sanitized: hidden ")
         .and_then(|rest| rest.strip_suffix(&format!(", {golden}")))
-        .and_then(|n| n.parse::<usize>().ok())
+        .and_then(|n| n.split(' ').next()?.parse::<usize>().ok())
         .unwrap_or_else(|| panic!("{sanitized}"));
     let messages = MESSAGES;
     assert_eq!(hidden % messages, 0, "{sanitized}");

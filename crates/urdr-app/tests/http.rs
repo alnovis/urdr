@@ -177,6 +177,70 @@ fn the_window_notice_blames_the_zone_only_for_a_long_way_off() {
 }
 
 #[test]
+fn messages_the_search_does_not_match_are_counted_in_a_notice() {
+    run(async {
+        let fixture = std::fs::read_to_string(root().join("profiles/store/fixture.jsonl")).unwrap();
+        let mut hits: Vec<&str> = fixture.lines().filter(|l| !l.trim().is_empty()).collect();
+        let extra = r#"{"time":"2026-11-25T10:05:00Z","service":"order-api","level":"info","text":"Store 2077 opened"}"#;
+        hits.push(extra);
+        // 19 messages of store 1042, as in the store golden; the rest of the
+        // fixture is other stores, and the extra one too.
+        let kept = 19;
+        let dropped = hits.len() - kept;
+        let body = format!("{{\"hits\": [{}]}}", hits.join(","));
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let port = serve(response.into_bytes()).await;
+        let app = App::new(catalog(port, ".hits[]"), Tokenizer::new(b"master", [7; 8])).unwrap();
+        let page = app.timeline(&request("1042")).await.unwrap();
+        let page = page.as_str();
+        assert!(
+            page.contains(&format!("| {kept} messages (fetch complete)\n")),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!(
+                "\nnotice: {dropped} messages from the source did not match the search exactly and were dropped\n"
+            )),
+            "{page}"
+        );
+    });
+}
+
+#[test]
+fn a_full_page_without_paging_does_not_claim_a_complete_fetch() {
+    run(async {
+        let port = serve(answer()).await;
+        let store = std::fs::read_to_string(root().join("profiles/store/profile.toml")).unwrap();
+        let sources = format!(
+            r#"
+[source.remote]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "logql"
+map = '.hits[]'
+page_size = 3
+
+[source.remote.request]
+path = "/search"
+params = {{ query = "{{query}}", start = "{{from}}", end = "{{to}}", limit = "{{limit}}" }}
+"#
+        );
+        let catalog = Catalog::from_texts("", &sources, &[("store", &store)]).unwrap();
+        let app = App::new(catalog, Tokenizer::new(b"master", [7; 8])).unwrap();
+        let page = app.timeline(&request("1042")).await.unwrap();
+        let page = page.as_str();
+        assert!(
+            page.contains("\nnotice: page is full (page_size 3)"),
+            "{page}"
+        );
+        assert!(!page.contains("fetch complete"), "{page}");
+    });
+}
+
+#[test]
 fn backend_and_map_failures_name_the_step_only() {
     run(async {
         let body = "secret 1042";

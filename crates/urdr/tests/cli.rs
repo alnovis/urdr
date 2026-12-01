@@ -74,7 +74,10 @@ fn timeline_prints_the_page_and_how_to_go_on() {
     let stdout = text(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(stdout.starts_with("handle: h-"), "{stdout}");
-    assert!(stdout.contains(" | 19 messages\n"), "{stdout}");
+    assert!(
+        stdout.contains(" | 19 messages (fetch complete)\n"),
+        "{stdout}"
+    );
     assert!(
         stdout.contains("follow: timeline(profile=payments, key=pay-71) for r1\n"),
         "{stdout}"

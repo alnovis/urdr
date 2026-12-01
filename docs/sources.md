@@ -372,7 +372,16 @@ one `notice:` line each, from fixed templates:
 - messages outside the window, dropped with their count and the farthest
   distance: within a second they are `at the window edges` (backends differ
   on whether the end is included); from 30 minutes on the line adds `check
-  tz of source X`, since a whole number of hours is almost always a zone.
+  tz of source X`, since a whole number of hours is almost always a zone;
+- messages the backend returned that the search terms do not match by the
+  reference rule, dropped with their count (`did not match the search
+  exactly`), for the first fetch and the expansion alike, so a count that
+  differs from the backend's own is explained.
+
+The message count in the header is what went into the report, after these
+drops. It reads `N messages (fetch complete)`: limits refuse a fetch rather
+than cut it short. Only with the `page is full` notice the mark is left out,
+since that page may have lost messages.
 
 #### Paging
 

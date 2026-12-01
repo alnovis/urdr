@@ -269,7 +269,7 @@ Not in v1: the consumer is a model, and it needs text. `structuredContent` with
 
 ```
 handle: h-3fa91c0e7b2d4f18 | epoch 7c41a2d9e0b35f18 | tokens 2
-key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages
+key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages (fetch complete)
 
 ## Checks
 Repeated receipt numbers: till 7, seq 418 received 2 times (10:04:12, 10:04:13); differ: total

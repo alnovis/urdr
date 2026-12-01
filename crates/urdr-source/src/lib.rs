@@ -128,6 +128,10 @@ pub enum Notice {
     PageFull { page_size: usize },
     /// Messages outside the window, dropped; `by` is the farthest.
     OutsideWindow { count: usize, by: SignedDuration },
+    /// Messages the backend returned that the reference rule of the search
+    /// terms does not match, dropped (sources.md, "the backend query is a
+    /// coarse prefilter").
+    NotMatched { count: usize },
 }
 
 #[derive(Debug, thiserror::Error)]
