@@ -15,10 +15,13 @@ use urdr_app::{App, TOKEN_SCHEME, parse_time};
 use urdr_config::catalog::Catalog;
 use urdr_config::config::Class;
 
-use super::{RevealArgs, audit, catalog, config_dir, note_master_file, open, store};
+use super::{
+    RevealArgs, audit, catalog, command_line_key, config_dir, note_master_file, open_on, runtime,
+    store,
+};
 
 pub fn reveal(dir: Option<&Path>, args: &RevealArgs) -> ExitCode {
-    match run(dir, args) {
+    match run(dir, args, None) {
         Ok(()) => ExitCode::SUCCESS,
         Err(Refusal::Text(text)) => {
             eprintln!("error: {text}");
@@ -26,6 +29,21 @@ pub fn reveal(dir: Option<&Path>, args: &RevealArgs) -> ExitCode {
         }
         Err(Refusal::Code(code)) => code,
     }
+}
+
+/// `reveal` from an interactive session, which knows the request and, for
+/// a sensitive key, its token: the key typed again must give that token, or
+/// the fetch would be another key's. The error text, empty when it was
+/// already printed.
+pub fn in_session(
+    dir: Option<&Path>,
+    args: &RevealArgs,
+    key_token: Option<&str>,
+) -> Result<(), String> {
+    run(dir, args, key_token).map_err(|refusal| match refusal {
+        Refusal::Text(text) => text,
+        Refusal::Code(_) => String::new(),
+    })
 }
 
 enum Refusal {
@@ -46,7 +64,7 @@ impl From<ExitCode> for Refusal {
     }
 }
 
-fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
+fn run(dir: Option<&Path>, args: &RevealArgs, key_token: Option<&str>) -> Result<(), Refusal> {
     let token = args.token.as_str();
     let category = category(token)
         .ok_or_else(|| format!("{token} is not a token: <category:hex> with 12 or 16 digits"))?;
@@ -92,7 +110,7 @@ fn run(dir: Option<&Path>, args: &RevealArgs) -> Result<(), Refusal> {
         ("to", Field::text(to.to_string())),
         ("credential", Field::flag(args.credential)),
     ];
-    let result = reveal_with(&dir, catalog, args, category, epoch, from);
+    let result = reveal_with(&dir, catalog, args, category, epoch, from, key_token);
     match &result {
         Ok(values) => {
             fields.push(("outcome", Field::text("revealed")));
@@ -122,6 +140,7 @@ fn reveal_with(
     category: &str,
     epoch: [u8; 8],
     from: Timestamp,
+    key_token: Option<&str>,
 ) -> Result<usize, Refusal> {
     let token = args.token.as_str();
     let credential = match catalog.config.class_of(category) {
@@ -167,7 +186,15 @@ fn reveal_with(
     if !tty.ask(&question) {
         return Err(DECLINED.to_string().into());
     }
-    open(&mut app, &args.request)?;
+    let key = command_line_key(&app, &args.request).map_err(|e| e.text().to_string())?;
+    if let Some(expected) = key_token
+        && !same_token(&key, expected)
+    {
+        return Err("the key you typed is not the key of this timeline"
+            .to_string()
+            .into());
+    }
+    open_on(&runtime(), &mut app, &args.request, &key).map_err(|e| e.text().to_string())?;
     let values = app.revealed();
     match values.as_slice() {
         [] => Err(format!(
@@ -189,6 +216,18 @@ fn reveal_with(
             }
             Ok(several.len())
         }
+    }
+}
+
+/// Whether two tokens are one: the same category, and the digits of one
+/// start the other, since a session prints some tokens with sixteen digits.
+fn same_token(a: &str, b: &str) -> bool {
+    fn split(t: &str) -> Option<(&str, &str)> {
+        t.strip_prefix('<')?.strip_suffix('>')?.split_once(':')
+    }
+    match (split(a), split(b)) {
+        (Some((ca, ha)), Some((cb, hb))) => ca == cb && (ha.starts_with(hb) || hb.starts_with(ha)),
+        _ => false,
     }
 }
 

@@ -2,13 +2,15 @@
 //! process for many commands, so handles, message numbers and the epoch
 //! live from one command to the next and nothing is fetched again.
 
+use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 use urdr_app::{App, AppError, MessagesRequest};
 
-use crate::{Filters, RequestArgs, command_line_key, group_value, open_on};
+use crate::{Filters, RequestArgs, RevealArgs, command_line_key, group_value, open_on};
 
 /// One line at the session prompt: the subcommands and flags of the CLI,
 /// without the fetch arguments the session already has.
@@ -63,6 +65,19 @@ enum Command {
         #[arg(long)]
         handle: Option<String>,
     },
+    /// The value behind a token of this session, shown at the terminal
+    /// only: the fetch that showed it is made again, as urd reveal does.
+    Reveal {
+        /// The token as the page shows it, <category:hex>.
+        token: String,
+        /// Also reveal a credential: card, iban, jwt, bearer, connection,
+        /// secret, opaque, and config categories not of class contact.
+        #[arg(long)]
+        credential: bool,
+        /// The fetch that showed it; the last one by default.
+        #[arg(long)]
+        handle: Option<String>,
+    },
     /// Ends the session, as quit and Ctrl-D do.
     #[command(alias = "quit")]
     Exit,
@@ -71,6 +86,7 @@ enum Command {
 /// What the session holds between commands.
 struct Session<'a> {
     app: &'a mut App,
+    dir: Option<&'a Path>,
     runtime: Runtime,
     /// The arguments of the last fetch, for the next one to start from; its
     /// key is the one searched, a token for a sensitive key, so the person
@@ -78,6 +94,8 @@ struct Session<'a> {
     request: RequestArgs,
     /// The handle of the last fetch.
     current: String,
+    /// The arguments of every fetch by handle, for `reveal` to make it again.
+    requests: HashMap<String, RequestArgs>,
 }
 
 /// Runs the session: the first fetch, its page from `offset`, then one
@@ -86,6 +104,7 @@ struct Session<'a> {
 /// the prompt comes back.
 pub fn run(
     app: &mut App,
+    dir: Option<&Path>,
     request: RequestArgs,
     offset: usize,
     mut input: impl BufRead,
@@ -99,13 +118,16 @@ pub fn run(
         Ok(opened) => opened,
         Err(error) => return Ok(Err(error)),
     };
+    let request = RequestArgs {
+        key: Some(key),
+        ..request
+    };
     let mut session = Session {
         app,
+        dir,
         runtime,
-        request: RequestArgs {
-            key: Some(key),
-            ..request
-        },
+        requests: HashMap::from([(current.clone(), request.clone())]),
+        request,
         current,
     };
     match session.page(None, offset) {
@@ -140,14 +162,31 @@ pub fn run(
             return Ok(Ok(()));
         }
         match session.command(command) {
+            // A reveal answers at the terminal, not here.
+            Ok(text) if text.is_empty() => {}
             Ok(text) => writeln!(output, "{}", session.with_hints(text))?,
-            Err(error) => writeln!(output, "error: {}", error.text())?,
+            Err(Failure::App(error)) => writeln!(output, "error: {}", error.text())?,
+            Err(Failure::Reveal(text)) if text.is_empty() => {}
+            Err(Failure::Reveal(text)) => writeln!(output, "error: {text}")?,
         }
     }
 }
 
+/// Why a command of the session failed.
+enum Failure {
+    App(AppError),
+    /// The text of `urd reveal`'s refusal, empty when it was printed.
+    Reveal(String),
+}
+
+impl From<AppError> for Failure {
+    fn from(error: AppError) -> Self {
+        Failure::App(error)
+    }
+}
+
 impl Session<'_> {
-    fn command(&mut self, command: Command) -> Result<String, AppError> {
+    fn command(&mut self, command: Command) -> Result<String, Failure> {
         match command {
             Command::Timeline {
                 handle,
@@ -166,7 +205,7 @@ impl Session<'_> {
                     || to.is_some()
                     || filter.is_some();
                 if !anew {
-                    return self.page(handle.as_deref(), offset);
+                    return Ok(self.page(handle.as_deref(), offset)?);
                 }
                 let profile = profile.unwrap_or_else(|| self.request.profile.clone());
                 // The key of another profile means nothing to this one.
@@ -189,8 +228,9 @@ impl Session<'_> {
                 };
                 self.current = open_on(&self.runtime, self.app, &request, &key)?;
                 request.key = Some(key);
+                self.requests.insert(self.current.clone(), request.clone());
                 self.request = request;
-                self.page(None, offset)
+                Ok(self.page(None, offset)?)
             }
             Command::Messages { handle, filters } => {
                 let handle = handle.unwrap_or_else(|| self.current.clone());
@@ -211,8 +251,46 @@ impl Session<'_> {
                 let handle = handle.unwrap_or_else(|| self.current.clone());
                 Ok(self.app.message(&handle, &id)?.to_string())
             }
+            Command::Reveal {
+                token,
+                credential,
+                handle,
+            } => {
+                let handle = handle.unwrap_or_else(|| self.current.clone());
+                self.reveal(&handle, token, credential)?;
+                Ok(String::new())
+            }
             Command::Exit => unreachable!("the loop ends the session on exit"),
         }
+    }
+
+    /// `urd reveal` with what the session knows: its epoch, and the request
+    /// of `handle` with its window exact and its number of messages, so the
+    /// same messages come again. A sensitive key is typed again and must
+    /// give the token the timeline was made with.
+    fn reveal(&self, handle: &str, token: String, credential: bool) -> Result<(), Failure> {
+        let ((from, to), count) = self.app.handle_window(handle)?;
+        let request = self
+            .requests
+            .get(handle)
+            .cloned()
+            .ok_or(AppError::UnknownHandle)?;
+        let sensitive = self.app.asked_key(&request.profile)?.is_some();
+        let key_token = if sensitive { request.key.clone() } else { None };
+        let args = RevealArgs {
+            token,
+            epoch: self.app.epoch().to_string(),
+            tokens: None,
+            credential,
+            request: RequestArgs {
+                key: if sensitive { None } else { request.key },
+                from: Some(from.to_string()),
+                to: Some(to.to_string()),
+                expect_messages: Some(count),
+                ..request
+            },
+        };
+        crate::reveal::in_session(self.dir, &args, key_token.as_deref()).map_err(Failure::Reveal)
     }
 
     /// `text` and, after it, the ways on it offers in the syntax of this

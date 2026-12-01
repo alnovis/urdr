@@ -128,7 +128,7 @@ impl SecretKind {
 
 /// The request of `timeline`, repeated by `messages` and `message`: each
 /// command is its own process with its own epoch (mcp.md, "CLI parity").
-#[derive(Args)]
+#[derive(Args, Clone)]
 struct RequestArgs {
     #[arg(long)]
     profile: String,
@@ -642,7 +642,14 @@ fn session(dir: Option<&Path>, request: RequestArgs, offset: usize) -> ExitCode 
         Err(code) => return code,
     };
     let input = std::io::stdin().lock();
-    match interactive::run(&mut app, request, offset, input, std::io::stdout().lock()) {
+    match interactive::run(
+        &mut app,
+        dir,
+        request,
+        offset,
+        input,
+        std::io::stdout().lock(),
+    ) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(error)) => refused(&error),
         Err(error) => {

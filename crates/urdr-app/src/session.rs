@@ -736,6 +736,19 @@ impl App {
         ))
     }
 
+    /// The window of `handle` and the number of messages it holds, for a
+    /// session to fetch the same messages again in `urd reveal`.
+    pub fn handle_window(&self, handle: &str) -> Result<((Timestamp, Timestamp), usize), AppError> {
+        let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
+        let handle = lock(&self.cache).get(id)?;
+        Ok((handle.window, handle.messages.len()))
+    }
+
+    /// The epoch of this session, 16 hex digits as the header shows it.
+    pub fn epoch(&self) -> SafeText {
+        self.shared.tokens.epoch()
+    }
+
     /// Refuses when the window of `handle` holds another number of messages
     /// than `expected`.
     pub fn expect_messages(&self, handle: &str, expected: usize) -> Result<(), AppError> {

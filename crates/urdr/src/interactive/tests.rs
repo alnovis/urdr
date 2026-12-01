@@ -94,7 +94,7 @@ fn a_session_answers_from_memory_and_ends_on_exit() {
         lines: Cursor::new(format!("{}\n", lines.join("\n")).into_bytes()),
     };
     let mut output = Vec::new();
-    run(&mut app, request(), 0, input, &mut output)
+    run(&mut app, None, request(), 0, input, &mut output)
         .unwrap()
         .unwrap();
     let output = String::from_utf8(output).unwrap();
@@ -154,7 +154,7 @@ fn a_new_fetch_keeps_what_it_does_not_change() {
     let (mut app, _) = app("again");
     let input = Cursor::new(b"timeline --to 2026-11-25T10:05:00Z\n".to_vec());
     let mut output = Vec::new();
-    run(&mut app, request(), 0, input, &mut output)
+    run(&mut app, None, request(), 0, input, &mut output)
         .unwrap()
         .unwrap();
     let output = String::from_utf8(output).unwrap();
@@ -176,9 +176,16 @@ fn a_new_fetch_keeps_what_it_does_not_change() {
 fn the_end_of_input_ends_the_session() {
     let (mut app, _) = app("end");
     let mut output = Vec::new();
-    run(&mut app, request(), 0, Cursor::new(Vec::new()), &mut output)
-        .unwrap()
-        .unwrap();
+    run(
+        &mut app,
+        None,
+        request(),
+        0,
+        Cursor::new(Vec::new()),
+        &mut output,
+    )
+    .unwrap()
+    .unwrap();
     let output = String::from_utf8(output).unwrap();
     assert!(output.ends_with("\nurd> \n"), "{output}");
 }
@@ -189,9 +196,16 @@ fn a_failed_first_fetch_ends_the_session_with_its_error() {
     let mut wrong = request();
     wrong.source = "nowhere".into();
     let mut output = Vec::new();
-    let error = run(&mut app, wrong, 0, Cursor::new(Vec::new()), &mut output)
-        .unwrap()
-        .unwrap_err();
+    let error = run(
+        &mut app,
+        None,
+        wrong,
+        0,
+        Cursor::new(Vec::new()),
+        &mut output,
+    )
+    .unwrap()
+    .unwrap_err();
     assert!(
         error.text().as_str().starts_with("unknown source"),
         "{}",

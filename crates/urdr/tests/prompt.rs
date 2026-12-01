@@ -140,6 +140,57 @@ fn a_session_at_the_terminal_takes_commands_until_exit() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn a_reveal_in_a_session_asks_the_key_again_and_checks_it() {
+    let dir = config("prompt-session-reveal");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_urd"));
+    command
+        .args(timeline(&dir, "customers"))
+        .arg("--interactive")
+        .env("HOME", &dir)
+        .env("XDG_CONFIG_HOME", &dir)
+        .env("XDG_STATE_HOME", state_home(&dir))
+        .env(KEY_STORE.0, KEY_STORE.1);
+    let mut session = rexpect::session::spawn_command(command, Some(10_000)).unwrap();
+    session.exp_string("phone for profile customers: ").unwrap();
+    session.send_line(TYPED).unwrap();
+    let page = session.exp_string("urd> ").unwrap();
+    let token = page
+        .split_once("key ")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .unwrap()
+        .0
+        .to_string();
+
+    // The epoch and the window are the session's; the key is typed again.
+    session.send_line(&format!("reveal '{token}'")).unwrap();
+    session
+        .exp_string(&format!("reveal {token} of epoch "))
+        .unwrap();
+    session.exp_string("? [y/N] ").unwrap();
+    session.send_line("y").unwrap();
+    session.exp_string("phone for profile customers: ").unwrap();
+    session.send_line(TYPED).unwrap();
+    session
+        .exp_string(&format!("{token} = +49301234567"))
+        .unwrap();
+    session.exp_string("urd> ").unwrap();
+
+    // Another number is refused before any fetch.
+    session.send_line(&format!("reveal '{token}'")).unwrap();
+    session.exp_string("? [y/N] ").unwrap();
+    session.send_line("y").unwrap();
+    session.exp_string("phone for profile customers: ").unwrap();
+    session.send_line("+49 30 7654321").unwrap();
+    session
+        .exp_string("error: the key you typed is not the key of this timeline")
+        .unwrap();
+    session.exp_string("urd> ").unwrap();
+    session.send_line("exit").unwrap();
+    session.exp_eof().unwrap();
+}
+
 #[test]
 fn a_sensitive_key_on_the_command_line_is_refused() {
     let dir = config("prompt-flag");
