@@ -563,8 +563,7 @@ impl Detectors {
             Kind::Card => checked(text, &CARD, |c| {
                 let m = c.get(0)?;
                 let digits = checksum::digits(m.as_str());
-                ((13..=19).contains(&digits.len()) && checksum::luhn(&digits))
-                    .then_some((m.start(), m.end()))
+                (card_scheme(&digits) && checksum::luhn(&digits)).then_some((m.start(), m.end()))
             }),
             Kind::Phone => self.phones(text),
             Kind::Ip => {
@@ -833,6 +832,38 @@ fn random_looking(body: &str) -> bool {
     body.bytes().any(|b| b.is_ascii_digit())
         && body.bytes().any(|b| b.is_ascii_alphabetic())
         && entropy(body) >= 3.5
+}
+
+/// Whether the first digits and the length fit a payment card scheme
+/// (ISO/IEC 7812: the first digit is the industry, cards are 1 to 6), so a
+/// long identifier that passes Luhn by chance, one in ten does, is no card.
+fn card_scheme(digits: &[u8]) -> bool {
+    let len = digits.len();
+    let two = match digits {
+        [a, b, ..] => a * 10 + b,
+        _ => return false,
+    };
+    match (digits[0], two) {
+        // UATP.
+        (1, _) => len == 15,
+        // Mastercard 2-series, Mir.
+        (2, _) => (16..=19).contains(&len),
+        // American Express.
+        (3, 34 | 37) => len == 15,
+        // Diners Club.
+        (3, 30 | 36 | 38 | 39) => (14..=19).contains(&len),
+        // JCB.
+        (3, 35) => (16..=19).contains(&len),
+        // Visa.
+        (4, _) => matches!(len, 13 | 16 | 19),
+        // Mastercard.
+        (5, 51..=55) => len == 16,
+        // Maestro.
+        (5, 50 | 56..=59) => (13..=19).contains(&len),
+        // Discover, UnionPay, Maestro, RuPay.
+        (6, _) => (13..=19).contains(&len),
+        _ => false,
+    }
 }
 
 /// A name: of words and numbers, or a Kubernetes object name with its

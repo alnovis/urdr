@@ -217,12 +217,23 @@ other categories (`postgres://u:p@host` holds something like an email):
 | 5 | `person` | a value after a personal key name and `=` or `:` (see below) | the value, inside its quotes whole; the key stays | lower case, words apart by one space |
 | 6 | `email` | Unicode letters and digits around `@` and a dotted domain | the address | lower case |
 | 7 | `iban` | an IBAN, grouped by spaces or not, passing mod 97 | the IBAN | upper case, letters and digits |
-| 8 | `card` | 13 to 19 digits, plain or grouped by spaces or dashes, passing Luhn | the number | digits |
+| 8 | `card` | 13 to 19 digits, plain or grouped by spaces or dashes, passing Luhn and fitting a card scheme (see below) | the number | digits |
 | 9 | `phone` | see below; bare digits never | the number | E.164 when parsed, else digits |
 | 10 | `ip` | IPv4 (four octets up to 255) or IPv6 | the address | the standard text form, IPv6 compressed |
 | 11 | config categories, in file order | their regex and checksum | the group `value`, else the match | their `canonical` |
 | 12 | `opaque` | a UUID; a dump of 16 bytes or more as hex pairs apart (`05 00 8C 05 ...`); or a run of `[A-Za-z0-9+/:@_-]` with up to two `=` at the end: a run that is base64 is judged whole, any other in parts between `/`, `:` and `@` (see below); a run or part qualifies with 20 characters or more, not all digits, not a name of words and numbers (see below), hex only with Shannon entropy of 3.0 or more, else a digit and a letter and entropy of 3.5 or more | the run, the part or the dump | none |
 
+- **Card.** One long number in ten passes Luhn by chance, so a 16-digit
+  device or document id would often read as a card. A card also has to
+  fit a scheme by its first digits and length (ISO/IEC 7812: the first
+  digit is the industry, and only 1 to 6 issue cards): `1` of 15 digits
+  (UATP); `2` of 16 to 19 (Mastercard 2-series, Mir); `34` or `37` of 15
+  (American Express); `30`, `36`, `38`, `39` of 14 to 19 (Diners Club);
+  `35` of 16 to 19 (JCB); `4` of 13, 16 or 19 (Visa); `51` to `55` of 16
+  (Mastercard); `50`, `56` to `59` of 13 to 19 (Maestro); `6` of 13 to 19
+  (Discover, UnionPay, Maestro, RuPay). The cost: a card of a scheme
+  outside this list, such as a fuel card starting with `7`, is not found
+  by its form; under a secret or personal key it is hidden all the same.
 - **Phone.** A number with `+` that `phonenumber` finds valid, needing no
   region; or a number in a phone shape: groups `(3) 3-2-2`, `(3) 3-4`,
   `3 3 4`, `3-3-4`, `3.3.4`, `3 3 2 2` or `3-3-2-2` with one separator kind,

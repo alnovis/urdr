@@ -244,6 +244,43 @@ mod categories {
         assert_eq!(plain("id 4111111111111112"), "id 4111111111111112");
     }
 
+    /// `digits` with the Luhn check digit appended.
+    fn with_luhn(digits: &str) -> String {
+        (0..10)
+            .map(|d| format!("{digits}{d}"))
+            .find(|n| crate::checksum::luhn(&crate::checksum::digits(n)))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_card_fits_a_scheme_by_its_first_digits_and_length() {
+        // Test numbers of the schemes: Visa, Mastercard, American Express,
+        // Diners Club, JCB, Discover, and a Mir-range number.
+        for card in [
+            "4111111111111111",
+            "5555555555554444",
+            "378282246310005",
+            "30569309025904",
+            "3530111333300000",
+            "6011111111111117",
+            &with_luhn("220012345678901"),
+        ] {
+            assert_eq!(plain(card), token("card", card), "{card}");
+        }
+        // Luhn passes, but no scheme starts so or is this long: industry 0,
+        // 7, 8 or 9, American Express of 16, Mastercard of 19, UATP of 13.
+        for id in [
+            with_luhn("000123456789012"),
+            with_luhn("734012345678901"),
+            with_luhn("912345678901234"),
+            with_luhn("340123456789012"),
+            with_luhn("510123456789012345"),
+            with_luhn("170123456789"),
+        ] {
+            assert!(!plain(&id).contains("<card:"), "{id}");
+        }
+    }
+
     #[test]
     fn phone_shapes_and_never_bare_digits() {
         assert_eq!(
