@@ -1,6 +1,78 @@
 # Changelog
 
-## 0.1.0 - 2026-11-29
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+The MCP server, HTTP sources, secrets and revealing.
+
+### Added
+
+- The MCP server: `urd mcp` serves `sources`, `profiles`, `timeline`,
+  `messages` and `message` over stdio, with instructions for the model.
+  Pages are capped and say how to go on; one session serves calls at once,
+  and a cancelled call frees its source and leaves no handle.
+- HTTP sources declared in config: requests, a jq map of the answer,
+  paging within budgets, search by field, expansion of a timeline by a
+  field's values, row filters, a retention hint, and a private-network
+  transport for hosts without real TLS. Presets for Graylog, Loki, Grafana
+  over Loki, OpenSearch and ClickHouse, each tested against its real
+  engine.
+- `urd sources` describes the configured sources and what each needs;
+  `--check` sends each one a request that matches nothing, and `--profile`
+  counts what the map makes of the profile's example key.
+- Tokens as input: a session takes back the tokens it issued as keys. A
+  profile with a sensitive key (`key_category`) asks the person for it,
+  through the client's form or at the terminal with echo off, and never
+  takes it from the model.
+- Secrets: the secrets of sources and the master secret in the system key
+  store (`urd secret set`, `list`, `remove`), in systemd credentials or in
+  the environment; without a key store the master secret lives in
+  `secret/master`, mode 0600.
+- `urd reveal` shows the value behind a token at the terminal only, after a
+  confirmation; a credential also needs `--credential`.
+- An audit log of every fetch, page and reveal, one JSON line each, never a
+  value: `~/.local/state/urdr/audit.jsonl`.
+- Deny rules for Claude Code in `clients/`.
+- `urd timeline --offset` shows the rows of a timeline from the one a cut
+  page names.
+- An interactive session, `urd timeline -i`: one process for `timeline`,
+  `messages`, `message` and `reveal`, with handles, numbers and tokens kept
+  in memory, hints in the prompt's own syntax, a sensitive key typed once,
+  and Ctrl-C that cancels a fetch and ends nothing else.
+- Values after personal key names (`operatorInn`, `customerLastName`) become
+  `person` tokens; `person_keys` and `person_key_endings` in `config.toml`
+  add names. Dumps of 16 bytes or more as hex pairs become `opaque`, and
+  bytes written as `\320\234` or `\xd0\x9c` are decoded before detection.
+- Profile descriptions, shown to the model by `profiles`.
+- The header says `(fetch complete)`, counts the messages a source returned
+  that the search did not match, and says what `hidden` counts.
+- Guides: install, connecting an agent, usage, development.
+
+### Changed
+
+- The token scheme is 2 (`tokens 2` in the header): the new `person`
+  category changes which token some values get, and `urd reveal` refuses
+  tokens of scheme 1.
+- A card must fit a payment scheme by its first digits and length; long
+  identifiers that pass Luhn by chance are no longer cards.
+- Names Kubernetes generates (`api-7d9f8b6c5d-x7k2p`) stay readable instead
+  of becoming `opaque`.
+- Rust 1.89 or newer is needed (was 1.85).
+
+### Fixed
+
+- The next page of a filtered `messages` call kept the filters out of its
+  hint, so following it showed another selection; it repeats them now.
+- The `rerun:` line cut the window to whole seconds, dropping a message at
+  its edge; it keeps the fraction now.
+- A level in normalized JSONL is read as sources write it (`DEBUG`,
+  `trace`, syslog numbers); before, one such value failed the whole file.
+
+## [0.1.0] - 2026-11-29
 
 The first release: a CLI that prepares log data for an LLM, over log files.
 
