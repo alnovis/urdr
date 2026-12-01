@@ -282,16 +282,21 @@ other categories (`postgres://u:p@host` holds something like an email):
   dashes. A name of words and numbers is not opaque: split at `-` and `_`,
   every part is digits, or words followed by digits, with one word at
   least; a word is an optional capital and three or more lower-case
-  letters (`http-nio-8080-exec-10`, `orderEventsConsumerWorker7`). Random
-  strings change case too often and too unevenly for that. The rule is
+  letters (`http-nio-8080-exec-10`, `orderEventsConsumerWorker7`). A name
+  Kubernetes generated is one too: such a name with five random characters
+  of the Kubernetes alphabet (`bcdfghjklmnpqrstvwxz2456789`) after `-`, and
+  before them, optionally, a template hash of 6 to 10 characters in it
+  (`api-7d9f8b6c5d-x7k2p`, `sync-job-29409840-x7k2p`), so a pod can be
+  matched with what kubectl and CI print. Random strings change case too
+  often and too unevenly for that. The rule is
   universal by a test, not by a sample: of uniform random strings
   (base64, base64url, hex, alphanumeric, 20 to 64 characters) and of
   secrets in the shapes they come in (vendor prefixes such as `sk_live_`
   and `ghp_`, an AWS key id, a word joined to a random part), at most 1 in
-  10 000 may pass as a name; measured, at most 5 in 100 000. A random
-  identifier that carries no secret, such as a Kubernetes pod suffix, may
-  pass and is readable then. On the QA sample `thread_name` went from 1463
-  opaque tokens to 427.
+  10 000 may pass as a name; measured, at most 5 in 100 000, and the
+  Kubernetes form adds none of them. A random identifier that carries no
+  secret, such as a Kubernetes pod suffix, may pass and is readable then.
+  On the QA sample `thread_name` went from 1463 opaque tokens to 427.
 - **Hex dumps.** A dump of bytes as hex pairs apart, 16 bytes or more
   (`Data: 05 00 8C ...`), goes whole as `opaque`: it often repeats a
   document byte by byte, a name included, and no detector can see inside.

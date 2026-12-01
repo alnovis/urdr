@@ -835,13 +835,48 @@ fn random_looking(body: &str) -> bool {
         && entropy(body) >= 3.5
 }
 
+/// A name: of words and numbers, or a Kubernetes object name with its
+/// generated tail.
+fn is_name(text: &str) -> bool {
+    plain_name(text) || generated_name(text)
+}
+
+/// The characters Kubernetes draws random name parts from
+/// (`k8s.io/apimachinery/pkg/util/rand`): no vowels, no 0, 1 or 3.
+const KUBERNETES_ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
+
+/// A name Kubernetes generated from a base: five random characters after
+/// `-`, before them an optional template hash in the same alphabet
+/// (`api-7d9f8b6c5d-x7k2p` of a Deployment, `sync-29409840-x7k2p` of a
+/// CronJob), and a base that is a name of words and numbers.
+fn generated_name(text: &str) -> bool {
+    let from_alphabet = |part: &str| part.bytes().all(|b| KUBERNETES_ALPHABET.contains(&b));
+    let Some((rest, suffix)) = text.rsplit_once('-') else {
+        return false;
+    };
+    if suffix.len() != 5 || !from_alphabet(suffix) {
+        return false;
+    }
+    let base = match rest.rsplit_once('-') {
+        Some((base, hash))
+            if (6..=10).contains(&hash.len())
+                && from_alphabet(hash)
+                && !hash.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            base
+        }
+        _ => rest,
+    };
+    plain_name(base)
+}
+
 /// A name built of words and numbers, as thread and pool names are
 /// (`http-nio-8080-exec-10`, `orderEventsConsumerWorker7`): split at `-`
 /// and `_`, every part is digits, or words followed by digits, and one word
 /// at least. A word is an optional capital and three or more lower-case
 /// letters. Random strings change case too often and too unevenly for that
 /// (the rate is pinned by a test on random strings).
-fn is_name(text: &str) -> bool {
+fn plain_name(text: &str) -> bool {
     let mut word = false;
     let parts = text.split(['-', '_']).all(|part| {
         if part.is_empty() {

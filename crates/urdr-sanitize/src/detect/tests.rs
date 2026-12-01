@@ -350,6 +350,31 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
     }
 
     #[test]
+    fn names_kubernetes_generated_stay_readable() {
+        for name in [
+            // Deployment: template hash and random suffix.
+            "census-sync-api-7d9f8b6c5d-x7k2p",
+            // CronJob: the scheduled minute and random suffix.
+            "census-sync-job-binks-29409840-x7k2p",
+            // generateName alone.
+            "orders-migration-job-q8z4w",
+        ] {
+            assert!(!plain_name(name), "{name}");
+            assert_eq!(plain(name), name);
+        }
+        // A tail outside the Kubernetes alphabet (vowels, 0, 1, 3) or of
+        // another length, or a base that is no name, stays opaque.
+        for random in [
+            "census-sync-api-7d9f8b6c5d-xa7kp",
+            "census-sync-api-7d9f8b6c5d-x7k2pq",
+            "census-sync-api-7d9f8b6c3d-x7k2p",
+            "Xk9mQ2vL8pR4tY7wZ-7d9f8b6c5d-x7k2p",
+        ] {
+            assert!(plain(random).contains("<opaque:"), "{random}");
+        }
+    }
+
+    #[test]
     fn opaque_runs_split_at_path_and_reference_separators() {
         let hash = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b4f1b9f86d081884c7d659a2f";
         assert_eq!(
