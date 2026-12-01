@@ -20,6 +20,9 @@ ignore = true
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# A path dependency without a version is fine where it never reaches
+# crates.io: dev-dependencies and unpublished crates (urdr-seed).
+allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"
