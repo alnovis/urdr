@@ -429,7 +429,7 @@ pub fn remove_target(catalog: &Catalog, address: Address<'_>, what: &str) -> Tar
 
 /// For `urd secret remove`, the target unless another configured owner
 /// reads the same variable under another name: `--credentials
-/// team_graylog` gives the key of `team-graylog`, `--own team_qa` the key
+/// team_logs` gives the key of `team-logs`, `--own team_qa` the key
 /// of source `team-qa`. A key no one configured reads, an orphan, goes.
 pub fn removable(catalog: &Catalog, address: Address<'_>, what: &str) -> Result<Target, String> {
     let target = remove_target(catalog, address, what);

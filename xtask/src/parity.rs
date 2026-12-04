@@ -1,6 +1,7 @@
-//! `cargo xtask parity`: the engine against the prototype on
-//! the prototype's fixtures. It prints counts and paths only; values stay in
-//! the files a person reads. This module defines the parity JSON schema.
+//! `cargo xtask parity`: the engine on the prototype's fixtures, against
+//! the prototype's dumps or a baseline of urdr's own output. It prints
+//! counts and paths only; values stay in the files a person reads. This
+//! module defines the parity JSON schema.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,6 +31,9 @@ pub struct Args {
     /// Print fixture names and profile names in paths as numbers.
     #[arg(long)]
     hide_names: bool,
+    /// Write this run's output as the baseline instead of comparing with it.
+    #[arg(long)]
+    bless: bool,
 }
 
 /// The local settings of a parity run; paths are relative to the file.
@@ -40,7 +44,10 @@ struct Settings {
     /// `--save-raw` files of the prototype, one per fixture.
     fixtures: PathBuf,
     /// Where `<name>.proto.json` is read and `<name>.urdr.json` written.
-    dumps: PathBuf,
+    dumps: Option<PathBuf>,
+    /// Where urdr's own `<name>.json` is kept to compare with; not with
+    /// `dumps`.
+    baseline: Option<PathBuf>,
     divergences: Option<PathBuf>,
     /// How saved records are read: the `[mapping]` of a configured source,
     /// or one written here; not both.
@@ -127,7 +134,43 @@ impl From<MappingSettings> for Reading {
     }
 }
 
+/// What urdr's output is held against.
+enum Against {
+    /// The prototype's dumps, its column names and the differences
+    /// explained.
+    Prototype {
+        dumps: PathBuf,
+        columns: BTreeMap<String, String>,
+        divergences: Vec<Divergence>,
+    },
+    /// urdr's own output, frozen by an earlier run with `--bless`.
+    Baseline(PathBuf),
+}
+
 impl Settings {
+    /// The prototype's dumps or a baseline, exactly one.
+    fn against(&mut self, base: &Path) -> Result<Against, String> {
+        match (self.dumps.take(), self.baseline.take()) {
+            (Some(dumps), None) => Ok(Against::Prototype {
+                dumps: base.join(dumps),
+                columns: std::mem::take(&mut self.columns),
+                divergences: match &self.divergences {
+                    Some(path) => load_divergences(&base.join(path))?,
+                    None => Vec::new(),
+                },
+            }),
+            (None, Some(dir)) if self.columns.is_empty() && self.divergences.is_none() => {
+                Ok(Against::Baseline(base.join(dir)))
+            }
+            (None, Some(_)) => Err(
+                "columns and divergences are for the prototype's dumps; a baseline is urdr's own output"
+                    .into(),
+            ),
+            (Some(_), Some(_)) => Err("dumps and baseline exclude each other: name one".into()),
+            (None, None) => Err("name dumps (the prototype's) or baseline (urdr's own)".into()),
+        }
+    }
+
     /// The reading the settings name: a configured source's, or their own
     /// `[mapping]`, or its defaults.
     fn reading(&mut self, base: &Path) -> Result<Reading, String> {
@@ -177,8 +220,8 @@ fn default_config_dir() -> Result<PathBuf, String> {
     }
 }
 
-/// Every fixture of the settings against its prototype dump; one summary
-/// line per fixture, then its unexplained and stale paths.
+/// Every fixture of the settings against its prototype dump or its
+/// baseline; one summary line per fixture, then the paths that differ.
 pub fn run(args: &Args) -> Result<ExitCode, String> {
     let shown_config = args.config.display();
     let text = std::fs::read_to_string(&args.config).map_err(|e| format!("{shown_config}: {e}"))?;
@@ -194,11 +237,14 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
             .map_err(|e| format!("{}: {e}", profile_path.display()))?,
     )
     .map_err(|_| "the profile is invalid: run urd profile check on it".to_string())?;
-    let divergences = match &settings.divergences {
-        Some(path) => load_divergences(&base.join(path))?,
-        None => Vec::new(),
-    };
-    let dumps = base.join(&settings.dumps);
+    let against = settings
+        .against(base)
+        .map_err(|e| format!("{shown_config}: {e}"))?;
+    if args.bless && !matches!(against, Against::Baseline(_)) {
+        return Err(format!(
+            "{shown_config}: --bless writes a baseline: name baseline in the settings"
+        ));
+    }
     let mut fixtures: Vec<PathBuf> = std::fs::read_dir(base.join(&settings.fixtures))
         .map_err(|e| format!("{}: {e}", settings.fixtures.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -227,43 +273,58 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
             .filter(|m| !urdr_source::file::matches(m, &terms))
             .count();
         let ours = parity_json(&profile, &key, messages)?;
-        let ours_path = dumps.join(format!("{name}.urdr.json"));
-        let pretty = serde_json::to_string_pretty(&ours).expect("JSON values serialize");
-        std::fs::write(&ours_path, pretty + "\n")
-            .map_err(|e| format!("{}: {e}", ours_path.display()))?;
-        let proto_path = dumps.join(format!("{name}.proto.json"));
-        let Ok(proto_text) = std::fs::read_to_string(&proto_path) else {
-            println!("parity: {shown}: no prototype dump {name}.proto.json");
-            clean = false;
-            continue;
+        let search = format!("search: {outside} of {fetched} fetched outside urdr's terms");
+        let passed = match &against {
+            Against::Prototype {
+                dumps,
+                columns,
+                divergences,
+            } => {
+                write_json(&dumps.join(format!("{name}.urdr.json")), &ours)?;
+                let proto_path = dumps.join(format!("{name}.proto.json"));
+                let Ok(proto_text) = std::fs::read_to_string(&proto_path) else {
+                    println!("parity: {shown}: no prototype dump {name}.proto.json");
+                    clean = false;
+                    continue;
+                };
+                let mut prototype: Value = serde_json::from_str(&proto_text)
+                    .map_err(|_| format!("{}: not JSON", proto_path.display()))?;
+                rename_columns(&mut prototype, columns);
+                sort_checks(&mut prototype);
+                let file = file_name(fixture);
+                let result = judge(
+                    &compare(&prototype, &ours),
+                    divergences,
+                    &file,
+                    args.hide_names,
+                );
+                println!(
+                    "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}; {search}",
+                    rows(&ours),
+                    rows(&prototype),
+                    result.differences,
+                    result.differences - result.unexplained.len(),
+                    result.unexplained.len(),
+                    result.stale.len()
+                );
+                for path in &result.unexplained {
+                    println!("unexplained {path}");
+                }
+                for path in &result.stale {
+                    println!("stale {path}");
+                }
+                result.unexplained.is_empty() && result.stale.is_empty()
+            }
+            Against::Baseline(dir) => {
+                let verdict = baseline(dir, &name, &ours, args.bless, args.hide_names)?;
+                println!("parity: {shown}: {}; {search}", verdict.summary);
+                for path in &verdict.changed {
+                    println!("changed {path}");
+                }
+                verdict.changed.is_empty() && verdict.found
+            }
         };
-        let mut prototype: Value = serde_json::from_str(&proto_text)
-            .map_err(|_| format!("{}: not JSON", proto_path.display()))?;
-        rename_columns(&mut prototype, &settings.columns);
-        sort_checks(&mut prototype);
-        let file = file_name(fixture);
-        let result = judge(
-            &compare(&prototype, &ours),
-            &divergences,
-            &file,
-            args.hide_names,
-        );
-        println!(
-            "parity: {shown}: rows urdr {}, prototype {}; differences {}, explained {}, unexplained {}, stale {}; search: {outside} of {fetched} fetched outside urdr's terms",
-            rows(&ours),
-            rows(&prototype),
-            result.differences,
-            result.differences - result.unexplained.len(),
-            result.unexplained.len(),
-            result.stale.len()
-        );
-        for path in &result.unexplained {
-            println!("unexplained {path}");
-        }
-        for path in &result.stale {
-            println!("stale {path}");
-        }
-        clean &= result.unexplained.is_empty() && result.stale.is_empty() && outside == 0;
+        clean &= passed && outside == 0;
     }
     Ok(if clean {
         ExitCode::SUCCESS
@@ -297,6 +358,79 @@ fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+/// One fixture against its baseline.
+struct Verdict {
+    /// The summary line after the fixture's name.
+    summary: String,
+    /// Paths where this run differs from the baseline.
+    changed: Vec<String>,
+    /// Whether there was a baseline to compare with, or one was written.
+    found: bool,
+}
+
+/// `ours` against `<dir>/<name>.json`; a run that differs leaves its output
+/// in `<name>.new.json` for a person to compare, a run that does not
+/// removes it. With `bless`, `ours` becomes the baseline.
+fn baseline(
+    dir: &Path,
+    name: &str,
+    ours: &Value,
+    bless: bool,
+    hide: bool,
+) -> Result<Verdict, String> {
+    let path = dir.join(format!("{name}.json"));
+    let new = dir.join(format!("{name}.new.json"));
+    if bless {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        write_json(&path, ours)?;
+        remove_if_present(&new)?;
+        return Ok(Verdict {
+            summary: format!("baseline written, rows {}", rows(ours)),
+            changed: Vec::new(),
+            found: true,
+        });
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(Verdict {
+            summary: "no baseline; --bless writes it".into(),
+            changed: Vec::new(),
+            found: false,
+        });
+    };
+    let frozen: Value =
+        serde_json::from_str(&text).map_err(|_| format!("{}: not JSON", path.display()))?;
+    let differences = compare(&frozen, ours);
+    if differences.is_empty() {
+        remove_if_present(&new)?;
+    } else {
+        write_json(&new, ours)?;
+    }
+    Ok(Verdict {
+        summary: format!(
+            "rows urdr {}, baseline {}; differences {}",
+            rows(ours),
+            rows(&frozen),
+            differences.len()
+        ),
+        changed: differences.iter().map(|d| render(&d.path, hide)).collect(),
+        found: true,
+    })
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let pretty = serde_json::to_string_pretty(value).expect("JSON values serialize");
+    std::fs::write(path, pretty + "\n").map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn remove_if_present(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", path.display()))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Messages from a `--save-raw` file (format 1), with the key it was saved

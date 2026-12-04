@@ -249,6 +249,91 @@ fn a_source_that_cannot_give_a_mapping_is_named() {
 }
 
 #[test]
+fn settings_name_the_prototype_or_a_baseline() {
+    let against = |extra: &str| {
+        let mut settings: Settings =
+            toml::from_str(&format!("profile = \"p\"\nfixtures = \"f\"\n{extra}")).unwrap();
+        settings.against(Path::new("/base"))
+    };
+    match against("dumps = \"out\"\n[columns]\n\"a\" = \"b\"\n").unwrap() {
+        Against::Prototype { dumps, columns, .. } => {
+            assert_eq!(dumps, Path::new("/base/out"));
+            assert_eq!(columns["a"], "b");
+        }
+        Against::Baseline(_) => panic!("dumps name the prototype"),
+    }
+    match against("baseline = \"frozen\"\n").unwrap() {
+        Against::Baseline(dir) => assert_eq!(dir, Path::new("/base/frozen")),
+        Against::Prototype { .. } => panic!("baseline names a baseline"),
+    }
+    let refused = |extra: &str| against(extra).err().unwrap();
+    assert_eq!(
+        refused("dumps = \"out\"\nbaseline = \"frozen\"\n"),
+        "dumps and baseline exclude each other: name one"
+    );
+    assert_eq!(
+        refused(""),
+        "name dumps (the prototype's) or baseline (urdr's own)"
+    );
+    let prototype_only =
+        "columns and divergences are for the prototype's dumps; a baseline is urdr's own output";
+    assert_eq!(
+        refused("baseline = \"frozen\"\n[columns]\n\"a\" = \"b\"\n"),
+        prototype_only
+    );
+    assert_eq!(
+        refused("baseline = \"frozen\"\ndivergences = \"d.toml\"\n"),
+        prototype_only
+    );
+}
+
+#[test]
+fn a_baseline_is_written_compared_and_a_changed_run_left_beside_it() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/xtask-parity")
+        .join(std::process::id().to_string())
+        .join("baseline");
+    let _ = std::fs::remove_dir_all(&dir);
+    let new = dir.join("f1.new.json");
+    let ours = store();
+    let none = baseline(&dir, "f1", &ours, false, false).unwrap();
+    assert!(!none.found);
+    assert_eq!(none.summary, "no baseline; --bless writes it");
+    // --bless makes the directory and the baseline.
+    let written = baseline(&dir, "f1", &ours, true, false).unwrap();
+    assert_eq!(written.summary, "baseline written, rows 6");
+    assert!(dir.join("f1.json").exists());
+    let same = baseline(&dir, "f1", &ours, false, false).unwrap();
+    assert_eq!(same.summary, "rows urdr 6, baseline 6; differences 0");
+    assert!(same.changed.is_empty() && same.found);
+    assert!(!new.exists());
+    // A changed run is named by its paths and left in <name>.new.json.
+    let changed = baseline(&dir, "f1", &prototype(), false, false).unwrap();
+    assert_eq!(
+        changed.changed,
+        [
+            "checks[6]",
+            "rows[0].values.total",
+            "rows[1].cells.ledger-etl.delay_ms"
+        ]
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&std::fs::read_to_string(&new).unwrap()).unwrap(),
+        prototype()
+    );
+    let hidden = baseline(&dir, "f1", &prototype(), false, true).unwrap();
+    assert_eq!(hidden.changed[2], "rows[1].cells.#1.delay_ms");
+    // The same run again removes it.
+    assert!(
+        baseline(&dir, "f1", &ours, false, false)
+            .unwrap()
+            .changed
+            .is_empty()
+    );
+    assert!(!new.exists());
+}
+
+#[test]
 fn identical_documents_have_no_differences() {
     assert!(compare(&store(), &store()).is_empty());
 }

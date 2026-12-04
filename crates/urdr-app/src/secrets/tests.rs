@@ -251,20 +251,20 @@ fn a_key_read_under_another_name_is_not_removed() {
     let http = "type = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\nmap = \".hits[]\"\n\
                 request = { path = \"/search\", params = { q = \"{query}\" } }\n";
     let sources = format!(
-        "[source.qa]\n{http}auth = {{ kind = \"basic\" }}\ncredentials = \"team-graylog\"\n\
+        "[source.qa]\n{http}auth = {{ kind = \"basic\" }}\ncredentials = \"team-logs\"\n\
          [source.team-qa]\n{http}auth = {{ kind = \"bearer\" }}\n"
     );
     let catalog = Catalog::from_texts("", &sources, &[]).unwrap();
     assert_eq!(
-        removable(&catalog, Address::Credentials("team_graylog"), "user").unwrap_err(),
-        "URDR_CREDENTIALS_TEAM_GRAYLOG_USER is read by credentials team-graylog, not by credentials team_graylog; remove it by that name"
+        removable(&catalog, Address::Credentials("team_logs"), "user").unwrap_err(),
+        "URDR_CREDENTIALS_TEAM_LOGS_USER is read by credentials team-logs, not by credentials team_logs; remove it by that name"
     );
     assert_eq!(
         removable(&catalog, Address::Own("team_qa"), "token").unwrap_err(),
         "URDR_SOURCE_TEAM_QA_TOKEN is read by source team-qa, not by source team_qa; remove it by that name"
     );
     // By its own name, and keys no one reads, go.
-    assert!(removable(&catalog, Address::Credentials("team-graylog"), "user").is_ok());
+    assert!(removable(&catalog, Address::Credentials("team-logs"), "user").is_ok());
     assert!(removable(&catalog, Address::Own("team-qa"), "token").is_ok());
     assert!(removable(&catalog, Address::Own("qa"), "user").is_ok());
     assert!(removable(&catalog, Address::Own("team_qa"), "user").is_ok());

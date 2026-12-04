@@ -1,6 +1,6 @@
 //! Repository checks run in CI (`cargo xtask check-deps`, `cargo xtask
-//! check-names`), the local parity run against the prototype (`cargo xtask
-//! parity`) and the local decoder run over log samples
+//! check-names`), the local parity run against the prototype or a baseline
+//! (`cargo xtask parity`) and the local decoder run over log samples
 //! (`cargo xtask sample`).
 
 mod parity;
