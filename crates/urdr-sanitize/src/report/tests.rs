@@ -89,7 +89,7 @@ fn one(config: &str, value: Raw) -> (SafeValue, ReportCounts) {
 }
 
 /// A resolver for reports whose values come from no field.
-fn no_field(read: &FieldRef) -> Option<Protection> {
+fn no_field(read: &FieldRef) -> Option<FieldDecision> {
     panic!("no field read is expected: {}", read.path)
 }
 
@@ -258,7 +258,7 @@ mod fields {
     use urdr_model::report::{Finding, Link};
 
     use super::*;
-    use crate::sanitize::{LinkTarget, Protection};
+    use crate::sanitize::{LinkTarget, Protection, Whole};
 
     /// Text of the profile, as loading makes it.
     fn written(text: &str) -> ConfigText {
@@ -281,19 +281,21 @@ mod fields {
         }
     }
 
+    /// A value read by the first of `reads`, standing for all of them.
     fn from(text: &str, group: &str, reads: &[&FieldRef]) -> Raw {
         raw(
             text,
             Origin::Field {
                 group: group.into(),
                 reads: reads.iter().map(|&r| r.clone()).collect(),
+                own: reads.first().map(|&r| r.clone()),
             },
         )
     }
 
-    /// The protection of each path, and how many times the app was asked.
+    /// The decision on each path, and how many times the app was asked.
     struct Fields {
-        known: BTreeMap<String, Option<Protection>>,
+        known: BTreeMap<String, Option<FieldDecision>>,
         asked: Cell<usize>,
     }
 
@@ -302,13 +304,30 @@ mod fields {
             Self {
                 known: known
                     .iter()
-                    .map(|(path, p)| (path.to_string(), p.clone()))
+                    .map(|(path, p)| {
+                        let decision = p.clone().map(|protection| FieldDecision {
+                            protection,
+                            whole: None,
+                        });
+                        (path.to_string(), decision)
+                    })
                     .collect(),
                 asked: Cell::new(0),
             }
         }
 
-        fn resolve(&self) -> impl FnMut(&FieldRef) -> Option<Protection> + '_ {
+        /// `path`'s field holds `read` whole, which the card tokenizes as
+        /// `card`.
+        fn whole(mut self, path: &str, read: &str, card: &str) -> Self {
+            let decision = self.known.get_mut(path).unwrap().as_mut().unwrap();
+            decision.whole = Some(Whole {
+                read: read.into(),
+                card: card.into(),
+            });
+            self
+        }
+
+        fn resolve(&self) -> impl FnMut(&FieldRef) -> Option<FieldDecision> + '_ {
             |read| {
                 self.asked.set(self.asked.get() + 1);
                 self.known[&read.path].clone()
@@ -334,6 +353,14 @@ mod fields {
                 LinkTarget {
                     key: urdr_config::pattern::compile("^[0-9]+$").unwrap(),
                     category: Some("phone".into()),
+                },
+            ),
+            // Keys of lower-case letters only, as an opaque token.
+            (
+                "words".to_string(),
+                LinkTarget {
+                    key: urdr_config::pattern::compile("^[a-z]+$").unwrap(),
+                    category: Some("opaque".into()),
                 },
             ),
         ]);
@@ -462,5 +489,62 @@ mod fields {
         assert_eq!(safe.report.links[0].profile.as_str(), "phones");
         assert_eq!(shown(&safe.report.links[0].value), "<phone>");
         assert_eq!(safe.counts.links_dropped, 1);
+    }
+
+    #[test]
+    fn a_whole_value_takes_the_cards_token_and_a_part_its_own() {
+        // The field holds base64 the card decodes before its token.
+        let field = read("a");
+        let fields = Fields::new(&[("a", Some(Protection::Category("opaque".into())))])
+            .whole("a", "Zm9vYmFy", "foobar");
+        let shown_text = raw(
+            "Zm9vYmFy",
+            Origin::Field {
+                group: "seq".into(),
+                reads: vec![field.clone()],
+                own: None,
+            },
+        );
+        let report = report(
+            vec![
+                ("whole", from("Zm9vYmFy", "seq", &[&field])),
+                ("part", from("Zm9v", "seq", &[&field])),
+                // The value shown came from the text, for rows that read
+                // the field: its own spelling makes the token.
+                ("text", shown_text),
+                // What the card tokenizes, as a typed group would.
+                ("card", group("foobar", "order")),
+                ("written", group("Zm9vYmFy", "order")),
+                ("cut", group("Zm9v", "order")),
+            ],
+            Vec::new(),
+        );
+        let safe = sanitize(CONFIG, report, &fields);
+        let value = |name: &str| safe.report.rows[0].values[name].clone();
+        assert!(matches!(value("whole"), SafeValue::Token(_)));
+        assert_eq!(value("whole"), value("card"));
+        assert_eq!(value("part"), value("cut"));
+        assert_eq!(value("text"), value("written"));
+        assert_ne!(value("whole"), value("written"));
+    }
+
+    #[test]
+    fn a_link_checks_and_tokenizes_the_value_the_card_tokenizes() {
+        let field = read("a");
+        let fields = Fields::new(&[("a", Some(Protection::Category("opaque".into())))])
+            .whole("a", "Zm9vYmFy", "foobar");
+        let mut with = report(vec![("card", group("foobar", "order"))], Vec::new());
+        // As written, the value is no key of the target: decoded, it is.
+        with.links = vec![Link {
+            profile: written("words"),
+            value: from("Zm9vYmFy", "seq", &[&field]),
+            rows: vec![0],
+        }];
+        let safe = sanitize(CONFIG, with, &fields);
+        assert_eq!(safe.counts.links_dropped, 0);
+        assert_eq!(
+            safe.report.links[0].value,
+            safe.report.rows[0].values["card"]
+        );
     }
 }

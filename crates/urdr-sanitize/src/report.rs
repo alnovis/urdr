@@ -17,8 +17,8 @@ use urdr_model::report::{Link, Report};
 
 use crate::detect::Piece;
 use crate::safe::SafeText;
-use crate::sanitize::Protection;
 use crate::sanitize::Sanitizer;
+use crate::sanitize::{FieldDecision, Protection};
 use crate::token::Token;
 
 /// The visible length a `text` value is cut to.
@@ -138,26 +138,27 @@ enum Verdict {
     Hidden,
 }
 
-/// The protection of each field read, asked of the app once per read.
+/// The decision on each field read, asked of the app once per read.
 struct Decisions<R> {
     resolve: R,
-    known: HashMap<FieldRef, Option<Protection>>,
+    known: HashMap<FieldRef, Option<FieldDecision>>,
 }
 
-impl<R: FnMut(&FieldRef) -> Option<Protection>> Decisions<R> {
+impl<R: FnMut(&FieldRef) -> Option<FieldDecision>> Decisions<R> {
+    fn decision(&mut self, read: &FieldRef) -> Option<&FieldDecision> {
+        if !self.known.contains_key(read) {
+            let found = (self.resolve)(read);
+            self.known.insert(read.clone(), found);
+        }
+        self.known[read].as_ref()
+    }
+
     /// One category of token for the reads, or none: a field not found or
     /// hidden hides the value, and two categories leave none to choose.
     fn verdict(&mut self, reads: &[FieldRef]) -> Verdict {
         let mut wanted: Option<String> = None;
         for read in reads {
-            let protection = match self.known.get(read) {
-                Some(known) => known.clone(),
-                None => {
-                    let found = (self.resolve)(read);
-                    self.known.insert(read.clone(), found.clone());
-                    found
-                }
-            };
+            let protection = self.decision(read).map(|d| d.protection.clone());
             let category = match protection {
                 None | Some(Protection::Hidden) => return Verdict::Hidden,
                 Some(Protection::Open) => continue,
@@ -173,6 +174,18 @@ impl<R: FnMut(&FieldRef) -> Option<Protection>> Decisions<R> {
         }
         wanted.map_or(Verdict::Open, Verdict::Token)
     }
+
+    /// What a token of a value is made of: the card's text of the field
+    /// when the value is that field whole, read by the value shown itself
+    /// (`own`); else the value as it is, a part a `match` or `each` cut, or
+    /// a value of the text standing for rows that read fields.
+    fn shown(&mut self, own: Option<&FieldRef>, text: &NormText) -> NormText {
+        let whole = own.and_then(|own| self.decision(own)?.whole.as_ref());
+        match whole {
+            Some(whole) if whole.read.as_str() == text.as_str() => NormText::new(&whole.card),
+            _ => text.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,12 +199,13 @@ static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?[0-9]+(?:\.[0
 
 impl Sanitizer<'_> {
     /// The report as output shows it. `resolve` tells what protects a field
-    /// a value was read from, and none when the record or the field is not
-    /// found: then the value is not shown. It is asked once per field read.
+    /// a value was read from (`Sanitizer::field_decision`), and none when
+    /// the record or the field is not found: then the value is not shown.
+    /// It is asked once per field read.
     pub fn report(
         &self,
         mut report: Report<Raw, ConfigText, Gap>,
-        resolve: impl FnMut(&FieldRef) -> Option<Protection>,
+        resolve: impl FnMut(&FieldRef) -> Option<FieldDecision>,
     ) -> SafeReport {
         let mut counts = ReportCounts::default();
         let decisions = RefCell::new(Decisions {
@@ -215,18 +229,23 @@ impl Sanitizer<'_> {
                 _ => Verdict::Open,
             };
             // The target keeps a protected value only as a token of the
-            // same category; then its key format decides as for any value.
+            // same category, made of what the card's token is; that value
+            // is the one its key format checks too.
             let target = self.links.get(link.profile.as_str());
-            let kept = match verdict {
-                Verdict::Open => true,
-                Verdict::Token(category) => {
-                    target.and_then(|t| t.category.as_deref()) == Some(category.as_str())
+            let key = match verdict {
+                Verdict::Open => Some(link.value.text.clone()),
+                Verdict::Token(category)
+                    if target.and_then(|t| t.category.as_deref()) == Some(category.as_str()) =>
+                {
+                    let own = match &link.value.origin {
+                        Origin::Field { own, .. } => own.as_ref(),
+                        _ => None,
+                    };
+                    Some(decisions.borrow_mut().shown(own, &link.value.text))
                 }
-                Verdict::Hidden => false,
+                Verdict::Token(_) | Verdict::Hidden => None,
             };
-            let value = kept
-                .then(|| self.link_value(link.profile.as_str(), &link.value.text))
-                .flatten();
+            let value = key.and_then(|key| self.link_value(link.profile.as_str(), &key));
             match value {
                 Some(value) => report.links.push(Link {
                     profile: SafeText::from(link.profile),
@@ -259,7 +278,7 @@ impl Sanitizer<'_> {
         })
     }
 
-    fn value<R: FnMut(&FieldRef) -> Option<Protection>>(
+    fn value<R: FnMut(&FieldRef) -> Option<FieldDecision>>(
         &self,
         raw: Raw,
         counts: &mut ReportCounts,
@@ -277,7 +296,7 @@ impl Sanitizer<'_> {
             Origin::Group(group) => self.typed(&group, &text, counts),
             // What protects the field narrows what the type would show, and
             // never shows what the type would not.
-            Origin::Field { group, reads } => {
+            Origin::Field { group, reads, own } => {
                 match self.types.get(&group) {
                     None => return SafeValue::Untyped,
                     Some(GroupType::Simple(SimpleType::Text))
@@ -287,12 +306,16 @@ impl Sanitizer<'_> {
                     }
                     Some(_) => {}
                 }
-                match decisions.borrow_mut().verdict(&reads) {
+                let verdict = decisions.borrow_mut().verdict(&reads);
+                match verdict {
                     Verdict::Hidden => {
                         counts.hidden += 1;
                         SafeValue::Hidden
                     }
-                    Verdict::Token(category) => self.token(&category, &text),
+                    Verdict::Token(category) => {
+                        let shown = decisions.borrow_mut().shown(own.as_ref(), &text);
+                        self.token(&category, &shown)
+                    }
                     Verdict::Open => self.typed(&group, &text, counts),
                 }
             }

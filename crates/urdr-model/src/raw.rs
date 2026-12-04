@@ -17,9 +17,15 @@ pub enum Origin {
     Group(String),
     /// A group whose value was read from a field, or cut from such a value:
     /// the sanitizer can apply what protects that field. A value standing
-    /// for several rows, as a link or a check does, names every field
-    /// those rows read it from.
-    Field { group: String, reads: Vec<FieldRef> },
+    /// for several rows, as a link or a check does, names in `reads` every
+    /// field those rows read it from, which decide whether and as what it
+    /// shows; `own` is the read of the value shown itself, none when that
+    /// one came from the text, which decides what a token is made of.
+    Field {
+        group: String,
+        reads: Vec<FieldRef>,
+        own: Option<FieldRef>,
+    },
     /// The service name of a message.
     Service,
     /// The requested key, written as `<key>` in output.

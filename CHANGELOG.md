@@ -57,7 +57,9 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   type; a protected key above the field, a value read whole that holds a
   JWT, credentials or decoded JSON, two categories for one value or a field
   no longer found print `<hidden>`, counted as `report values hidden N`.
-  A type still decides whether and how an open value is shown. A link whose value is protected
+  A type still decides whether and how an open value is shown. A group
+  holding the field's whole value shows the card's token for it, made
+  past any decoding. A link whose value is protected
   is left out unless its target takes that category as its key, and a
   missing range of a gaps check is not shown when a number around it was
   read from a protected field. `<hidden>` joins the marks a profile's

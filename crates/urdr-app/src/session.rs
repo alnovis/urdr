@@ -1056,7 +1056,7 @@ impl App {
             .collect();
         let resolve = |read: &FieldRef| {
             let &i = position.get(&read.message)?;
-            sanitizer.field_protection(&fields[i], &texts[i], read, None)
+            sanitizer.field_decision(&fields[i], &texts[i], read, None)
         };
         // The engine counted services over these same messages.
         let service_of: HashMap<&str, usize> = report

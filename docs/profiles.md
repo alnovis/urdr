@@ -107,7 +107,11 @@ widens it: a group without a type still reaches no output, a `text` group
 under `rules-only` is still `<omitted>`. For a group that may be shown:
 
 - a category, or a secret or person key, prints a token of that category
-  (`<key>` when it is the requested key), whatever the type;
+  (`<key>` when it is the requested key), whatever the type. A group that
+  holds the field's whole value gets the card's token, made of the value
+  past any decoding (URL, base64), as the card makes it; a part a `match`
+  or `each` cut is a token of that part. A link with such a value checks
+  its target's key format against that same decoded value;
 - a value under a protected key, a field read whole that holds a JWT,
   Basic credentials, an opaque payload or decoded JSON, two categories for
   one value, or a field no longer found prints `<hidden>`, counted in the

@@ -70,7 +70,11 @@ pub(crate) fn gathered<'a>(
     let origin = if reads.is_empty() {
         Origin::Group(group)
     } else {
-        Origin::Field { group, reads }
+        Origin::Field {
+            group,
+            reads,
+            own: first.field.clone(),
+        }
     };
     Some(Raw {
         text: first.text.as_str().into(),

@@ -657,7 +657,7 @@ fn quote(text: &str) -> String {
 
 mod policy;
 
-pub use policy::Protection;
+pub use policy::{FieldDecision, Protection, Whole};
 
 #[cfg(test)]
 mod tests;

@@ -465,7 +465,8 @@ label = "code {code}"
     };
     let field = |group: &str, read: FieldRef| Origin::Field {
         group: group.into(),
-        reads: vec![read],
+        reads: vec![read.clone()],
+        own: Some(read),
     };
     let row = &report.rows[0].values;
     // Into the JSON of the text, under the rule's root.
@@ -564,9 +565,12 @@ fields.card = { field = "payment.card" }
             .iter()
             .find(|link| link.value.text.as_str() == "4242")
             .unwrap();
+        // Every read decides; the first row's own read is the value shown.
+        let own = (field_at < text_at).then(|| read("payment.card"));
         let card = Origin::Field {
             group: "card".into(),
             reads: vec![read("payment.card")],
+            own,
         };
         assert_eq!(link.value.origin, card, "text row at {text_at}");
         assert_eq!(link.rows.len(), 2);

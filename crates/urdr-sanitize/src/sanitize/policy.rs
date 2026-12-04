@@ -5,12 +5,12 @@
 //! value a rule's group read.
 
 use urdr_config::logical;
-use urdr_config::path::{Part, Path, State, enters, under_root, value_text};
+use urdr_config::path::{Part, Path, State, Step, enters, under_root, value_text};
 use urdr_model::norm::NormText;
 use urdr_model::raw::FieldRef;
 use urdr_model::tree::Tree;
 
-use super::{Sanitizer, Shape, Target, shape};
+use super::{Sanitizer, Shape, Target, shape, value_string};
 use crate::detect::{is_secret_key, is_unset};
 
 /// What protects a field's value, whatever shows it: the categories of the
@@ -25,6 +25,23 @@ pub enum Protection {
     /// Not shown: a key above the value keeps its whole subtree, or two
     /// categories ask for one value.
     Hidden,
+}
+
+/// What the report may do with a value read from a field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecision {
+    pub protection: Protection,
+    /// For a protection a token shows: the whole value as a group reads it
+    /// and as the card tokenizes it.
+    pub whole: Option<Whole>,
+}
+
+/// A field's whole value: as written, which a group holding all of it
+/// equals, and as the card makes its token, past any decoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Whole {
+    pub read: NormText,
+    pub card: String,
 }
 
 impl Sanitizer<'_> {
@@ -103,6 +120,20 @@ impl Sanitizer<'_> {
         read: &FieldRef,
         carried: Option<&logical::Carried>,
     ) -> Option<Protection> {
+        self.field_decision(fields, text, read, carried)
+            .map(|decision| decision.protection)
+    }
+
+    /// `field_protection`, and for a protection a token shows, what the
+    /// token of the whole value is made of, so the report's token is the
+    /// card's.
+    pub fn field_decision(
+        &self,
+        fields: &Tree<NormText>,
+        text: &Tree<NormText>,
+        read: &FieldRef,
+        carried: Option<&logical::Carried>,
+    ) -> Option<FieldDecision> {
         let path = Path::parse(&read.path).ok()?;
         let named: Tree<NormText>;
         let tree = if read.in_text {
@@ -115,13 +146,33 @@ impl Sanitizer<'_> {
             fields
         };
         let found = path.find(tree)?;
-        value_text(found.node)?;
-        if composite(found.node) {
-            return Some(Protection::Hidden);
-        }
+        let read_as = value_text(found.node)?;
+        let protection = if composite(found.node) {
+            Protection::Hidden
+        } else {
+            self.walked(&found.steps, read, carried)?
+        };
+        let whole = match protection {
+            Protection::Category(_) | Protection::Secret | Protection::Person => Some(Whole {
+                read: NormText::new(&read_as),
+                card: value_string(found.node),
+            }),
+            Protection::Open | Protection::Hidden => None,
+        };
+        Some(FieldDecision { protection, whole })
+    }
+
+    /// The protection the steps a path took ask for, as the walk of the
+    /// record meets them.
+    fn walked(
+        &self,
+        steps: &[Step<'_, NormText>],
+        read: &FieldRef,
+        carried: Option<&logical::Carried>,
+    ) -> Option<Protection> {
         let mut states = self.start();
-        let last = found.steps.len().checked_sub(1)?;
-        for (i, step) in found.steps.iter().enumerate() {
+        let last = steps.len().checked_sub(1)?;
+        for (i, step) in steps.iter().enumerate() {
             states = self.matcher().key(&states, &step.keys, step.key).states;
             // The root of JSON in the text only starts the paths, as the
             // card starts them: its name is no key of the record.

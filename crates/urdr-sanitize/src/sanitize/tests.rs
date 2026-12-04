@@ -957,6 +957,42 @@ mod protection {
     }
 
     #[test]
+    fn a_token_decision_names_the_value_as_read_and_as_the_card_tokenizes_it() {
+        let config = Config::from_toml("[categories]\n\"code\" = \"opaque\"\n").unwrap();
+        let profile = Profile::from_toml(&format!("{HEAD}{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, None).unwrap();
+        let decide = |value: &str| {
+            let fields = serde_json::from_value(json!({ "code": value })).unwrap();
+            let read = FieldRef {
+                message: identify(vec![Message {
+                    time: "2026-11-29T10:00:00Z".parse().unwrap(),
+                    service: "checkout".into(),
+                    level: Level::Info,
+                    text: "x".into(),
+                    fields: Default::default(),
+                }])[0]
+                    .0,
+                path: "code".into(),
+                in_text: false,
+            };
+            let fields = tree::fields(&fields).tree;
+            let text = tree::text(&NormText::new("x")).tree;
+            sanitizer
+                .field_decision(&fields, &text, &read, None)
+                .unwrap()
+        };
+        let decoded = decide("alpha%20bravo");
+        assert_eq!(decoded.protection, Protection::Category("opaque".into()));
+        let whole = decoded.whole.unwrap();
+        assert_eq!(
+            (whole.read.as_str(), whole.card.as_str()),
+            ("alpha%20bravo", "alpha bravo")
+        );
+    }
+
+    #[test]
     fn a_node_found_but_not_read_as_a_value_has_no_protection() {
         let record = json!({"order": {"id": null, "ref": "R-1"}});
         assert_eq!(field("", record.clone(), "order.id"), None);
