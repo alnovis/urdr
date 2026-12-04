@@ -122,8 +122,12 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
     let defined = origin(&Origin::Source(origins.file.clone()));
     match source {
         SourceConfig::Http(config) => {
+            let on = origins
+                .base
+                .as_ref()
+                .map_or(String::new(), |base| format!(" on {base}"));
             lines.line(format!(
-                "{name}: http{}, defined in {defined}",
+                "{name}: http{}{on}, defined in {defined}",
                 preset(config.preset.as_ref())
             ));
             lines.line(format!(
@@ -193,6 +197,14 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                 kind => format!("{kind} ({})", under(&["request", "body"])),
             };
             lines.line(format!("    body: {body}"));
+            // The field only: its value may name a tenant.
+            if let Some(filter) = &config.filter {
+                lines.line(format!(
+                    "  filter field {} ({})",
+                    filter.field,
+                    at("filter")
+                ));
+            }
             lines.line(format!(
                 "  query {} ({}), time_format {} ({}), time_unit {} ({}), tz {} ({})",
                 language(config.query),

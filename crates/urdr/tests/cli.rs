@@ -340,3 +340,41 @@ fn show_names_the_file_and_leaves_the_key_store_alone() {
     let unknown = urd(&["--config-dir", dir_arg, "sources", "nope", "--show"]);
     assert_eq!(unknown.status.code(), Some(2));
 }
+
+#[test]
+fn presets_of_the_config_directory_are_loaded() {
+    let dir = scratch().join("user-presets");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("presets")).unwrap();
+    std::fs::write(
+        dir.join("presets/team.toml"),
+        "type = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\nmap = '.hits[]'\n\
+         filter = { field = \"env\", equals = \"qa\" }\n\
+         request = { path = \"/search\", params = { q = \"{query}\" } }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sources/envs.toml"),
+        "[source.qa]\npreset = \"team\"\n",
+    )
+    .unwrap();
+    let dir_arg = dir.to_str().unwrap();
+    let shown = urd(&["--config-dir", dir_arg, "sources", "qa", "--show"]);
+    assert_eq!(shown.status.code(), Some(0), "{}", text(&shown.stderr));
+    let out = text(&shown.stdout);
+    assert!(
+        out.starts_with("qa: http, preset team, defined in sources/envs.toml\n"),
+        "{out}"
+    );
+    assert!(out.contains("  filter field env (preset team)\n"), "{out}");
+    // A preset may not take a built-in name.
+    std::fs::write(dir.join("presets/files.toml"), "type = \"file\"\n").unwrap();
+    let refused = urd(&["--config-dir", dir_arg, "sources", "qa", "--show"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        text(&refused.stderr)
+            .contains("presets/files.toml: 'files' is a built-in preset; rename it"),
+        "{}",
+        text(&refused.stderr)
+    );
+}

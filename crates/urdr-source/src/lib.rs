@@ -132,6 +132,9 @@ pub enum Notice {
     /// terms does not match, dropped (sources.md, "the backend query is a
     /// coarse prefilter").
     NotMatched { count: usize },
+    /// Messages without the source's filter field or with another value,
+    /// dropped.
+    FilterNotMatched { count: usize },
 }
 
 #[derive(Debug, thiserror::Error)]

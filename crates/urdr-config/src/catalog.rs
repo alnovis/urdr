@@ -102,8 +102,9 @@ impl Catalog {
         }
     }
 
-    /// From a directory: `config.toml` (optional), every `sources/*.toml`
-    /// and every `profiles/<name>.toml`, with the presets sources may name.
+    /// From a directory: `config.toml` (optional), every `presets/<name>.toml`
+    /// added to the built-in `presets`, every `sources/*.toml` and every
+    /// `profiles/<name>.toml`.
     pub fn load(dir: &Path, presets: &Presets) -> Result<Self, Vec<String>> {
         let read = |path: &Path| {
             std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
@@ -114,6 +115,24 @@ impl Catalog {
         } else {
             String::new()
         };
+        let mut user = Vec::new();
+        for path in toml_files(&dir.join("presets")).map_err(|e| vec![e])? {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if name(&stem).is_none() {
+                return Err(vec![format!("preset '{stem}': {SHAPE}")]);
+            }
+            user.push((stem, read(&path)?));
+        }
+        let user: Vec<(&str, &str)> = user
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        let presets = presets.clone().with_user(&user)?;
+        let presets = &presets;
         let mut sources = String::new();
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         for path in toml_files(&dir.join("sources")).map_err(|e| vec![e])? {

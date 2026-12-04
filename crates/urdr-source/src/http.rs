@@ -216,7 +216,8 @@ impl HttpClient {
     /// `max_page_bytes`.
     pub async fn page(&self, fill: &Fill<'_>) -> Result<Page, HttpError> {
         let language = self.config.query;
-        let Rendered { query, fallbacks } = query::render(language, fill.terms);
+        let Rendered { query, fallbacks } =
+            query::render(language, fill.terms, self.config.filter.as_ref());
         let key = query::key(language, fill.key);
         let values = Values {
             query: query.unwrap_or_default(),

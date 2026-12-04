@@ -54,7 +54,7 @@ fn nasty() -> Request {
 
 /// `{query}` as the language renders it for `nasty()`.
 fn rendered(language: QueryLanguage) -> String {
-    query::render(language, &nasty().terms).query.unwrap()
+    query::render(language, &nasty().terms, None).query.unwrap()
 }
 
 /// A URL query value, decoded.

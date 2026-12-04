@@ -195,6 +195,36 @@ fn a_narrowed_fetch_asks_for_the_pattern_and_names_what_it_drops() {
 }
 
 #[test]
+fn a_narrowed_fetch_keeps_the_sources_filter() {
+    run(async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 64 * 1024];
+            let n = stream.read(&mut buf).await.unwrap();
+            let body = r#"{"hits": []}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            String::from_utf8_lossy(&buf[..n]).to_string()
+        });
+        let source = format!(
+            "[source.remote]\ntype = \"http\"\nurl = \"http://127.0.0.1:{port}\"\nquery = \"lucene\"\nmap = \".hits[]\"\nfilter = {{ field = \"env\", equals = \"qa\" }}\n\n[source.remote.request]\npath = \"/search\"\nparams = {{ q = \"{{query}}\" }}\n"
+        );
+        let app = app(&source, &narrowing_store());
+        app.timeline(&request("remote", Some(("till", "7"))))
+            .await
+            .unwrap();
+        let line = seen.await.unwrap();
+        let line = line.lines().next().unwrap();
+        assert!(line.contains("q=1042_7_*+AND+env%3A%22qa%22"), "{line}");
+    });
+}
+
+#[test]
 fn profile_check_names_the_rules_narrowing_loses() {
     let profile = Profile::from_toml(&narrowing_store()).unwrap();
     let checked = check(&Config::default(), &profile);

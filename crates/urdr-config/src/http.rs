@@ -78,6 +78,18 @@ pub struct HttpSource {
     /// How the server's certificate is checked.
     #[serde(default)]
     pub tls_verify: TlsVerify,
+    /// A condition every message of the source meets, such as the
+    /// environment on a shared backend.
+    pub filter: Option<Filter>,
+}
+
+/// `filter = { field, equals }`: sent with every query of the source, and
+/// checked exactly on every message it returns, as a field search is.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Filter {
+    pub field: String,
+    pub equals: String,
 }
 
 fn utc() -> String {
@@ -377,6 +389,16 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
 impl HttpSource {
     pub(crate) fn check(&self, name: &str, problems: &mut Vec<String>) {
         let at = format!("source {name}");
+        // Checked on the merged source: a preset's filter and a source's
+        // own request meet only here.
+        if let Some(filter) = &self.filter {
+            crate::profile::field_path(&format!("{at}: filter"), &filter.field, problems);
+            if self.query != QueryLanguage::Lucene || !self.uses_query() {
+                problems.push(format!(
+                    "{at}: filter needs query = \"lucene\" and {{query}} in the request"
+                ));
+            }
+        }
         let scheme = self.url.split_once("://").map(|(s, _)| s);
         let private_network = self.transport == Transport::PrivateNetwork;
         match scheme {

@@ -465,6 +465,37 @@ fn show_names_where_each_setting_comes_from() {
 }
 
 #[test]
+fn show_follows_a_user_preset_to_its_base() {
+    let base = "type = \"http\"\nquery = \"lucene\"\nmap = \".hits[]\"\n\
+                [parameters]\nindex = { default = \"logs\" }\n\
+                [request]\npath = \"/{param.index}/search\"\nparams = { q = \"{query}\" }\n";
+    let team = "preset = \"base\"\nurl = \"https://logs.example\"\n\
+                filter = { field = \"env\", equals = \"qa\" }\n\
+                [parameters]\nindex = { default = \"team\" }\n";
+    let presets = Presets::new(&[("base", base)])
+        .unwrap()
+        .with_user(&[("team", team)])
+        .unwrap();
+    let sources = "[source.qa]\npreset = \"team\"\n\
+                   [source.dev]\npreset = \"team\"\nindex = \"audit\"\n";
+    let catalog = Catalog::with_presets("", sources, &[("orders", PROFILE)], &presets).unwrap();
+    let qa = show(&catalog, "qa").unwrap();
+    for line in [
+        "qa: http, preset team on base, defined in source\n",
+        "  connection https://logs.example (preset team)\n",
+        "  request GET (default), path set (preset base)\n",
+        "  filter field env (preset team)\n",
+        "  jq: map (preset base)\n",
+        "  parameters: index (preset team)\n",
+    ] {
+        assert!(qa.contains(line), "{line}in\n{qa}");
+    }
+    assert!(!qa.contains("\"qa\""), "{qa}");
+    let dev = show(&catalog, "dev").unwrap();
+    assert!(dev.contains("  parameters: index (source)\n"), "{dev}");
+}
+
+#[test]
 fn show_prints_no_value_of_the_request() {
     let catalog = catalog_of(
         r#"

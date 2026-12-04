@@ -9,7 +9,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::sync::Semaphore;
 use urdr_config::catalog::Catalog;
 use urdr_config::config::{Class, TextMode};
-use urdr_config::http::{HttpSource, QueryLanguage};
+use urdr_config::http::{Filter, HttpSource, QueryLanguage};
 use urdr_config::pattern;
 use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
 use urdr_config::source::Source as SourceConfig;
@@ -25,7 +25,7 @@ use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer, Unresolved, Widths, is_token};
-use urdr_source::file::{FileError, FileSource, matches};
+use urdr_source::file::{FileError, FileSource, matches, passes};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
 use urdr_source::map::MapError;
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
@@ -1635,14 +1635,31 @@ async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetc
         .await
         .map_err(|e| source_error(at.name, e))?;
     // The backend's match is coarse; the file source's is the reference,
-    // and the result is the intersection of the two.
+    // and the result is the intersection of the two. The source's filter
+    // is checked the same way.
     let returned = fetched.messages.len();
+    fetched.messages.retain(|m| passes(m, filter_of(at.source)));
+    let filtered = returned - fetched.messages.len();
+    if filtered > 0 {
+        fetched
+            .notices
+            .push(Notice::FilterNotMatched { count: filtered });
+    }
+    let kept = fetched.messages.len();
     fetched.messages.retain(|m| matches(m, &request.terms));
-    let count = returned - fetched.messages.len();
+    let count = kept - fetched.messages.len();
     if count > 0 {
         fetched.notices.push(Notice::NotMatched { count });
     }
     Ok(fetched)
+}
+
+/// The filter of a source, which every message it returns must meet.
+fn filter_of(source: &SourceConfig) -> Option<&Filter> {
+    match source {
+        SourceConfig::Http(http) => http.filter.as_ref(),
+        SourceConfig::File(_) => None,
+    }
 }
 
 /// One request to the source, as the backend answers it.
@@ -1714,6 +1731,7 @@ async fn expand_fetch(
     let mut notices = Vec::new();
     let mut text_search = false;
     let mut unmatched = 0;
+    let mut filtered = 0;
     for batch in expansion.values.chunks(EXPAND_BATCH) {
         let terms: Vec<Term> = batch
             .iter()
@@ -1746,16 +1764,19 @@ async fn expand_fetch(
                 other => notices.push(other),
             }
         }
-        // The expansion's own condition, not the key's terms.
+        // The source's filter, then the expansion's own condition, not the
+        // key's terms.
         let returned = fetched.messages.len();
+        let passing: Vec<Message> = fetched
+            .messages
+            .into_iter()
+            .filter(|m| passes(m, filter_of(at.source)))
+            .collect();
+        filtered += returned - passing.len();
+        let kept = passing.len();
         let before = found.len();
-        found.extend(
-            fetched
-                .messages
-                .into_iter()
-                .filter(|m| matches(m, &request.terms)),
-        );
-        unmatched += returned - (found.len() - before);
+        found.extend(passing.into_iter().filter(|m| matches(m, &request.terms)));
+        unmatched += kept - (found.len() - before);
         // The limit counts both fetches, each message once.
         let count = first.messages.len() + new_of(found.clone()).len();
         if count > max {
@@ -1765,6 +1786,9 @@ async fn expand_fetch(
                 filters: Vec::new(),
             });
         }
+    }
+    if filtered > 0 {
+        notices.push(Notice::FilterNotMatched { count: filtered });
     }
     if unmatched > 0 {
         notices.push(Notice::NotMatched { count: unmatched });
@@ -2039,6 +2063,11 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
             "notice: ",
             SafeText::from(*count),
             " messages from the source did not match the search exactly and were dropped"
+        ),
+        Notice::FilterNotMatched { count } => safe_format!(
+            "notice: ",
+            SafeText::from(*count),
+            " messages from the source did not meet its filter exactly and were dropped"
         ),
         Notice::OutsideWindow { count, by } => {
             let count = SafeText::from(*count);

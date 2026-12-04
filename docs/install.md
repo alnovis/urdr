@@ -45,7 +45,7 @@ cargo install --locked --path crates/urdr
 
 | What | Where | Changed with |
 |------|-------|--------------|
-| Config: `config.toml`, `sources/`, `profiles/` | `~/.config/urdr/` | `--config-dir`, `XDG_CONFIG_HOME` |
+| Config: `config.toml`, `presets/`, `sources/`, `profiles/` | `~/.config/urdr/` | `--config-dir`, `XDG_CONFIG_HOME` |
 | Master secret, when no key store holds it | `secret/master` in the config directory, mode 0600 | -- |
 | Secrets of sources | the system key store: Keychain on macOS, the Secret Service on Linux, the Credential Manager on Windows | `urd secret set`, [sources.md](sources.md#secrets) |
 | Audit log | `~/.local/state/urdr/audit.jsonl` | `XDG_STATE_HOME`, `audit_log` in `config.toml` |

@@ -8,6 +8,7 @@ use regex::Regex;
 use serde_json::Value;
 use serde_json::error::Category;
 
+use urdr_config::http::Filter;
 use urdr_config::pattern;
 use urdr_config::source::{FileFormat, FileSource as FileConfig};
 use urdr_model::message::{Level, Message};
@@ -125,6 +126,12 @@ fn select(messages: Vec<Message>, request: &Request) -> Result<Vec<Message>, Fet
 /// none: the coarse match a backend makes, which the file source repeats.
 pub fn matches(message: &Message, terms: &[Term]) -> bool {
     terms.is_empty() || terms.iter().any(|t| mentions(message, t))
+}
+
+/// Whether a message meets a source's filter: the field is there and its
+/// value, written as text as for a field term, equals the filter's.
+pub fn passes(message: &Message, filter: Option<&Filter>) -> bool {
+    filter.is_none_or(|f| message.field_text(&f.field).as_deref() == Some(f.equals.as_str()))
 }
 
 /// A coarse match, as a backend would do it: a prefix is looked for

@@ -3,7 +3,7 @@
 //! goes to adds its own layer: URL encoding for parameters, a JSON string
 //! for the body.
 
-use urdr_config::http::QueryLanguage;
+use urdr_config::http::{Filter, QueryLanguage};
 
 use crate::Term;
 
@@ -16,8 +16,10 @@ pub struct Rendered {
     pub fallbacks: Vec<String>,
 }
 
-/// The terms joined with OR, each escaped for `language`.
-pub fn render(language: QueryLanguage, terms: &[Term]) -> Rendered {
+/// The terms joined with OR, each escaped for `language`, and the source's
+/// filter joined to them with AND. Loading allows a filter with Lucene
+/// only.
+pub fn render(language: QueryLanguage, terms: &[Term], filter: Option<&Filter>) -> Rendered {
     let mut fallbacks = Vec::new();
     let query = match language {
         QueryLanguage::Lucene => {
@@ -29,9 +31,20 @@ pub fn render(language: QueryLanguage, terms: &[Term]) -> Rendered {
                     Term::Field { path, value } => format!("{path}:{}", phrase(value)),
                 })
                 .collect();
-            Some(match parts.len() {
+            let search = match parts.len() {
                 1 => parts[0].clone(),
                 _ => format!("({})", parts.join(" OR ")),
+            };
+            Some(match filter {
+                None => search,
+                Some(filter) => {
+                    let condition = format!("{}:{}", filter.field, phrase(&filter.equals));
+                    if parts.is_empty() {
+                        condition
+                    } else {
+                        format!("{search} AND {condition}")
+                    }
+                }
             })
         }
         QueryLanguage::Logql => {
@@ -114,7 +127,7 @@ mod tests {
 
     #[test]
     fn lucene_quotes_phrases_and_escapes_terms() {
-        let rendered = render(QueryLanguage::Lucene, &terms());
+        let rendered = render(QueryLanguage::Lucene, &terms(), None);
         assert_eq!(
             rendered.query.as_deref(),
             Some(r#"("a\"b\\c|d.e" OR a\"b\\c\|d.e_* OR store.id:"a\"b\\c|d.e")"#)
@@ -125,7 +138,7 @@ mod tests {
 
     #[test]
     fn logql_escapes_the_regex_then_the_string_and_falls_back_from_fields() {
-        let rendered = render(QueryLanguage::Logql, &terms());
+        let rendered = render(QueryLanguage::Logql, &terms(), None);
         // RE2: \ | . escaped; then the LogQL string doubles every backslash
         // and escapes the quote.
         assert_eq!(
@@ -138,7 +151,7 @@ mod tests {
 
     #[test]
     fn sql_builds_no_query_and_passes_the_key_as_it_is() {
-        let rendered = render(QueryLanguage::Sql, &terms());
+        let rendered = render(QueryLanguage::Sql, &terms(), None);
         assert_eq!(rendered.query, None);
         assert_eq!(rendered.fallbacks, ["store.id"]);
         assert_eq!(key(QueryLanguage::Sql, NASTY), NASTY);
@@ -146,7 +159,37 @@ mod tests {
 
     #[test]
     fn one_term_needs_no_parentheses() {
-        let one = render(QueryLanguage::Lucene, &[Term::Contains("1042".into())]);
+        let one = render(
+            QueryLanguage::Lucene,
+            &[Term::Contains("1042".into())],
+            None,
+        );
         assert_eq!(one.query.as_deref(), Some("\"1042\""));
+    }
+
+    #[test]
+    fn a_filter_joins_the_search_with_and_and_stands_alone_without_one() {
+        let filter = Filter {
+            field: "env".into(),
+            equals: NASTY.into(),
+        };
+        let one = render(
+            QueryLanguage::Lucene,
+            &[Term::Contains("1042".into())],
+            Some(&filter),
+        );
+        assert_eq!(
+            one.query.as_deref(),
+            Some(r#""1042" AND env:"a\"b\\c|d.e""#)
+        );
+        let all = render(QueryLanguage::Lucene, &terms(), Some(&filter));
+        assert!(
+            all.query
+                .as_deref()
+                .unwrap()
+                .ends_with(r#") AND env:"a\"b\\c|d.e""#)
+        );
+        let alone = render(QueryLanguage::Lucene, &[], Some(&filter));
+        assert_eq!(alone.query.as_deref(), Some(r#"env:"a\"b\\c|d.e""#));
     }
 }

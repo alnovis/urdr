@@ -593,7 +593,10 @@ qa: http, preset graylog, defined in sources/qa.toml
 ```
 
 A table merged from both, such as `request.headers`, gives the origin of
-each of its keys; an array, replaced whole, has one. It is offline: no
+each of its keys; an array, replaced whole, has one. A preset of the
+config directory shows with its base (`preset team-graylog on graylog`),
+each setting and parameter with the preset that gave it, and a filter by
+its field only (`filter field namespace (preset team-graylog)`). It is offline: no
 request, and no key store, so it never prompts for a keychain password;
 secrets are named, never looked up. Of the url it shows scheme, host and
 port and whether a base path is set; of the request its method, whether a
@@ -675,6 +678,63 @@ are doubled, so a selector stays text. A missing required parameter is
 named with its help (`source logs: preset grafana-loki needs parameter
 'datasource' (uid of the Loki data source in Grafana)`); a parameter never
 shadows a field of a source.
+
+### Presets of the config directory
+
+Several sources often share one backend: the same url, transport and map,
+one environment each. A preset in `presets/<name>.toml` of the config
+directory holds what they share, and each source keeps what is its own:
+
+```toml
+# presets/team-graylog.toml
+preset = "graylog"
+url = "https://graylog.internal"
+transport = "private-network"
+
+[parameters]
+service_field = { default = "application" }
+```
+
+```toml
+# sources/environments.toml
+[source.qa]
+preset = "team-graylog"
+filter = { field = "namespace", equals = "qa" }
+
+[source.dev]
+preset = "team-graylog"
+filter = { field = "namespace", equals = "dev" }
+```
+
+Such a preset holds any field of a source, and may name a built-in preset
+as its base; one level only, so a source is always the built-in preset,
+then the team's, then its own table, merged in that order by the rules
+above. A preset of the config directory cannot build on another one, nor
+take the name of a built-in preset. A parameter of the base keeps working
+for the source: the team's preset gives it a new default in
+`[parameters]`, which a source may still set, and never a value of its own
+(`'service_field' is a parameter of its base; give it a default in
+[parameters]`). Values are chosen first and filled in once, after the
+merge, so a default of the base never ends up in a source that set its
+own. A template may leave out what every source sets, such as `url`: the
+fields are checked with each source that names the preset.
+
+### Filter
+
+`filter = { field, equals }` limits a source to the messages whose field
+equals a value: the environment on a shared backend, a tenant. It is sent
+with every query of the source, joined with AND to the search terms, the
+narrowed search of a row filter and every batch of an expansion alike,
+and it is checked exactly on every message the source returns, as a field
+search is (see "Principle"): a message without the field, or with another
+value written as text, is dropped and counted in the header (`notice: 2
+messages from the source did not meet its filter exactly and were
+dropped`). So the field must be one the map puts into the message's
+`fields`. A query does not prove equality by itself: on an analyzed field a
+phrase matches more than the value. The filter needs `query = "lucene"`
+and `{query}` in the request, checked on the merged source, so a filter
+from a preset meets the source's own request; another language is refused
+with the source named.
 
 What each preset needs and where it is limited:
 

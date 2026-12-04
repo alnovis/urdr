@@ -1,35 +1,140 @@
 //! Source presets (docs/sources.md, "Presets"): a source names one with
 //! `preset = "<name>"`, the preset's table is merged under the source's (the
 //! source wins, tables merge by key, everything else is replaced), and the
-//! preset's parameters are filled in. The presets themselves come from the
-//! caller, so this crate names no backend.
+//! preset's parameters are filled in. A preset of the config directory may
+//! name a built-in preset as its base: one level, so a merge is always
+//! built-in, then the user's, then the source. The built-in presets come
+//! from the caller, so this crate names no backend.
 
 use std::collections::BTreeMap;
 
 use crate::source::{Kind, Origins};
 
-/// Presets by name, as TOML tables.
+/// Presets by name, as TOML tables: built in, and of the config directory.
 #[derive(Debug, Clone, Default)]
-pub struct Presets(BTreeMap<String, toml::Table>);
+pub struct Presets {
+    built_in: BTreeMap<String, toml::Table>,
+    user: BTreeMap<String, toml::Table>,
+}
+
+/// What a parameter declaration may hold.
+const DECLARATION: [&str; 3] = ["default", "help", "required"];
 
 impl Presets {
-    /// Presets from `(name, TOML text)` pairs.
+    /// Built-in presets from `(name, TOML text)` pairs.
     pub fn new(entries: &[(&str, &str)]) -> Result<Self, String> {
-        let mut presets = BTreeMap::new();
+        let mut built_in = BTreeMap::new();
         for &(name, text) in entries {
             let table: toml::Table =
                 toml::from_str(text).map_err(|e| format!("preset {name}: {e}"))?;
-            presets.insert(name.to_string(), table);
+            built_in.insert(name.to_string(), table);
         }
-        Ok(Self(presets))
+        Ok(Self {
+            built_in,
+            user: BTreeMap::new(),
+        })
+    }
+
+    /// With the presets of a config directory, `(name, TOML text)`. A name
+    /// must not be a built-in one; a base, if any, must be built in; a
+    /// parameter of the base takes a new default in `[parameters]`, never a
+    /// value of its own. The fields themselves are checked with each source
+    /// that names the preset: a template may leave out what every source
+    /// sets, such as `url`.
+    pub fn with_user(mut self, entries: &[(&str, &str)]) -> Result<Self, Vec<String>> {
+        let mut problems = Vec::new();
+        for &(name, text) in entries {
+            let at = format!("presets/{name}.toml");
+            if self.built_in.contains_key(name) {
+                problems.push(format!("{at}: '{name}' is a built-in preset; rename it"));
+                continue;
+            }
+            let table: toml::Table = match toml::from_str(text) {
+                Ok(table) => table,
+                Err(e) => {
+                    problems.push(format!("{at}: {e}"));
+                    continue;
+                }
+            };
+            let base = match table.get("preset") {
+                None => None,
+                Some(toml::Value::String(base)) if self.built_in.contains_key(base) => {
+                    self.built_in.get(base)
+                }
+                Some(toml::Value::String(base)) => {
+                    problems.push(format!(
+                        "{at}: preset '{base}' is not built in; a preset can build on a built-in one only: {}",
+                        self.built_in.keys().cloned().collect::<Vec<_>>().join(", ")
+                    ));
+                    continue;
+                }
+                Some(_) => {
+                    problems.push(format!("{at}: preset must be a name"));
+                    continue;
+                }
+            };
+            declarations(&at, table.get("parameters"), &mut problems);
+            for parameter in base.map(parameters).unwrap_or_default() {
+                if table.contains_key(&parameter) {
+                    problems.push(format!(
+                        "{at}: '{parameter}' is a parameter of its base; give it a default in [parameters]"
+                    ));
+                }
+            }
+            self.user.insert(name.to_string(), table);
+        }
+        if problems.is_empty() {
+            Ok(self)
+        } else {
+            Err(problems)
+        }
     }
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.0.keys().map(String::as_str)
+        self.built_in
+            .keys()
+            .chain(self.user.keys())
+            .map(String::as_str)
     }
 
+    /// A built-in preset.
     pub fn get(&self, name: &str) -> Option<&toml::Table> {
-        self.0.get(name)
+        self.built_in.get(name)
+    }
+}
+
+/// The names a preset table declares in `[parameters]`.
+fn parameters(table: &toml::Table) -> Vec<String> {
+    table
+        .get("parameters")
+        .and_then(toml::Value::as_table)
+        .map(|t| t.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// `[parameters]`: a table of declarations with `default`, `help` and
+/// `required` only.
+fn declarations(at: &str, declared: Option<&toml::Value>, problems: &mut Vec<String>) {
+    let Some(declared) = declared else {
+        return;
+    };
+    let Some(declared) = declared.as_table() else {
+        problems.push(format!("{at}: parameters must be a table"));
+        return;
+    };
+    for (name, spec) in declared {
+        match spec.as_table() {
+            Some(spec) => {
+                for key in spec.keys().filter(|k| !DECLARATION.contains(&k.as_str())) {
+                    problems.push(format!(
+                        "{at}: parameter '{name}': unknown key '{key}' (default, help, required)"
+                    ));
+                }
+            }
+            None => problems.push(format!(
+                "{at}: parameter '{name}' must be a table such as {{ default = \"...\" }}"
+            )),
+        }
     }
 }
 
@@ -42,39 +147,65 @@ pub(crate) fn apply(
 ) -> Result<(toml::Table, Origins), Vec<String>> {
     let Some(named) = table.remove("preset") else {
         let mut origins = Origins::default();
-        mark(&mut Vec::new(), &table, Kind::Source, &mut origins.nodes);
+        mark(&mut Vec::new(), &table, &Kind::Source, &mut origins.nodes);
         return Ok((table, origins));
     };
     let at = format!("source {source}");
     let Some(name) = named.as_str() else {
         return Err(vec![format!("{at}: preset must be a name")]);
     };
-    let Some(preset) = presets.get(name) else {
+    // The layers under the source, the base first.
+    let mut layers: Vec<(String, toml::Table)> = Vec::new();
+    if let Some(user) = presets.user.get(name) {
+        let mut user = user.clone();
+        if let Some(toml::Value::String(base)) = user.remove("preset") {
+            let built = presets.built_in.get(&base).expect("checked at load");
+            layers.push((base, built.clone()));
+        }
+        layers.push((name.to_string(), user));
+    } else if let Some(built) = presets.built_in.get(name) {
+        layers.push((name.to_string(), built.clone()));
+    } else {
         let known: Vec<&str> = presets.names().collect();
         return Err(vec![format!(
             "{at}: unknown preset '{name}'; presets: {}",
             known.join(", ")
         )]);
-    };
-    let mut base = preset.clone();
-    let declared = match base.remove("parameters") {
-        Some(toml::Value::Table(declared)) => declared,
-        _ => toml::Table::new(),
-    };
+    }
+    // Declarations of every layer; a later one sets the default anew. Values
+    // are chosen first and filled in once, after every layer is merged.
+    let mut declared: BTreeMap<String, (toml::Table, String)> = BTreeMap::new();
+    for (layer, preset) in &mut layers {
+        if let Some(toml::Value::Table(found)) = preset.remove("parameters") {
+            for (parameter, spec) in found {
+                let spec = spec.as_table().cloned().unwrap_or_default();
+                match declared.get_mut(&parameter) {
+                    Some((known, by)) => {
+                        known.extend(spec);
+                        *by = layer.clone();
+                    }
+                    None => {
+                        declared.insert(parameter, (spec, layer.clone()));
+                    }
+                }
+            }
+        }
+    }
     let mut problems = Vec::new();
     let mut values = BTreeMap::new();
     let mut origins = Origins {
         preset: Some(name.to_string()),
+        base: (layers.len() > 1).then(|| layers[0].0.clone()),
         ..Origins::default()
     };
-    for (parameter, spec) in &declared {
+    for (parameter, (spec, by)) in &declared {
         let given = table.remove(parameter);
         origins.parameters.push((
             parameter.clone(),
             if given.is_some() {
                 Kind::Source
             } else {
-                Kind::Preset
+                Kind::Preset(by.clone())
             },
         ));
         let value = match given {
@@ -103,8 +234,30 @@ pub(crate) fn apply(
     if !problems.is_empty() {
         return Err(problems);
     }
-    mark(&mut Vec::new(), &base, Kind::Preset, &mut origins.nodes);
-    merge(&mut base, table, &mut Vec::new(), &mut origins.nodes);
+    let mut layers = layers.into_iter();
+    let (first, mut base) = layers.next().expect("one layer at least");
+    mark(
+        &mut Vec::new(),
+        &base,
+        &Kind::Preset(first),
+        &mut origins.nodes,
+    );
+    for (layer, preset) in layers {
+        merge(
+            &mut base,
+            preset,
+            &Kind::Preset(layer),
+            &mut Vec::new(),
+            &mut origins.nodes,
+        );
+    }
+    merge(
+        &mut base,
+        table,
+        &Kind::Source,
+        &mut Vec::new(),
+        &mut origins.nodes,
+    );
     fill(&mut base, &values);
     let mut left = Vec::new();
     strings(&toml::Value::Table(base.clone()), &mut |text| {
@@ -126,12 +279,12 @@ pub(crate) fn apply(
 fn mark(
     path: &mut Vec<String>,
     table: &toml::Table,
-    kind: Kind,
+    kind: &Kind,
     nodes: &mut BTreeMap<Vec<String>, Kind>,
 ) {
     for (key, value) in table {
         path.push(key.clone());
-        nodes.insert(path.clone(), kind);
+        nodes.insert(path.clone(), kind.clone());
         if let toml::Value::Table(inner) = value {
             mark(path, inner, kind, nodes);
         }
@@ -140,25 +293,26 @@ fn mark(
 }
 
 /// `over` merged into `base`: tables by key, anything else replaced. A
-/// node the source sets is the source's; a node it replaces takes what was
+/// node `over` sets is marked `kind`; a node it replaces takes what was
 /// under it along.
 fn merge(
     base: &mut toml::Table,
     over: toml::Table,
+    kind: &Kind,
     path: &mut Vec<String>,
     nodes: &mut BTreeMap<Vec<String>, Kind>,
 ) {
     for (key, value) in over {
         path.push(key.clone());
-        nodes.insert(path.clone(), Kind::Source);
+        nodes.insert(path.clone(), kind.clone());
         match (base.get_mut(&key), value) {
             (Some(toml::Value::Table(inner)), toml::Value::Table(value)) => {
-                merge(inner, value, path, nodes);
+                merge(inner, value, kind, path, nodes);
             }
             (_, value) => {
                 nodes.retain(|node, _| node.len() <= path.len() || !node.starts_with(path));
                 if let toml::Value::Table(inner) = &value {
-                    mark(path, inner, Kind::Source, nodes);
+                    mark(path, inner, kind, nodes);
                 }
                 base.insert(key, value);
             }

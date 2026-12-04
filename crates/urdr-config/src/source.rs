@@ -210,17 +210,19 @@ pub struct Origins {
     /// when the catalog was loaded from one.
     pub file: Option<String>,
     pub preset: Option<String>,
+    /// The built-in preset a preset of the config directory builds on.
+    pub base: Option<String>,
     /// Every node of the merged table, by its path.
     pub(crate) nodes: BTreeMap<Vec<String>, Kind>,
     /// The preset's parameters in its order, set by the source or not.
     pub(crate) parameters: Vec<(String, Kind)>,
 }
 
-/// Who set a node of the merged table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Who set a node of the merged table: the source, or a preset by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Kind {
     Source,
-    Preset,
+    Preset(String),
 }
 
 /// Where one setting comes from.
@@ -233,10 +235,10 @@ pub enum Origin {
 }
 
 impl Origins {
-    fn origin(&self, kind: Kind) -> Origin {
+    fn origin(&self, kind: &Kind) -> Origin {
         match kind {
             Kind::Source => Origin::Source(self.file.clone()),
-            Kind::Preset => Origin::Preset(self.preset.clone().unwrap_or_default()),
+            Kind::Preset(name) => Origin::Preset(name.clone()),
         }
     }
 
@@ -245,7 +247,7 @@ impl Origins {
         let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
         self.nodes
             .get(&path)
-            .map_or(Origin::Default, |&kind| self.origin(kind))
+            .map_or(Origin::Default, |kind| self.origin(kind))
     }
 
     /// The keys directly under the table at `path` in the merged table,
@@ -256,15 +258,16 @@ impl Origins {
             .filter(|(node, _)| {
                 node.len() == path.len() + 1 && node.iter().zip(path).all(|(a, b)| a == b)
             })
-            .map(|(node, &kind)| (node[path.len()].clone(), self.origin(kind)))
+            .map(|(node, kind)| (node[path.len()].clone(), self.origin(kind)))
             .collect()
     }
 
-    /// The preset's parameters: set by the source, or the preset's default.
+    /// The preset's parameters: set by the source, or the default of the
+    /// preset that last declared it.
     pub fn parameters(&self) -> Vec<(String, Origin)> {
         self.parameters
             .iter()
-            .map(|(name, kind)| (name.clone(), self.origin(*kind)))
+            .map(|(name, kind)| (name.clone(), self.origin(kind)))
             .collect()
     }
 }

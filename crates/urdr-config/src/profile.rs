@@ -157,7 +157,7 @@ pub const MAX_EXPAND_VALUES: usize = 1000;
 
 /// A field named in a backend query: dotted names of letters, digits, `_`
 /// and `-` only, so no character of the backend's query language gets in.
-fn field_path(at: &str, field: &str, problems: &mut Vec<String>) {
+pub(crate) fn field_path(at: &str, field: &str, problems: &mut Vec<String>) {
     let plain = !field.is_empty()
         && field.split('.').all(|name| {
             !name.is_empty()

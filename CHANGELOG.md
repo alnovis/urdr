@@ -21,6 +21,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   where it comes from (its file under `sources/`, its preset, the default),
   offline and without the key store; of the request only names, never
   values.
+- Presets of the config directory, `presets/<name>.toml`: what several
+  sources on one backend share, on top of a built-in preset, with new
+  defaults for its parameters.
+- `filter = { field, equals }` on a source: sent with every query (Lucene
+  only) and checked exactly on every message, so environments on a shared
+  backend become one preset and a filter each.
 
 ### Changed
 

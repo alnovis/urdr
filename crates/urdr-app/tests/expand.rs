@@ -231,6 +231,89 @@ fn a_text_search_says_so_and_finds_what_it_finds() {
     });
 }
 
+/// A server for a sequence of answers, one connection each, giving back
+/// the first line of each request.
+async fn serve_seen(answers: Vec<String>) -> (u16, tokio::task::JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut lines = Vec::new();
+        for body in answers {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 64 * 1024];
+            let n = stream.read(&mut buf).await.unwrap();
+            let request = String::from_utf8_lossy(&buf[..n]).to_string();
+            lines.push(request.lines().next().unwrap_or_default().to_string());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+        lines
+    });
+    (port, task)
+}
+
+#[test]
+fn a_sources_filter_goes_into_every_query_and_holds_exactly() {
+    run(async {
+        // The backend ignores the filter: a message of another environment
+        // and one without the field come back too, in both fetches.
+        let first = [
+            r#"{"time":"2026-11-25T10:01:00Z","service":"orders","text":"Order 1042 placed","fields":{"trace":"aaaa","env":"qa"}}"#,
+            r#"{"time":"2026-11-25T10:02:00Z","service":"orders","text":"Order 1042 shipped","fields":{"trace":"bbbb","env":"dev"}}"#,
+            r#"{"time":"2026-11-25T10:03:00Z","service":"orders","text":"Order 1042 packed","fields":{"trace":"cccc"}}"#,
+        ];
+        let second = [
+            r#"{"time":"2026-11-25T10:04:00Z","service":"payment","text":"Charged","fields":{"trace":"aaaa","env":"qa"}}"#,
+            r#"{"time":"2026-11-25T10:05:00Z","service":"payment","text":"Charged","fields":{"trace":"aaaa","env":"dev"}}"#,
+        ];
+        let (port, seen) = serve_seen(vec![hits(&first), hits(&second)]).await;
+        let source = http_source(
+            port,
+            "lucene",
+            r#"q = "{query}""#,
+            r#"filter = { field = "env", equals = "qa" }"#,
+        );
+        let app = app(&source, PROFILE);
+        let page = app.timeline(&request("remote")).await.unwrap();
+        let page = page.as_str();
+        // Only the order placed in qa and its payment in qa stay; the
+        // expansion took the trace of the placed order alone.
+        assert!(page.contains("| 2 messages"), "{page}");
+        assert!(
+            page.contains(
+                "\nnotice: 2 messages from the source did not meet its filter exactly and were dropped"
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains(
+                "\nnotice: 1 messages from the source did not meet its filter exactly and were dropped"
+            ),
+            "{page}"
+        );
+        assert!(
+            page.contains("\nnotice: expanded by trace: 1 values, 1 messages"),
+            "{page}"
+        );
+        let lines = seen.await.unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(
+            lines[0].contains("q=%221042%22+AND+env%3A%22qa%22"),
+            "{}",
+            lines[0]
+        );
+        assert!(
+            lines[1].contains("q=trace%3A%22aaaa%22+AND+env%3A%22qa%22"),
+            "{}",
+            lines[1]
+        );
+    });
+}
+
 #[test]
 fn expansion_batches_spend_the_timelines_budget() {
     run(async {
