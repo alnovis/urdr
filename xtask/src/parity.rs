@@ -252,6 +252,7 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         .collect();
     fixtures.sort();
     let mut clean = true;
+    let mut blessed: Vec<(String, Value)> = Vec::new();
     for (number, fixture) in fixtures.iter().enumerate() {
         let name = fixture
             .file_stem()
@@ -315,8 +316,13 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
                 }
                 result.unexplained.is_empty() && result.stale.is_empty()
             }
+            Against::Baseline(_) if args.bless => {
+                println!("parity: {shown}: rows urdr {}; {search}", rows(&ours));
+                blessed.push((name, ours));
+                true
+            }
             Against::Baseline(dir) => {
-                let verdict = baseline(dir, &name, &ours, args.bless, args.hide_names)?;
+                let verdict = baseline(dir, &name, &ours, args.hide_names)?;
                 println!("parity: {shown}: {}; {search}", verdict.summary);
                 for path in &verdict.changed {
                     println!("changed {path}");
@@ -325,6 +331,14 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
             }
         };
         clean &= passed && outside == 0;
+    }
+    if let (true, Against::Baseline(dir)) = (args.bless, &against) {
+        if clean {
+            bless(dir, &blessed)?;
+            println!("parity: baseline written for {} fixtures", blessed.len());
+        } else {
+            println!("parity: baseline not written: the run did not pass");
+        }
     }
     Ok(if clean {
         ExitCode::SUCCESS
@@ -366,32 +380,23 @@ struct Verdict {
     summary: String,
     /// Paths where this run differs from the baseline.
     changed: Vec<String>,
-    /// Whether there was a baseline to compare with, or one was written.
+    /// Whether there was a baseline to compare with.
     found: bool,
 }
 
+/// Where a run that differs from the baseline of `name` leaves its output:
+/// a directory of its own, so that it is never the baseline of another
+/// fixture.
+fn changed_output(dir: &Path, name: &str) -> PathBuf {
+    dir.join("new").join(format!("{name}.json"))
+}
+
 /// `ours` against `<dir>/<name>.json`; a run that differs leaves its output
-/// in `<name>.new.json` for a person to compare, a run that does not
-/// removes it. With `bless`, `ours` becomes the baseline.
-fn baseline(
-    dir: &Path,
-    name: &str,
-    ours: &Value,
-    bless: bool,
-    hide: bool,
-) -> Result<Verdict, String> {
+/// in `<dir>/new/<name>.json` for a person to compare, a run that does not
+/// removes it.
+fn baseline(dir: &Path, name: &str, ours: &Value, hide: bool) -> Result<Verdict, String> {
     let path = dir.join(format!("{name}.json"));
-    let new = dir.join(format!("{name}.new.json"));
-    if bless {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        write_json(&path, ours)?;
-        remove_if_present(&new)?;
-        return Ok(Verdict {
-            summary: format!("baseline written, rows {}", rows(ours)),
-            changed: Vec::new(),
-            found: true,
-        });
-    }
+    let new = changed_output(dir, name);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Ok(Verdict {
             summary: "no baseline; --bless writes it".into(),
@@ -405,6 +410,8 @@ fn baseline(
     if differences.is_empty() {
         remove_if_present(&new)?;
     } else {
+        let parent = dir.join("new");
+        std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         write_json(&new, ours)?;
     }
     Ok(Verdict {
@@ -417,6 +424,17 @@ fn baseline(
         changed: differences.iter().map(|d| render(&d.path, hide)).collect(),
         found: true,
     })
+}
+
+/// Every output of a run as its fixture's baseline, written only after the
+/// whole run passed, so that a failed `--bless` leaves the old baseline.
+fn bless(dir: &Path, outputs: &[(String, Value)]) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for (name, ours) in outputs {
+        write_json(&dir.join(format!("{name}.json")), ours)?;
+        remove_if_present(&changed_output(dir, name))?;
+    }
+    Ok(())
 }
 
 fn write_json(path: &Path, value: &Value) -> Result<(), String> {

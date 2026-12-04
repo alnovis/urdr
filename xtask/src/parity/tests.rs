@@ -287,28 +287,38 @@ fn settings_name_the_prototype_or_a_baseline() {
     );
 }
 
-#[test]
-fn a_baseline_is_written_compared_and_a_changed_run_left_beside_it() {
+/// An empty directory of the test `test` under target/.
+fn scratch(test: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/xtask-parity")
         .join(std::process::id().to_string())
-        .join("baseline");
+        .join(test);
     let _ = std::fs::remove_dir_all(&dir);
-    let new = dir.join("f1.new.json");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn a_baseline_is_written_compared_and_a_changed_run_left_beside_it() {
+    let dir = scratch("baseline");
+    let new = dir.join("new/f1.json");
     let ours = store();
-    let none = baseline(&dir, "f1", &ours, false, false).unwrap();
+    let none = baseline(&dir, "f1", &ours, false).unwrap();
     assert!(!none.found);
     assert_eq!(none.summary, "no baseline; --bless writes it");
     // --bless makes the directory and the baseline.
-    let written = baseline(&dir, "f1", &ours, true, false).unwrap();
-    assert_eq!(written.summary, "baseline written, rows 6");
-    assert!(dir.join("f1.json").exists());
-    let same = baseline(&dir, "f1", &ours, false, false).unwrap();
+    bless(&dir.join("made"), &[("f1".into(), ours.clone())]).unwrap();
+    assert!(dir.join("made/f1.json").exists());
+    bless(&dir, &[("f1".into(), ours.clone())]).unwrap();
+    // The baseline of a fixture named f1.new is not the changed output of
+    // f1.
+    std::fs::write(dir.join("f1.new.json"), "{}\n").unwrap();
+    let same = baseline(&dir, "f1", &ours, false).unwrap();
     assert_eq!(same.summary, "rows urdr 6, baseline 6; differences 0");
     assert!(same.changed.is_empty() && same.found);
     assert!(!new.exists());
-    // A changed run is named by its paths and left in <name>.new.json.
-    let changed = baseline(&dir, "f1", &prototype(), false, false).unwrap();
+    // A changed run is named by its paths and left in new/<name>.json.
+    let changed = baseline(&dir, "f1", &prototype(), false).unwrap();
     assert_eq!(
         changed.changed,
         [
@@ -321,16 +331,74 @@ fn a_baseline_is_written_compared_and_a_changed_run_left_beside_it() {
         serde_json::from_str::<Value>(&std::fs::read_to_string(&new).unwrap()).unwrap(),
         prototype()
     );
-    let hidden = baseline(&dir, "f1", &prototype(), false, true).unwrap();
+    let hidden = baseline(&dir, "f1", &prototype(), true).unwrap();
     assert_eq!(hidden.changed[2], "rows[1].cells.#1.delay_ms");
-    // The same run again removes it.
-    assert!(
-        baseline(&dir, "f1", &ours, false, false)
-            .unwrap()
-            .changed
-            .is_empty()
-    );
+    // The same run again removes it, and the other fixture's baseline
+    // stays.
+    let again = baseline(&dir, "f1", &ours, false).unwrap();
+    assert!(again.changed.is_empty());
     assert!(!new.exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("f1.new.json")).unwrap(),
+        "{}\n"
+    );
+}
+
+/// A `--save-raw` file of the store profile's key with one message per
+/// text.
+fn save_raw(texts: &[&str]) -> String {
+    let messages: Vec<Value> = texts
+        .iter()
+        .map(|text| json!({"timestamp": "2026-11-25T10:00:00Z", "source": "order-api", "message": text, "level": "info"}))
+        .collect();
+    json!({"format": 1, "key": "1042", "messages": messages}).to_string()
+}
+
+#[test]
+fn a_failed_bless_leaves_every_baseline_as_it_was() {
+    let dir = scratch("bless");
+    std::fs::create_dir_all(dir.join("fixtures")).unwrap();
+    let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("../profiles/store/profile.toml");
+    let config = dir.join("parity.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "profile = {:?}\nfixtures = \"fixtures\"\nbaseline = \"baseline\"\n",
+            profile.to_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let fixture = |name: &str, text: &str| {
+        std::fs::write(dir.join("fixtures").join(name), text).unwrap();
+    };
+    let frozen = || std::fs::read_to_string(dir.join("baseline/f1.json")).unwrap();
+    let args = |bless: bool| Args {
+        config: config.clone(),
+        hide_names: false,
+        bless,
+    };
+    let note = "Store state not found for store 1042";
+    let accepted = "accepted 1042_7_417";
+    fixture("f1.json", &save_raw(&[note]));
+    fixture("f2.json", &save_raw(&[accepted]));
+    assert_eq!(run(&args(true)).unwrap(), ExitCode::SUCCESS);
+    let first = frozen();
+    // f1 changes; f2 has a message urdr's terms would not fetch.
+    fixture("f1.json", &save_raw(&[note, note]));
+    fixture("f2.json", &save_raw(&[accepted, "unrelated"]));
+    assert_eq!(run(&args(true)).unwrap(), ExitCode::FAILURE);
+    assert_eq!(frozen(), first);
+    // f2 no longer reads at all.
+    fixture("f2.json", "not json");
+    assert!(run(&args(true)).is_err());
+    assert_eq!(frozen(), first);
+    // The change of f1 is real: a run without --bless sees it.
+    fixture("f2.json", &save_raw(&[accepted]));
+    assert_eq!(run(&args(false)).unwrap(), ExitCode::FAILURE);
+    // With f2 fixed --bless passes, and f1's baseline moves.
+    assert_eq!(run(&args(true)).unwrap(), ExitCode::SUCCESS);
+    assert_ne!(frozen(), first);
+    assert_eq!(run(&args(false)).unwrap(), ExitCode::SUCCESS);
 }
 
 #[test]
