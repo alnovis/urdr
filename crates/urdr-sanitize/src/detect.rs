@@ -156,8 +156,10 @@ const BUILT_IN: &[Kind] = &[
 ];
 
 static FORGED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)<([a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid|omitted)>")
-        .unwrap()
+    Regex::new(
+        r"(?i)<([a-z][a-z0-9_]{0,31}:[0-9a-f]{12}(?:[0-9a-f]{4})?|key|invalid|omitted|hidden)>",
+    )
+    .unwrap()
 });
 static JWT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]*").unwrap()

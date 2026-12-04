@@ -499,6 +499,11 @@ mod rules {
             plain("<email:000000000000> <foo_1:0123456789abcdef> <KEY> <invalid> <omitted> <b:12>"),
             "<!email:000000000000> <!foo_1:0123456789abcdef> <!KEY> <!invalid> <!omitted> <b:12>"
         );
+        // The mark of a value the report hides, written in a log.
+        assert_eq!(
+            plain("value <hidden> and <Hidden>"),
+            "value <!hidden> and <!Hidden>"
+        );
     }
 
     #[test]
