@@ -13,6 +13,7 @@ pub mod golden;
 mod listing;
 mod row_links;
 pub mod secrets;
+mod service_values;
 pub mod session;
 pub mod sources;
 

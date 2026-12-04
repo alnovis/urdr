@@ -13,7 +13,7 @@ mod timeline;
 
 pub use messages::{CARD, MESSAGE, cards, message};
 pub use text::duration;
-pub use timeline::{RowLink, Timeline, timeline};
+pub use timeline::{FieldValues, More, RowLink, Timeline, ValueSpan, timeline};
 
 /// The default most characters of a response, about 6 000 tokens.
 pub const BUDGET: usize = 24_000;

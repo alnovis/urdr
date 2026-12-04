@@ -30,6 +30,7 @@ pub(crate) struct Handle {
     pub rows: Vec<Vec<usize>>,
     pub window: (Timestamp, Timestamp),
     pub row_links: Vec<urdr_render::RowLink>,
+    pub service_values: Vec<urdr_render::FieldValues>,
     /// The `timeline(...)` call that fetches it again.
     pub rerun: SafeText,
     /// The same request as CLI arguments, the window explicit.

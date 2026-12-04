@@ -2,7 +2,7 @@
 //! handles, and the use cases `timeline`, `messages` and `message` over the
 //! configured sources.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use jiff::{SignedDuration, Timestamp};
@@ -35,6 +35,7 @@ use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
 use crate::row_links::row_links;
 use crate::secrets::Secrets;
+use crate::service_values::service_values;
 
 /// The most messages one fetch may return unless the source sets its own
 /// (mcp.md, "Cache and handles").
@@ -1024,7 +1025,8 @@ impl App {
         .map_err(|_| AppError::ProfileConfig {
             profile: name.clone(),
         })?
-        .with_links(link_targets(&shared.catalog, profile));
+        .with_links(link_targets(&shared.catalog, profile))
+        .with_projections(&profile.service_values);
         let mut counts = Counts::default();
         let safe: Vec<SafeMessage> = messages
             .iter()
@@ -1039,6 +1041,18 @@ impl App {
                 safe
             })
             .collect();
+        // The engine counted services over these same messages.
+        let service_of: HashMap<&str, usize> = report
+            .services
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.service.text.as_str(), i))
+            .collect();
+        let services: Vec<usize> = messages
+            .iter()
+            .map(|m| service_of[m.service.as_str()])
+            .collect();
+        let values = service_values(&safe, &services, profile.service_values.len());
         let report = sanitizer.report(report);
         let rows: Vec<Vec<usize>> = report
             .report
@@ -1227,6 +1241,7 @@ impl App {
             rows,
             window,
             row_links: links,
+            service_values: values,
             rerun,
             arguments,
             bytes,
@@ -1266,6 +1281,7 @@ impl App {
             profile,
             handle: handle.name.clone(),
             row_links: handle.row_links.clone(),
+            service_values: handle.service_values.clone(),
             window: handle.window,
             offset,
             budget: BUDGET,

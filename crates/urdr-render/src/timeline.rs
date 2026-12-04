@@ -9,6 +9,7 @@ use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
 use urdr_sanitize::report::{SafeReport, SafeValue};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
+use urdr_sanitize::sanitize::SafeNode;
 use urdr_sanitize::token::{LongTokens, Token, Widths};
 
 use crate::text::{delay, duration, joined, padded, time, value, width};
@@ -23,6 +24,8 @@ pub struct Timeline<'a> {
     pub handle: SafeText,
     /// Tokens of `correlate` categories found in two rows or more.
     pub row_links: Vec<RowLink>,
+    /// Values of the profile's `service_values`, by service and field.
+    pub service_values: Vec<FieldValues>,
     pub window: (Timestamp, Timestamp),
     /// The first row shown in the trace and rows.
     pub offset: usize,
@@ -37,6 +40,41 @@ pub struct Timeline<'a> {
 pub struct RowLink {
     pub token: Token,
     pub rows: Vec<usize>,
+}
+
+/// The values one field of `service_values` had in the messages of one
+/// service (profiles.md, "Services").
+#[derive(Debug, Clone, PartialEq)]
+pub struct FieldValues {
+    /// The index of the service in the report's services.
+    pub service: usize,
+    /// The index of the path in the profile's `service_values`.
+    pub field: usize,
+    /// In order of first appearance; when there are too many, the first
+    /// and the last ones, with `more` for those between.
+    pub values: Vec<ValueSpan>,
+    pub more: Option<More>,
+    /// Messages of the service without the field.
+    pub no_field: usize,
+    /// Values that were an object or an array, which output shows empty.
+    pub not_scalar: usize,
+}
+
+/// One value: when it was seen first and last, and in how many messages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueSpan {
+    pub node: SafeNode,
+    pub first: Timestamp,
+    pub last: Timestamp,
+    pub messages: usize,
+}
+
+/// Values left out, and the time they span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct More {
+    pub values: usize,
+    pub first: Timestamp,
+    pub last: Timestamp,
 }
 
 type SafeRow = Row<SafeValue, SafeText>;
