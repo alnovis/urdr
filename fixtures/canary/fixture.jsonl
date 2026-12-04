@@ -25,7 +25,7 @@
 {"time": "2026-11-25T09:00:24Z", "service": "auth", "level": "info", "text": "case basic: Authorization: Basic Y2FuYXJ5Okh1bnRlcjItY2FuYXJ5"}
 {"time": "2026-11-25T09:00:25Z", "service": "auth", "level": "info", "text": "case connection: dsn=postgres://canary_user:S3cr3t-canary-pw@db.internal.example:5432/orders"}
 {"time": "2026-11-25T09:00:26Z", "service": "auth", "level": "info", "text": "case secret-kv: login ok password=Pw-canary-4471"}
-{"time": "2026-11-25T09:00:27Z", "service": "auth", "level": "info", "text": "case secret-field: config loaded", "fields": {"api_secret": "sk-canary-55aa77", "user_email": "quill.canary7@example.org", "client_ip": "203.0.113.77"}}
+{"time": "2026-11-25T09:00:27Z", "service": "auth", "level": "info", "text": "case secret-field: config loaded", "fields": {"api_secret": "sk-canary-55aa77", "user_email": "quill.canary7@example.org", "client_ip": "203.0.113.77", "contact_b64": "cXVpbGwuY2FuYXJ5N0BleGFtcGxlLm9yZw==", "contact_url": "mailto%3Aquill.canary7%40example.org", "contact_json": "{\"mail\":\"quill.canary7@example.org\"}"}}
 {"time": "2026-11-25T09:00:28Z", "service": "auth", "level": "info", "text": "case ip: from 203.0.113.77"}
 {"time": "2026-11-25T09:00:29Z", "service": "auth", "level": "info", "text": "case opaque: session tok_8Zq2LmX9vR4kP7wN3sT6"}
 {"time": "2026-11-25T09:00:30Z", "service": "api", "level": "info", "text": "case forged: see <email:0123456789ab> and \uff1cemail:0123456789ab\uff1e and <key>"}

@@ -565,6 +565,50 @@ fn the_rerun_window_keeps_fractions_of_a_second() {
 }
 
 #[test]
+fn service_values_do_not_depend_on_the_order_messages_come_in() {
+    const PROFILE: &str = "key = '^[a-z-]+$'\nexample = \"api\"\nlayout = [\"services\"]\n\
+                           allow = [\"version\", \"pod\"]\nservice_values = [\"version\", \"pod\"]\n";
+    // Two versions at one time: the order between them must not follow
+    // the input.
+    let lines = [
+        r#"{"time":"2026-11-25T10:01:00Z","service":"api","text":"start","fields":{"version":"1.1","pod":"api-7d9f8b6c5d-x7k2p"}}"#,
+        r#"{"time":"2026-11-25T10:02:00Z","service":"api","text":"start","fields":{"version":"1.2","pod":"api-7d9f8b6c5d-b4q9z"}}"#,
+        r#"{"time":"2026-11-25T10:02:00Z","service":"api","text":"start","fields":{"version":"1.3","pod":"api-7d9f8b6c5d-b4q9z"}}"#,
+        r#"{"time":"2026-11-25T10:03:00Z","service":"worker","text":"tick","fields":{"pod":"worker-0"}}"#,
+        r#"{"time":"2026-11-25T10:04:00Z","service":"api","text":"stop","fields":{}}"#,
+    ];
+    let services = |order: &[usize]| {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+            "service-values-{}.jsonl",
+            order.iter().map(usize::to_string).collect::<String>()
+        ));
+        let fixture: Vec<&str> = order.iter().map(|&i| lines[i]).collect();
+        std::fs::write(&path, fixture.join("\n")).unwrap();
+        let mut app = App::with_limits(
+            catalog(&path, &[("deploy", PROFILE)]),
+            Tokenizer::new(b"master", [7; 8]),
+            5,
+            MAX_BYTES,
+        )
+        .unwrap();
+        let page = text(app.timeline_now(&request("deploy", "api")));
+        page[page.find("## Services").unwrap()..].to_string()
+    };
+    let forward = services(&[0, 1, 2, 3, 4]);
+    assert_eq!(services(&[4, 2, 3, 1, 0]), forward);
+    assert_eq!(services(&[3, 1, 4, 0, 2]), forward);
+    assert!(
+        forward.contains("\napi version: \"1.1\" 10:01:00 (1) | "),
+        "{forward}"
+    );
+    assert!(forward.contains(" | no field 1\n"), "{forward}");
+    assert!(
+        forward.contains("\nworker version: no field 1\n"),
+        "{forward}"
+    );
+}
+
+#[test]
 fn golden_output_is_the_same_on_every_run() {
     let dir = root().join("profiles/store");
     let first = block_on(profile_test(&dir, "")).unwrap().to_string();

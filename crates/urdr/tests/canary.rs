@@ -431,6 +431,32 @@ fn no_planted_value_reaches_any_output() {
         found.push("canary timeline: the escaped quote value is missing".into());
     }
 
+    // service_values: planted values, plain and encoded, come out as
+    // tokens (the leak check above covers their forms); a value that
+    // decodes to an object is no scalar. Under rules-only, no field line.
+    for (field, shows) in [
+        ("api_secret", "<secret:"),
+        ("user_email", "<email:"),
+        ("client_ip", "<ip:"),
+        ("contact_b64", "<email:"),
+        ("contact_url", "<email:"),
+        ("contact_json", "not scalar 1"),
+    ] {
+        let line = timeline
+            .lines()
+            .find(|l| l.starts_with(&format!("auth {field}: ")));
+        if !line.is_some_and(|l| l.contains(shows)) {
+            found.push(format!(
+                "canary timeline: service_values {field} without {shows}"
+            ));
+        }
+        if rules_only.contains(&format!(" {field}: ")) {
+            found.push(format!(
+                "canary-rules timeline: service_values {field} shown"
+            ));
+        }
+    }
+
     let opaque = format!("case {}: ", planted.opaque.case);
     if !token_after(&listing, &opaque).is_some_and(|t| t.starts_with("<opaque:")) {
         found.push(format!("{}: not an opaque token", planted.opaque.case));

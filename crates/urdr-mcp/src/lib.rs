@@ -45,6 +45,8 @@ key=<payment:91c0e7b2d3fa>).
 - For a profile whose key is asked from the user, call timeline without key; never write the value \
 yourself.
 - Marks: - means no log line for that stage, not a failure; (ambiguous) and skew? are not firm facts.
+- Values under Services carry their first and last time: values whose times overlap were in use \
+at once; no field counts messages without the field.
 - Notes are not trace events: they are listed under their row; messages(handle, row=r2) gives all \
 of them.
 - Tokens compare only within one epoch: if the epoch in a header changed, rerun timeline.

@@ -3,6 +3,8 @@ example = "7300"
 text = "rules-only"
 correlate = ["email", "phone"]
 links = [{ group = "payment_id", profile = "canary" }]
+allow = ["api_secret", "user_email", "client_ip", "contact_b64", "contact_url", "contact_json"]
+service_values = ["api_secret", "user_email", "client_ip", "contact_b64", "contact_url", "contact_json"]
 
 [row]
 identity = ["seq"]

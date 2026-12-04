@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::Semaphore;
 use urdr_config::catalog::Catalog;
-use urdr_config::config::Class;
+use urdr_config::config::{Class, TextMode};
 use urdr_config::http::{HttpSource, QueryLanguage};
 use urdr_config::pattern;
 use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
@@ -1052,7 +1052,13 @@ impl App {
             .iter()
             .map(|m| service_of[m.service.as_str()])
             .collect();
-        let values = service_values(&safe, &services, profile.service_values.len());
+        // Under rules-only no field reaches output, and every message would
+        // count as one without the field.
+        let fields = match shared.catalog.config.text_for(profile) {
+            TextMode::Full => profile.service_values.len(),
+            TextMode::RulesOnly => 0,
+        };
+        let values = service_values(&safe, &services, fields);
         let report = sanitizer.report(report);
         let rows: Vec<Vec<usize>> = report
             .report

@@ -33,6 +33,7 @@ frozen (see "Validation").
 | Stages | `stages`; `stage` on a rule | Expected order of stages (services, or steps a rule names); used by `missing` and `latency`; the first columns of the trace (see "Trace") |
 | Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `category`, `missing`, `latency`; `rejected` and levels always on |
 | Row links | `correlate` | Which token categories are reported across rows |
+| Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
 
@@ -217,6 +218,53 @@ lines, the most widespread first, each listing at most 10 rows. This is where
 stable tokens pay off: the model sees that two rows share a buyer without
 seeing the buyer.
 
+## Service values
+
+Some questions are about what changed rather than about one entity: which
+version ran after a deploy, which pods or hosts served, when a job moved.
+The answer is in fields every message carries, and reading messages one by
+one finds it only for a sample. `service_values` names such fields, and the
+services section shows, under the count line, one line per service and
+field:
+
+```toml
+allow = ["version", "pod"]
+service_values = ["version", "pod"]
+```
+
+```
+## Services
+api 964 | worker 12
+api version: "25.12.5" 07:10:02..07:34:20 (120) | "25.12.6" 07:34:31..16:10:55 (844)
+api pod: "api-7d9f8b6c5d-x7k2p" 07:10:02..07:34:20 (120) | "api-6c8d9f7b5c-mvqgj" 07:34:31..16:10:55 (844)
+worker version: no field 12
+```
+
+- Each value shows its first and last time and how many messages carry
+  it, in order of first appearance; values whose times overlap were in use
+  at once. A value counts once per message.
+- `no field N` counts messages without the field, so a few values never
+  pass for the whole fetch. `not scalar N` counts values that were an
+  object or an array, which `message` shows empty: the path wants to go
+  deeper.
+- Values are what `message` shows for the same field, after every
+  detector: a token stays a token, text is quoted with quotes and new
+  lines escaped and cut to 80 characters, never inside a token. Two values
+  that differ only after the cut look alike and keep their own times and
+  counts.
+- More than eleven values keep the first three and the last seven, with
+  `+K more <from>..<to>` between them, so the newest values stay in view.
+  There is no next page: the values are in the handle's messages.
+- A cut of the section keeps the count line and whole field lines, and ends
+  with `Services: fields omitted for K services`.
+- A path names one value, with no `*` or `[]`, written as it is in `allow`
+  or the profile's `[categories]`: a key a `*` takes comes out as a token,
+  so a path cannot name it. JSON inside the text is reached through its
+  root name, as for `allow`.
+- Under `rules-only` no field reaches output, and there are no field lines.
+  `urd profile check` warns about that, and about a `layout` without
+  `services`.
+
 ## Example: orders of one store
 
 Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
@@ -373,6 +421,7 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
 | `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
+| `service_values` | list of paths | empty | Fields whose values the services section shows per service; each written as it is in `allow` or `[categories]`, without `*` or `[]` (see "Service values") |
 | `[types]` | group = `"int"`, `"decimal"`, `"text"` or `{ category = "name" }` | none | How a group's value may reach output (see "Group values in output") |
 
 ### `[entity]`

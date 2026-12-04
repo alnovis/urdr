@@ -179,7 +179,9 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   a section past the budget keeps its title with its size
   (`## Services -- omitted, 4 lines`). `timeline(handle, offset)` renders
   the same report again from the handle, rows from `offset`, without a new
-  fetch.
+  fetch. A services section with `service_values` keeps its count line and
+  whole field lines, and ends with `Services: fields omitted for 4
+  services`; it has no next page.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
   characters; more cards end with `shown 50 of 312, next:
   messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request
@@ -309,6 +311,9 @@ the model reads shows in review. The gist:
 - A profile whose key is asked from the user is called without `key`; the
   model never writes the value.
 - Marks: `-` is "no log line", `(ambiguous)` and `skew?` are not firm facts.
+- Values under Services (profiles.md, "Service values") carry their first
+  and last time: overlapping times mean the values were in use at once;
+  `no field` counts messages without the field.
 - Tokens from different epochs are not comparable; if the epoch in a header
   changed, rerun `timeline`.
 - Zero messages is a result: the window is ingestion time, not data time.

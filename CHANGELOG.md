@@ -8,6 +8,16 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Added
+
+- `service_values` in a profile: the services section shows, per service,
+  the values of the named fields with their first and last time and
+  message count, messages without the field, and the first three and last
+  seven of many values, so a deploy or a move is seen without opening
+  messages one by one. Values are what `message` shows for the field;
+  `urd profile check` refuses paths output would not print by name and
+  warns when the section or the fields cannot appear.
+
 ### Fixed
 
 - A field path of a rule (`fields.<group> = { field }`) no longer reads
