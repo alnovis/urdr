@@ -40,9 +40,11 @@ fn conversion_errors_carry_no_values() {
     let numeric = json!({"format": 1, "messages": [
         {"timestamp": 1_764_064_800_000_i64, "message": "ms"},
         {"timestamp": "1764064800", "message": "s"},
+        {"timestamp": " 1764064800 ", "message": "spaced"},
     ]});
     let messages = convert(&numeric, &mapping(None)).unwrap();
     assert_eq!(messages[0].time, messages[1].time);
+    assert_eq!(messages[2].time, messages[1].time);
     assert_eq!(messages[0].time.as_second(), 1_764_064_800);
     let strict = Reading {
         guess_unit: false,

@@ -356,8 +356,11 @@ fn guessed(record: &Value, reading: &Reading) -> Result<Value, &'static str> {
     let field = &reading.mapping.time;
     let digits = match record.get(field) {
         Some(Value::Number(n)) => n.to_string(),
-        Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
-            s.clone()
+        // Spaces around, as parse_time takes them.
+        Some(Value::String(s))
+            if !s.trim().is_empty() && s.trim().bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            s.trim().to_string()
         }
         _ => return Ok(record.clone()),
     };
