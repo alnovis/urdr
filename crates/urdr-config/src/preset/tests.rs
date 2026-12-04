@@ -149,6 +149,22 @@ fn a_user_preset_sits_between_its_base_and_the_source() {
 }
 
 #[test]
+fn a_new_help_alone_leaves_the_default_with_the_base() {
+    let presets = with_team(
+        "preset = \"backend\"\n[parameters]\nselector = { help = \"the team's selector\" }\n",
+    )
+    .unwrap();
+    let text = "[source.logs]\npreset = \"team\"\nbase = \"https://logs.example\"\n";
+    let mut found = crate::source::sources_with_origins(text, &presets).unwrap();
+    let (_, origins) = found.remove("logs").unwrap();
+    assert!(
+        origins
+            .parameters()
+            .contains(&("selector".into(), Origin::Preset("backend".into())))
+    );
+}
+
+#[test]
 fn user_presets_are_checked_at_load() {
     let problems = |team: &str| with_team(team).unwrap_err();
     assert_eq!(

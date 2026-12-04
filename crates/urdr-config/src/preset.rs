@@ -180,9 +180,13 @@ pub(crate) fn apply(
             for (parameter, spec) in found {
                 let spec = spec.as_table().cloned().unwrap_or_default();
                 match declared.get_mut(&parameter) {
+                    // The default's origin moves only with the default:
+                    // a new help alone leaves it with the layer below.
                     Some((known, by)) => {
+                        if spec.contains_key("default") {
+                            *by = layer.clone();
+                        }
                         known.extend(spec);
-                        *by = layer.clone();
                     }
                     None => {
                         declared.insert(parameter, (spec, layer.clone()));

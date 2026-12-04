@@ -304,6 +304,37 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
         );
         assert!(!text.contains("1042") && !text.contains("till"), "{text}");
 
+        // A filtered source counts only what its timeline would keep.
+        let hits = format!(
+            r#"{{"hits": [
+              {{"time": "{}", "service": "orders", "text": "Order 1042 placed", "fields": {{"env": "qa", "till": 7}}}},
+              {{"time": "{}", "service": "orders", "level": "info", "text": "Order 1042 paid", "fields": {{"env": "dev"}}}},
+              {{"time": "{}", "service": "orders", "level": "info", "text": "Order 1042 sent", "fields": {{"store": "x"}}}}
+            ]}}"#,
+            at(10),
+            at(5),
+            at(4)
+        );
+        let (port, _seen) = serve("200 OK", hits).await;
+        let filtered = catalog_of(&http_source(
+            port,
+            r#"filter = { field = "env", equals = "qa" }"#,
+        ));
+        let shown = sources(
+            &filtered,
+            Some("remote"),
+            Probe::Data { profile: "orders" },
+            &none(),
+        )
+        .await
+        .unwrap();
+        let text = &shown.text;
+        assert!(text.contains("  data: mapped 1 messages in "), "{text}");
+        assert!(
+            text.contains(": level set 0, fields 2 distinct keys\n"),
+            "{text}"
+        );
+
         let (port, _seen) = serve("200 OK", r#"{"hits": []}"#.into()).await;
         let empty = catalog_of(&http_source(port, ""));
         let shown = sources(

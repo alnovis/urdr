@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::http::{
-    Auth, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit, TlsVerify, Transport,
-    private,
+    Auth, Filter, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit, TlsVerify,
+    Transport, private,
 };
 use urdr_config::profile::Profile;
 use urdr_config::source::{
@@ -19,7 +19,7 @@ use urdr_config::source::{
 };
 use urdr_config::text::ConfigText;
 use urdr_model::message::Level;
-use urdr_source::file::{FileSource, matches};
+use urdr_source::file::{FileSource, matches, passes};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, ca_certificates};
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, terms};
 
@@ -501,7 +501,14 @@ async fn http(
             let profile = profile.expect("a data probe names a profile");
             let request = data_request(profile, config.max_messages);
             let fetched = fetch.first_page(&request).await;
-            data(name, &request, fetched, started, lines);
+            data(
+                name,
+                &request,
+                config.filter.as_ref(),
+                fetched,
+                started,
+                lines,
+            );
         }
         _ => {
             let request = connection_request(config.max_messages);
@@ -560,7 +567,7 @@ async fn file(
             let profile = profile.expect("a data probe names a profile");
             let request = data_request(profile, config.max_messages);
             let fetched = source.fetch(&request).await;
-            data(name, &request, fetched, started, lines);
+            data(name, &request, None, fetched, started, lines);
         }
         _ => {
             let whole = Request {
@@ -611,9 +618,12 @@ fn data_request(profile: &Profile, max_messages: usize) -> Request {
 }
 
 /// Counts of a data probe: no value, no field name, not the key.
+/// What a timeline keeps is counted: the source's filter and the search
+/// terms, both checked exactly, as `session` does.
 fn data(
     name: &ConfigText,
     request: &Request,
+    filter: Option<&Filter>,
     fetched: Result<Fetched, FetchError>,
     started: Instant,
     lines: &mut Lines,
@@ -625,7 +635,7 @@ fn data(
     let messages: Vec<_> = fetched
         .messages
         .iter()
-        .filter(|m| matches(m, &request.terms))
+        .filter(|m| passes(m, filter) && matches(m, &request.terms))
         .collect();
     let outside: usize = fetched
         .notices
