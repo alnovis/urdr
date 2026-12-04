@@ -308,6 +308,20 @@ fn a_link_reading_a_protected_field_is_named_whatever_its_type() {
 }
 
 #[test]
+fn a_gaps_value_reading_a_protected_field_is_named_whatever_its_type() {
+    let config = "[categories]\n\"buyer.phone\" = \"phone\"";
+    let gaps = "\n[[check]]\nkind = \"gaps\"\nvalue = \"phone\"\n";
+    let warning = "rule 1 fields.phone: reads buyer.phone, which category phone protects, and group phone is the value of check 1 (gaps): the missing ranges print numbers between its values";
+    let warned = |typed: &str| run(config, &format!("{}{gaps}", reading_phone(typed, ""))).warnings;
+    // Its own category does not cover the ranges.
+    assert_eq!(warned("{ category = \"phone\" }"), [warning]);
+    let int = warned("\"int\"");
+    assert_eq!(int.len(), 2, "{int:?}");
+    assert_eq!(int[0], warning);
+    assert!(int[1].contains("the group is typed int:"));
+}
+
+#[test]
 fn config_and_profile_together() {
     let checked = run(
         "disable = [\"iban\", \"ip\"]\ntext = \"rules-only\"",

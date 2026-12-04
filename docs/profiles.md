@@ -100,12 +100,16 @@ A group read from a field with `fields.<group> = { field }` is printed by
 its type too, today even when a path category protects that field: the
 message card then shows a token while the report row shows the value.
 `urd profile check` warns when the path is written exactly as a category's
-and the group's type is not that category, and when such a group is a
-link, which prints its value as a key of the target profile. A path the
-category reaches through `*`, through the keys a record actually holds or
-through a protected key above the field is not seen, so no warning proves
+and the group's type is not that category; when such a group is a link,
+which prints its value as a key of the target profile; and when it is the
+`value` of a `gaps` check, whose missing ranges print numbers between its
+values. The last two do so whatever the group's type. A path the category
+reaches through `*`, through the keys a record actually holds or through
+a protected key above the field is not seen, so no warning proves
 nothing. Until the report applies the field's protection to such groups,
-type them `{ category = "..." }`.
+type them `{ category = "..." }`: that covers labels, columns and check
+entries that print the group, not links or `gaps` ranges, so keep such a
+group out of those.
 
 Strings of the profile that output prints as written -- label templates,
 rule categories and stages, rule services, `stages`, `compare` names, check
@@ -622,8 +626,9 @@ This is where outside users come in, so it gets its own tooling:
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
     primitives"); a group read from a path a category protects, written
-    exactly as the category's, whose type is not that category or which is
-    a link (see "Group values in output").
+    exactly as the category's, whose type is not that category, or which
+    is a link or the `value` of a `gaps` check (see "Group values in
+    output").
   - `--source <name>`: a profile with `field_names = "logical"` is also
     checked against that source of the config directory (see "Logical
     field names"); a profile without it passes this part as it is.

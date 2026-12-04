@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use urdr_config::config::{Class, Config, MARKS, TextMode};
 use urdr_config::path::Path;
 use urdr_config::pattern;
-use urdr_config::profile::{Bind, FieldValue, GroupType, Profile, Section, SimpleType};
+use urdr_config::profile::{Bind, Check, FieldValue, GroupType, Profile, Section, SimpleType};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
 use urdr_sanitize::token::Tokenizer;
@@ -109,6 +109,16 @@ fn groups_under_categories(
     checked: &mut Checked,
 ) {
     let links: BTreeSet<&str> = profile.links.iter().map(|l| l.group.as_str()).collect();
+    // Checks that print numbers taken from a group whatever its type.
+    let gaps: Vec<(usize, &str)> = profile
+        .checks
+        .iter()
+        .enumerate()
+        .filter_map(|(i, check)| match check {
+            Check::Gaps { value, .. } => Some((i + 1, value.as_str())),
+            _ => None,
+        })
+        .collect();
     for (i, rule) in profile.rules.iter().enumerate() {
         for (group, value) in &rule.fields {
             let FieldValue::Path(value) = value else {
@@ -123,8 +133,14 @@ fn groups_under_categories(
                     "{at}, which category {category} protects, and group {group} is a link: the link prints its value as a key of the target profile"
                 ));
             }
+            for (check, _) in gaps.iter().filter(|(_, value)| value == group) {
+                checked.warnings.push(format!(
+                    "{at}, which category {category} protects, and group {group} is the value of check {check} (gaps): the missing ranges print numbers between its values"
+                ));
+            }
             let typed = match profile.types.get(group) {
-                // An untyped group never reaches the report.
+                // Untyped, it reaches no label, column or check (a gaps
+                // value must be typed); links are named above.
                 None => continue,
                 Some(GroupType::Category(own)) if own.category == *category => continue,
                 Some(GroupType::Category(own)) => format!("category {}", own.category),

@@ -50,8 +50,9 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   searching by the collector's names.
 - `urd profile check` warns when a rule reads into a group a field that a
   path category protects, written exactly as the category's path, and the
-  group's type is not that category, or the group is a link: the report
-  would show the value while the message card shows a token.
+  group's type is not that category, or the group is a link or the
+  `value` of a `gaps` check: the report would show the value, or numbers
+  between such values, while the message card shows a token.
 
 ### Changed
 
