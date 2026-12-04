@@ -460,6 +460,7 @@ mod logical {
 
     use urdr_config::http::LogicalField;
     use urdr_config::logical::normalize;
+    use urdr_model::raw::FieldRef;
 
     use super::*;
 
