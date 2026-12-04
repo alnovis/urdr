@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::config::{Config, ConfigError};
 use crate::preset::Presets;
 use crate::profile::{Profile, ProfileError};
-use crate::source::{Source, sources_with_presets};
+use crate::source::{Origins, Source, origins, sources_with_presets};
 use crate::text::ConfigText;
 
 #[derive(Debug, Clone, Default)]
@@ -16,6 +16,8 @@ pub struct Catalog {
     pub config: Config,
     pub sources: BTreeMap<ConfigText, Source>,
     pub profiles: BTreeMap<ConfigText, Profile>,
+    /// Where each source's settings come from.
+    pub origins: BTreeMap<ConfigText, Origins>,
 }
 
 /// A name of a source or profile: a lower-case letter or digit, then up to
@@ -64,11 +66,14 @@ impl Catalog {
             config,
             ..Catalog::default()
         };
+        let mut found_origins = origins(sources, presets);
         match sources_with_presets(sources, presets) {
             Ok(found) => {
                 for (key, source) in found {
                     match name(&key) {
                         Some(name) => {
+                            let origin = found_origins.remove(&key).unwrap_or_default();
+                            catalog.origins.insert(name.clone(), origin);
                             catalog.sources.insert(name, source);
                         }
                         None => problems.push(format!("source '{key}': {SHAPE}")),
@@ -112,8 +117,22 @@ impl Catalog {
             String::new()
         };
         let mut sources = String::new();
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
         for path in toml_files(&dir.join("sources")).map_err(|e| vec![e])? {
-            sources.push_str(&read(&path)?);
+            let text = read(&path)?;
+            let shown = format!(
+                "sources/{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+            // A file that does not parse is reported by the whole load.
+            if let Ok(table) = toml::from_str::<toml::Table>(&text)
+                && let Some(toml::Value::Table(defined)) = table.get("source")
+            {
+                for name in defined.keys() {
+                    files.insert(name.clone(), shown.clone());
+                }
+            }
+            sources.push_str(&text);
             sources.push('\n');
         }
         let mut profiles = Vec::new();
@@ -129,7 +148,11 @@ impl Catalog {
             .iter()
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect();
-        Self::with_presets(&config, &sources, &profiles, presets)
+        let mut catalog = Self::with_presets(&config, &sources, &profiles, presets)?;
+        for (name, origins) in &mut catalog.origins {
+            origins.file = files.get(name.as_str()).cloned();
+        }
+        Ok(catalog)
     }
 }
 

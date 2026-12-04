@@ -307,3 +307,36 @@ fn a_difference_names_the_first_line_and_update_accepts_it() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(profile_test(&dir, false).status.code(), Some(0));
 }
+
+#[test]
+fn show_names_the_file_and_leaves_the_key_store_alone() {
+    let dir = scratch().join("show");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::write(
+        dir.join("sources/logs.toml"),
+        "[source.logs]\ntype = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\n\
+         map = '.hits[]'\nauth = { kind = \"basic\" }\n\
+         request = { path = \"/search\", params = { q = \"{query}\" } }\n",
+    )
+    .unwrap();
+    let dir_arg = dir.to_str().unwrap();
+    // Without its secrets the source fails the plain listing...
+    let listed = urd(&["--config-dir", dir_arg, "sources", "logs"]);
+    assert_eq!(listed.status.code(), Some(1));
+    assert!(text(&listed.stdout).starts_with("key store: "));
+    // ...while --show names them and never looks them up.
+    let shown = urd(&["--config-dir", dir_arg, "sources", "logs", "--show"]);
+    assert_eq!(shown.status.code(), Some(0), "{}", text(&shown.stderr));
+    let out = text(&shown.stdout);
+    assert!(
+        out.starts_with("logs: http, defined in sources/logs.toml\n"),
+        "{out}"
+    );
+    assert!(!out.contains("key store"), "{out}");
+    assert!(
+        out.contains("secrets URDR_SOURCE_LOGS_USER, URDR_SOURCE_LOGS_PASSWORD"),
+        "{out}"
+    );
+    let unknown = urd(&["--config-dir", dir_arg, "sources", "nope", "--show"]);
+    assert_eq!(unknown.status.code(), Some(2));
+}

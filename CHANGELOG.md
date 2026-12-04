@@ -17,6 +17,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   messages one by one. Values are what `message` shows for the field;
   `urd profile check` refuses paths output would not print by name and
   warns when the section or the fields cannot appear.
+- `urd sources NAME --show`: the settings a source runs with, each with
+  where it comes from (its file under `sources/`, its preset, the default),
+  offline and without the key store; of the request only names, never
+  values.
 
 ### Changed
 

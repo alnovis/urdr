@@ -1,6 +1,6 @@
 //! Source config (docs/sources.md): files and declarative HTTP.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -188,6 +188,145 @@ pub fn sources_with_presets(
     }
 }
 
+/// Where the settings of one source come from (`urd sources --show`): its
+/// own table, its preset, or the default. Keys are dotted, a table's keys
+/// one by one and anything else, arrays included, whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Origins {
+    /// The file that defines the source, relative to the config directory,
+    /// when the catalog was loaded from one.
+    pub file: Option<String>,
+    pub preset: Option<String>,
+    own: BTreeSet<String>,
+    from_preset: BTreeSet<String>,
+    /// Parameters of the preset the source set itself.
+    own_parameters: BTreeSet<String>,
+    /// Every parameter the preset declares.
+    parameters: Vec<String>,
+}
+
+/// Where one setting comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    /// The source's own table, in this file when known.
+    Source(Option<String>),
+    Preset(String),
+    Default,
+}
+
+impl Origins {
+    /// The origin of a dotted key: the source wins, then the preset.
+    pub fn of(&self, key: &str) -> Origin {
+        if self.own.contains(key) {
+            Origin::Source(self.file.clone())
+        } else if self.from_preset.contains(key) {
+            Origin::Preset(self.preset.clone().unwrap_or_default())
+        } else {
+            Origin::Default
+        }
+    }
+
+    /// The keys set directly under a table (`request.headers`), each with its
+    /// origin, in name order.
+    pub fn keys_under(&self, table: &str) -> Vec<(String, Origin)> {
+        let prefix = format!("{table}.");
+        let names: BTreeSet<&str> = self
+            .own
+            .iter()
+            .chain(&self.from_preset)
+            .filter_map(|key| key.strip_prefix(&prefix))
+            .map(|rest| rest.split('.').next().unwrap_or(rest))
+            .collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let key = format!("{prefix}{name}");
+                let deeper = format!("{key}.");
+                let own = self.own.iter().any(|k| *k == key || k.starts_with(&deeper));
+                let origin = if own {
+                    Origin::Source(self.file.clone())
+                } else {
+                    Origin::Preset(self.preset.clone().unwrap_or_default())
+                };
+                (name.to_string(), origin)
+            })
+            .collect()
+    }
+
+    /// The preset's parameters: set by the source, or the preset's default.
+    pub fn parameters(&self) -> Vec<(String, Origin)> {
+        self.parameters
+            .iter()
+            .map(|name| {
+                let origin = if self.own_parameters.contains(name) {
+                    Origin::Source(self.file.clone())
+                } else {
+                    Origin::Preset(self.preset.clone().unwrap_or_default())
+                };
+                (name.clone(), origin)
+            })
+            .collect()
+    }
+}
+
+/// The origins of every source of `text` with the presets they name; a
+/// source that does not load has none.
+pub fn origins(text: &str, presets: &Presets) -> BTreeMap<String, Origins> {
+    let Ok(raw) = toml::from_str::<RawSources>(text) else {
+        return BTreeMap::new();
+    };
+    raw.source
+        .into_iter()
+        .map(|(name, table)| {
+            let preset = table
+                .get("preset")
+                .and_then(toml::Value::as_str)
+                .map(str::to_string);
+            let declared: Vec<String> = preset
+                .as_deref()
+                .and_then(|p| presets.get(p))
+                .and_then(|p| p.get("parameters"))
+                .and_then(toml::Value::as_table)
+                .map(|t| t.keys().cloned().collect())
+                .unwrap_or_default();
+            let mut own = BTreeSet::new();
+            let mut own_parameters = BTreeSet::new();
+            for (key, value) in &table {
+                if declared.contains(key) {
+                    own_parameters.insert(key.clone());
+                } else if key != "preset" {
+                    keys(key, value, &mut own);
+                }
+            }
+            let mut from_preset = BTreeSet::new();
+            if let Some(base) = preset.as_deref().and_then(|p| presets.get(p)) {
+                for (key, value) in base.iter().filter(|(k, _)| *k != "parameters") {
+                    keys(key, value, &mut from_preset);
+                }
+            }
+            let origins = Origins {
+                file: None,
+                preset,
+                own,
+                from_preset,
+                own_parameters,
+                parameters: declared,
+            };
+            (name, origins)
+        })
+        .collect()
+}
+
+/// `key` and, for a table, the dotted keys under it.
+fn keys(key: &str, value: &toml::Value, out: &mut BTreeSet<String>) {
+    out.insert(key.to_string());
+    if let toml::Value::Table(table) = value {
+        for (inner, value) in table {
+            keys(&format!("{key}.{inner}"), value, out);
+        }
+    }
+}
+
 impl FileSource {
     fn check(&self, name: &str, problems: &mut Vec<String>) {
         if jiff::tz::TimeZone::get(&self.tz).is_err() {
@@ -313,6 +452,39 @@ mod tests {
         assert_eq!(
             problems(&format!("{file}max_messages = 0\n")),
             ["source a: max_messages must be at least 1"]
+        );
+    }
+
+    #[test]
+    fn origins_tell_the_source_the_preset_and_the_default_apart() {
+        let presets = Presets::new(&[(
+            "base",
+            "type = \"http\"\ntimeout = \"30s\"\nmap = \".x\"\n\
+             [parameters]\nfield = { default = \"source\" }\nselector = { default = \"x\" }\n\
+             [request]\nmethod = \"POST\"\npath = \"/search\"\nheaders = { \"X-A\" = \"1\" }\n\
+             [request.body]\nqueries = [1]\nlimit = 5\n",
+        )])
+        .unwrap();
+        let text = "[source.qa]\npreset = \"base\"\nfield = \"app\"\nmax_messages = 500\n\
+                    [source.qa.request.body]\nqueries = [2]\n";
+        let origins = &origins(text, &presets)["qa"];
+        assert_eq!(origins.of("max_messages"), Origin::Source(None));
+        assert_eq!(origins.of("timeout"), Origin::Preset("base".into()));
+        assert_eq!(origins.of("tls_verify"), Origin::Default);
+        assert_eq!(origins.of("request.method"), Origin::Preset("base".into()));
+        assert_eq!(
+            origins.keys_under("request.body"),
+            [
+                ("limit".to_string(), Origin::Preset("base".into())),
+                ("queries".to_string(), Origin::Source(None)),
+            ]
+        );
+        assert_eq!(
+            origins.parameters(),
+            [
+                ("field".to_string(), Origin::Source(None)),
+                ("selector".to_string(), Origin::Preset("base".into())),
+            ]
         );
     }
 

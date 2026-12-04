@@ -9,9 +9,14 @@ use std::time::{Duration, Instant};
 
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
-use urdr_config::http::{Auth, HttpSource, Paging, QueryLanguage, TlsVerify, Transport, private};
+use urdr_config::http::{
+    Auth, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit, TlsVerify, Transport,
+    private,
+};
 use urdr_config::profile::Profile;
-use urdr_config::source::{FileFormat, FileSource as FileConfig, Source as SourceConfig, Span};
+use urdr_config::source::{
+    FileFormat, FileSource as FileConfig, Origin, Source as SourceConfig, Span,
+};
 use urdr_config::text::ConfigText;
 use urdr_model::message::Level;
 use urdr_source::file::{FileSource, matches};
@@ -93,6 +98,239 @@ pub async fn sources(
         report.text.push_str(&lines.text);
     }
     Ok(report)
+}
+
+/// `urd sources NAME --show`: the settings one source runs with, each with
+/// where it comes from. Offline: no request, and no secret store, since it
+/// takes none; secrets by name only. The connection shows scheme, host and
+/// port; the request its method and the names of its parameters, headers
+/// and top-level body keys, never a value, since any of them may hold an id
+/// or a secret written into the config.
+pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
+    let (name, source) =
+        catalog
+            .sources
+            .get_key_value(name)
+            .ok_or_else(|| AppError::UnknownSource {
+                known: catalog.sources.keys().cloned().collect(),
+            })?;
+    let origins = catalog.origins.get(name).cloned().unwrap_or_default();
+    let at = |key: &str| origin(&origins.of(key));
+    let mut lines = Lines::default();
+    let defined = origin(&Origin::Source(origins.file.clone()));
+    match source {
+        SourceConfig::Http(config) => {
+            lines.line(format!(
+                "{name}: http{}, defined in {defined}",
+                preset(config.preset.as_ref())
+            ));
+            lines.line(format!(
+                "  connection {} ({})",
+                connection(&config.url),
+                at("url")
+            ));
+            lines.line(format!(
+                "  transport {} ({}), tls_verify {} ({}), ca {} ({}), pins {} ({})",
+                match config.transport {
+                    Transport::Public => "public",
+                    Transport::PrivateNetwork => "private-network",
+                },
+                at("transport"),
+                match config.tls_verify {
+                    TlsVerify::Full => "full",
+                    TlsVerify::PinOnly => "pin-only",
+                    TlsVerify::None => "none",
+                },
+                at("tls_verify"),
+                if config.ca.is_some() { "set" } else { "none" },
+                at("ca"),
+                config.pins.len(),
+                at("pins")
+            ));
+            match &config.auth {
+                None => lines.line(format!("  auth none ({})", at("auth"))),
+                Some(auth) => {
+                    let names: Vec<String> = taken(name, Some(auth))
+                        .into_iter()
+                        .map(|(_, variable)| variable.to_string())
+                        .collect();
+                    lines.line(format!(
+                        "  auth {} ({}): secrets {}",
+                        auth_kind(auth),
+                        at("auth"),
+                        names.join(", ")
+                    ));
+                }
+            }
+            let method = match config.request.method {
+                Method::Get => "GET",
+                Method::Post => "POST",
+            };
+            lines.line(format!(
+                "  request {method} ({}), path set ({})",
+                at("request.method"),
+                at("request.path")
+            ));
+            let keys = |table: &str| {
+                let found: Vec<String> = origins
+                    .keys_under(table)
+                    .into_iter()
+                    .map(|(key, from)| format!("{key} ({})", origin(&from)))
+                    .collect();
+                if found.is_empty() {
+                    "none".to_string()
+                } else {
+                    found.join(", ")
+                }
+            };
+            lines.line(format!("    params: {}", keys("request.params")));
+            lines.line(format!("    headers: {}", keys("request.headers")));
+            let body = match config.request.body_kind() {
+                "none" => "none".to_string(),
+                "object" => format!("object: {}", keys("request.body")),
+                kind => format!("{kind} ({})", at("request.body")),
+            };
+            lines.line(format!("    body: {body}"));
+            lines.line(format!(
+                "  query {} ({}), time_format {} ({}), time_unit {} ({}), tz {} ({})",
+                language(config.query),
+                at("query"),
+                match config.time_format {
+                    TimeFormat::Rfc3339 => "rfc3339",
+                    TimeFormat::EpochS => "epoch_s",
+                    TimeFormat::EpochMs => "epoch_ms",
+                    TimeFormat::EpochNs => "epoch_ns",
+                },
+                at("time_format"),
+                config.time_unit.map_or("none", time_unit),
+                at("time_unit"),
+                config.tz,
+                at("tz")
+            ));
+            let mut jq = vec![format!("map ({})", at("map"))];
+            jq.extend(
+                config
+                    .total
+                    .as_ref()
+                    .map(|_| format!("total ({})", at("total"))),
+            );
+            jq.extend(
+                config
+                    .errors
+                    .as_ref()
+                    .map(|_| format!("errors ({})", at("errors"))),
+            );
+            lines.line(format!("  jq: {}", jq.join(", ")));
+            let paging = match &config.paging {
+                None => "none",
+                Some(Paging::Offset) => "offset",
+                Some(Paging::Cursor { .. }) => "cursor",
+                Some(Paging::Time) => "time",
+            };
+            lines.line(format!(
+                "  paging {paging} ({}), page_size {} ({})",
+                at("paging"),
+                config.page_size.map_or("none".into(), |n| n.to_string()),
+                at("page_size")
+            ));
+            let requests = match origins.of("max_requests") {
+                Origin::Default => "derived from page_size".to_string(),
+                other => origin(&other),
+            };
+            lines.line(format!(
+                "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({}), \
+                 timeout {} ({}), max_fetch_time {} ({}), max_requests {} ({requests}), \
+                 max_page_bytes {} ({})",
+                config.max_messages,
+                at("max_messages"),
+                config.max_window.map_or("none".into(), |s| length(s.0)),
+                at("max_window"),
+                config.retention.map_or("none".into(), |s| length(s.0)),
+                at("retention"),
+                length(config.timeout.0),
+                at("timeout"),
+                length(config.max_fetch_time.0),
+                at("max_fetch_time"),
+                config.max_requests(),
+                bytes(config.max_page_bytes),
+                at("max_page_bytes")
+            ));
+            let parameters: Vec<String> = origins
+                .parameters()
+                .into_iter()
+                .map(|(name, from)| format!("{name} ({})", origin(&from)))
+                .collect();
+            if !parameters.is_empty() {
+                lines.line(format!("  parameters: {}", parameters.join(", ")));
+            }
+        }
+        SourceConfig::File(config) => {
+            lines.line(format!(
+                "{name}: file{}, defined in {defined}",
+                preset(config.preset.as_ref())
+            ));
+            lines.line(format!(
+                "  path {} ({}), format {} ({}), tz {} ({})",
+                config.path.display(),
+                at("path"),
+                match config.format {
+                    FileFormat::Jsonl => "jsonl",
+                    FileFormat::Lines => "lines",
+                },
+                at("format"),
+                config.tz,
+                at("tz")
+            ));
+            lines.line(format!(
+                "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({})",
+                config.max_messages,
+                at("max_messages"),
+                config.max_window.map_or("none".into(), |s| length(s.0)),
+                at("max_window"),
+                config.retention.map_or("none".into(), |s| length(s.0)),
+                at("retention")
+            ));
+        }
+    }
+    Ok(lines.text)
+}
+
+fn origin(origin: &Origin) -> String {
+    match origin {
+        Origin::Source(Some(file)) => file.clone(),
+        Origin::Source(None) => "source".into(),
+        Origin::Preset(name) => format!("preset {name}"),
+        Origin::Default => "default".into(),
+    }
+}
+
+/// Scheme, host and port of a url: a path may hold an id or a secret.
+fn connection(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let host = rest.split('/').next().unwrap_or(rest);
+    let base = if rest.len() > host.len() + 1 {
+        ", base path set"
+    } else {
+        ""
+    };
+    format!("{scheme}://{host}{base}")
+}
+
+fn time_unit(unit: TimeUnit) -> &'static str {
+    match unit {
+        TimeUnit::S => "s",
+        TimeUnit::Ms => "ms",
+        TimeUnit::Us => "us",
+        TimeUnit::Ns => "ns",
+    }
+}
+
+fn bytes(bytes: usize) -> String {
+    if bytes >= 1 << 20 && bytes.is_multiple_of(1 << 20) {
+        format!("{} MiB", bytes >> 20)
+    } else {
+        bytes.to_string()
+    }
 }
 
 #[derive(Default)]

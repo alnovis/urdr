@@ -72,6 +72,7 @@ that in. How tokens are made: [obfuscation.md](obfuscation.md).
 urd sources
 urd sources app --check
 urd sources app --check --profile orders
+urd sources app --show
 urd secret set graylog user
 urd secret set graylog password
 urd secret list
@@ -81,7 +82,9 @@ urd secret list
 only. `--check` sends each source one request that matches nothing:
 connection, TLS, auth and the shape of the answer. With `--profile`, the
 profile's example key is fetched over the last hour and the mapped
-messages are counted. `urd secret set` reads the value at the terminal
+messages are counted. `--show` prints the settings one source runs with
+and where each comes from (its file, its preset, the default), offline
+and without the key store. `urd secret set` reads the value at the terminal
 with echo off. Sources and their secrets: [sources.md](sources.md).
 
 ## Writing a profile

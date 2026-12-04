@@ -571,6 +571,38 @@ the last hour, one page, and counts what the map made of the messages:
 unit on real messages, and prints no value, no field name and not the key.
 When the example finds nothing, it says that the map was not exercised.
 
+`urd sources NAME --show` prints the settings a source runs with, each
+with where it comes from: the file under `sources/` that defines it, its
+preset, or the default. It answers what a preset and a source made
+together without merging TOML by hand:
+
+```text
+qa: http, preset graylog, defined in sources/qa.toml
+  connection https://graylog.internal (sources/qa.toml)
+  transport private-network (sources/qa.toml), tls_verify pin-only (sources/qa.toml), ca none (default), pins 1 (sources/qa.toml)
+  auth basic (preset graylog): secrets URDR_SOURCE_QA_USER, URDR_SOURCE_QA_PASSWORD
+  request POST (preset graylog), path set (preset graylog)
+    params: none
+    headers: X-Requested-By (preset graylog)
+    body: object: queries (sources/qa.toml)
+  query lucene (preset graylog), time_format rfc3339 (preset graylog), time_unit none (default), tz UTC (default)
+  jq: map (sources/qa.toml), total (preset graylog), errors (preset graylog)
+  paging offset (preset graylog), page_size 500 (preset graylog)
+  limits: max_messages 10000 (default), max_window 7d (preset graylog), retention none (default), timeout 30s (default), max_fetch_time 2m (default), max_requests 50 (derived from page_size), max_page_bytes 8 MiB (default)
+  parameters: service_field (preset graylog)
+```
+
+A table merged from both, such as `request.headers`, gives the origin of
+each of its keys; an array, replaced whole, has one. It is offline: no
+request, and no key store, so it never prompts for a keychain password;
+secrets are named, never looked up. Of the url it shows scheme, host and
+port and whether a base path is set; of the request its method, whether a
+path is set, and the names of its parameters, headers and top-level body
+keys, never a value, since any of them may hold an id or a secret written
+into the config. A preset's parameters show by name, set by the source or
+left at the preset's default. It exits 2 when the config or the name is
+wrong.
+
 ## Testing presets
 
 Translating `contains` / `prefix` into a backend's language is easy to get

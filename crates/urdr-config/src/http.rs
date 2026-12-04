@@ -150,6 +150,19 @@ pub struct Request {
     pub body: Option<toml::Value>,
 }
 
+impl Request {
+    /// What the body is, without its content: `none`, `object`, `array` or
+    /// `value`.
+    pub fn body_kind(&self) -> &'static str {
+        match &self.body {
+            None => "none",
+            Some(toml::Value::Table(_)) => "object",
+            Some(toml::Value::Array(_)) => "array",
+            Some(_) => "value",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum Method {

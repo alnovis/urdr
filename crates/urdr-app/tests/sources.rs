@@ -7,7 +7,7 @@ use jiff::{SignedDuration, Timestamp};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use urdr_app::secrets::{Secrets, Store, StoreError};
-use urdr_app::sources::{Probe, Report, sources};
+use urdr_app::sources::{Probe, Report, show, sources};
 use urdr_config::catalog::Catalog;
 use urdr_config::preset::Presets;
 
@@ -433,4 +433,86 @@ fn a_file_source_is_read_whole() {
         .err()
         .unwrap();
     assert_eq!(error.text().as_str(), "unknown source; sources: app");
+}
+
+#[test]
+fn show_names_where_each_setting_comes_from() {
+    let sources = "[source.qa]\npreset = \"search-api\"\nurl = \"https://logs.example:9443\"\n\
+                   max_messages = 5000\n\
+                   [source.qa.request.params]\ntenant = \"ops\"\n";
+    let presets = Presets::new(&[("search-api", SEARCH_API)]).unwrap();
+    let catalog = Catalog::with_presets("", sources, &[("orders", PROFILE)], &presets).unwrap();
+    let shown = show(&catalog, "qa").unwrap();
+    for line in [
+        "qa: http, preset search-api, defined in source\n",
+        "  connection https://logs.example:9443 (source)\n",
+        "  auth basic (preset search-api): secrets URDR_SOURCE_QA_USER, URDR_SOURCE_QA_PASSWORD\n",
+        "  request GET (default), path set (preset search-api)\n",
+        // One table, its keys from two places.
+        "    params: limit (preset search-api), offset (preset search-api), q (preset search-api), tenant (source)\n",
+        "    body: none\n",
+        "  jq: map (preset search-api), total (preset search-api), errors (preset search-api)\n",
+    ] {
+        assert!(shown.contains(line), "{line}in\n{shown}");
+    }
+    // The source, the preset and the default side by side.
+    assert!(
+        shown.contains("max_messages 5000 (source), max_window 7d (preset search-api), retention none (default), timeout 30s (default)"),
+        "{shown}"
+    );
+    assert!(shown.contains("tls_verify full (default)"), "{shown}");
+    assert!(!shown.contains("key store"), "{shown}");
+}
+
+#[test]
+fn show_prints_no_value_of_the_request() {
+    let catalog = catalog_of(
+        r#"
+        [source.raw]
+        type = "http"
+        url = "https://logs.example/PLANTED-BASE"
+        query = "lucene"
+        map = '.hits[] | { time: .t, service: .s, text: .m }'
+        auth = { kind = "header", name = "X-Api-Key" }
+        [source.raw.request]
+        method = "POST"
+        path = "/api/PLANTED-PATH/search"
+        params = { tenant = "PLANTED-PARAM" }
+        headers = { "X-Team" = "PLANTED-HEADER" }
+        body = { q = "{query}", token = "PLANTED-BODY" }
+        "#,
+    );
+    let shown = show(&catalog, "raw").unwrap();
+    assert!(!shown.contains("PLANTED"), "{shown}");
+    assert!(
+        shown.contains("  connection https://logs.example, base path set (source)\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("    params: tenant (source)\n"), "{shown}");
+    assert!(shown.contains("    headers: X-Team (source)\n"), "{shown}");
+    assert!(
+        shown.contains("    body: object: q (source), token (source)\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("max_requests 12 (derived from page_size)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn show_a_file_source() {
+    let catalog = catalog_of(
+        "[source.app]\ntype = \"file\"\npath = 'app.jsonl'\nformat = \"jsonl\"\nmax_window = \"1d\"\n",
+    );
+    assert_eq!(
+        show(&catalog, "app").unwrap(),
+        "app: file, defined in source\n\
+         \x20 path app.jsonl (source), format jsonl (source), tz UTC (default)\n\
+         \x20 limits: max_messages 10000 (default), max_window 1d (source), retention none (default)\n"
+    );
+    assert_eq!(
+        show(&catalog, "nope").unwrap_err().text().as_str(),
+        "unknown source; sources: app"
+    );
 }

@@ -85,6 +85,11 @@ enum Command {
         /// hour and count what the map makes of the messages.
         #[arg(long, requires = "name", requires = "check")]
         profile: Option<String>,
+        /// With a source name: the settings it runs with and where each
+        /// comes from (source file, preset, default), offline, without
+        /// the key store.
+        #[arg(long, requires = "name", conflicts_with = "check")]
+        show: bool,
     },
     /// Source secrets in the system key store; values are read at the
     /// terminal and never printed.
@@ -263,9 +268,15 @@ fn main() -> ExitCode {
             command: ProfileCommand::Test { dir: test, update },
         } => profile_test(dir, &test, update),
         Command::Sources {
+            name: Some(name),
+            show: true,
+            ..
+        } => show_source(dir, &name),
+        Command::Sources {
             name,
             check,
             profile,
+            ..
         } => sources(dir, name.as_deref(), check, profile.as_deref()),
         Command::Secret { command } => secret(dir, &command),
         Command::Mcp => mcp(dir),
@@ -495,6 +506,21 @@ fn sources(dir: Option<&Path>, name: Option<&str>, check: bool, profile: Option<
         } else {
             ExitCode::FAILURE
         })
+    };
+    run().unwrap_or_else(|code| code)
+}
+
+/// 0 with the settings shown, 2 when the config or the name is wrong. No
+/// key store is opened: the secrets are named, never looked up.
+fn show_source(dir: Option<&Path>, name: &str) -> ExitCode {
+    let run = || -> Result<ExitCode, ExitCode> {
+        let catalog = catalog(&config_dir(dir)?)?;
+        let text = urdr_app::sources::show(&catalog, name).map_err(|e| {
+            eprintln!("error: {}", e.text());
+            ExitCode::from(2)
+        })?;
+        print!("{text}");
+        Ok(ExitCode::SUCCESS)
     };
     run().unwrap_or_else(|code| code)
 }
