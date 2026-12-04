@@ -30,7 +30,7 @@ request = {{ path = "/search", params = {{ q = "{{query}}" }} }}
 "order.note" = {{ read = "note", search = {{ text = true }} }}
 "trace.id" = {{ read = "trace", search = {{ field = "trace_id" }} }}
 "buyer.ref" = {{ read = "meta.operator" }}
-"buyer.name" = {{ read = "payerFullName" }}
+"party.label" = {{ read = "payerFullName" }}
 "#
     )
 }
@@ -48,8 +48,8 @@ example = "1042"
 field_names = "logical"
 search = [{search}]
 expand = {{ field = "{expand}", match = '^t[0-9]+$' }}
-allow = ["buyer.ref", "buyer.name"]
-service_values = ["buyer.ref", "buyer.name"]
+allow = ["buyer.ref", "party.label"]
+service_values = ["buyer.ref", "party.label"]
 
 [row]
 identity = ["order"]
@@ -65,7 +65,7 @@ service = "shop"
 match = '^Order (?P<order>[0-9]+) placed'
 role = "origin"
 fields.code = {{ field = "buyer.ref" }}
-fields.holder = {{ field = "buyer.name" }}
+fields.holder = {{ field = "party.label" }}
 
 [[rule]]
 service = "payment"
@@ -262,6 +262,11 @@ fn a_logical_profile_keeps_the_collectors_protection_through_a_timeline() {
         ];
         let (port, seen) = serve(vec![first, batch]).await;
         let app = app(port, SEARCH, "trace.id");
+        // The collector's key names a person's value; the logical name
+        // does not.
+        let detectors = &app.shared.detectors;
+        assert!(detectors.is_person_key("payerFullName"));
+        assert!(!detectors.is_person_key("party.label"));
         let handle = open(&app).await.unwrap();
         let page = app.timeline_page(&handle, 0).unwrap();
         let page = page.as_str();
@@ -271,7 +276,11 @@ fn a_logical_profile_keeps_the_collectors_protection_through_a_timeline() {
         // The backend was asked under its own names.
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 2, "{seen:?}");
-        assert!(seen[0].contains(r#"order_id:"1042""#), "{seen:?}");
+        // The field term, and the text one the note is searched by.
+        assert!(
+            seen[0].contains(r#"(order_id:"1042" OR "1042")"#),
+            "{seen:?}"
+        );
         assert!(seen[1].contains(r#"trace_id:"t1""#), "{seen:?}");
         for logical in ["order.id", "order.note", "trace.id"] {
             assert!(!seen.iter().any(|s| s.contains(logical)), "{seen:?}");
@@ -297,15 +306,14 @@ fn a_logical_profile_keeps_the_collectors_protection_through_a_timeline() {
 
         // The rule fired, the row is there, both values are tokens where
         // each is shown.
-        let cells = row_cells(page, "r1");
-        assert_eq!(cells.len(), 2, "{page}");
-        let code = token_after(card, "buyer.ref: ");
-        let holder = token_after(card, "buyer.name: ");
-        assert!(code.starts_with("<opaque:"), "{card}");
+        // The payer's name first: only the collector's key protects it.
+        let holder = token_after(card, "party.label: ");
         assert!(holder.starts_with("<person:"), "{card}");
-        assert_eq!(cells, [code, holder], "{page}");
+        let code = token_after(card, "buyer.ref: ");
+        assert!(code.starts_with("<opaque:"), "{card}");
+        assert_eq!(row_cells(page, "r1"), [code, holder], "{page}");
         assert_eq!(token_after(page, "shop buyer.ref: "), code, "{page}");
-        assert_eq!(token_after(page, "shop buyer.name: "), holder, "{page}");
+        assert_eq!(token_after(page, "shop party.label: "), holder, "{page}");
         for raw in ["alpha", "bravo", "charlie", "delta"] {
             assert!(!page.contains(raw) && !card.contains(raw), "{page}\n{card}");
         }
