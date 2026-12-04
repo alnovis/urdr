@@ -48,6 +48,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   A fetch does not apply them yet: `timeline` and the data probe of
   `urd sources --check --profile` refuse such a profile instead of
   searching by the collector's names.
+- `urd profile check` warns when a rule reads into a group a field that a
+  path category protects, written exactly as the category's path, and the
+  group's type is not that category, or the group is a link: the report
+  would show the value while the message card shows a token.
 
 ### Changed
 

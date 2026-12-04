@@ -96,6 +96,17 @@ An `int` or `decimal` value still goes through the detectors: a card number
 is an integer too. A value that does not parse as its type is shown as
 `<invalid>` and counted in the header.
 
+A group read from a field with `fields.<group> = { field }` is printed by
+its type too, today even when a path category protects that field: the
+message card then shows a token while the report row shows the value.
+`urd profile check` warns when the path is written exactly as a category's
+and the group's type is not that category, and when such a group is a
+link, which prints its value as a key of the target profile. A path the
+category reaches through `*`, through the keys a record actually holds or
+through a protected key above the field is not seen, so no warning proves
+nothing. Until the report applies the field's protection to such groups,
+type them `{ category = "..." }`.
+
 Strings of the profile that output prints as written -- label templates,
 rule categories and stages, rule services, `stages`, `compare` names, check
 categories, linked profile names -- must hold no control, bidi or
@@ -610,7 +621,9 @@ This is where outside users come in, so it gets its own tooling:
     `text = "full"` under a `rules-only` config; a config category with a
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
-    primitives").
+    primitives"); a group read from a path a category protects, written
+    exactly as the category's, whose type is not that category or which is
+    a link (see "Group values in output").
   - `--source <name>`: a profile with `field_names = "logical"` is also
     checked against that source of the config directory (see "Logical
     field names"); a profile without it passes this part as it is.

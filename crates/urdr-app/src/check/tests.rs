@@ -244,6 +244,69 @@ fn service_values_without_services_or_fields_have_no_effect() {
     );
 }
 
+/// A profile whose first rule reads `buyer.phone` into group `phone` of
+/// type `typed` (none when empty), with `extra` after the key.
+fn reading_phone(typed: &str, extra: &str) -> String {
+    let types = if typed.is_empty() {
+        String::new()
+    } else {
+        format!("[types]\nphone = {typed}\n")
+    };
+    format!(
+        "key = '^[0-9]+$'\nexample = \"1042\"\n{extra}\n{types}\
+         [[rule]]\nservice = \"crm\"\nmatch = '^called'\nbind = \"follows\"\noutcome = \"note\"\n\
+         label = \"called\"\nfields.phone = {{ field = \"buyer.phone\" }}\n"
+    )
+}
+
+#[test]
+fn a_group_reading_a_protected_field_is_typed_by_its_category() {
+    let config = "[categories]\n\"buyer.phone\" = \"phone\"";
+    let warned = |typed: &str| run(config, &reading_phone(typed, "")).warnings;
+    assert_eq!(
+        warned("\"text\""),
+        [
+            "rule 1 fields.phone: reads buyer.phone, which category phone protects, but the group is typed text: the report shows it so while the message card shows a token; type it { category = \"phone\" }"
+        ]
+    );
+    assert!(warned("\"int\"")[0].contains("the group is typed int:"));
+    assert!(warned("{ category = \"email\" }")[0].contains("the group is typed category email:"));
+    // Its own category, or no type, which never reaches the report.
+    assert!(warned("{ category = \"phone\" }").is_empty());
+    assert!(warned("").is_empty());
+    // A category of the profile counts as one of config.toml.
+    let own = run(
+        "",
+        &reading_phone("\"text\"", "[categories]\n\"buyer.phone\" = \"phone\""),
+    );
+    assert_eq!(own.warnings.len(), 1, "{:?}", own.warnings);
+    // Only a path written as the category's is seen: no warning proves
+    // nothing.
+    assert!(
+        run(
+            "[categories]\n\"*.phone\" = \"phone\"",
+            &reading_phone("\"text\"", "")
+        )
+        .warnings
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_link_reading_a_protected_field_is_named_whatever_its_type() {
+    let profile = reading_phone(
+        "{ category = \"phone\" }",
+        "links = [{ group = \"phone\", profile = \"calls\" }]",
+    );
+    let checked = run("[categories]\n\"buyer.phone\" = \"phone\"", &profile);
+    assert_eq!(
+        checked.warnings,
+        [
+            "rule 1 fields.phone: reads buyer.phone, which category phone protects, and group phone is a link: the link prints its value as a key of the target profile"
+        ]
+    );
+}
+
 #[test]
 fn config_and_profile_together() {
     let checked = run(

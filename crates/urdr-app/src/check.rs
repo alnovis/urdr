@@ -2,11 +2,12 @@
 //! with the config and the detectors (profiles.md, "Tools for profile
 //! authors"). Problems make the check fail; warnings do not, unless asked.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use urdr_config::config::{Class, Config, MARKS, TextMode};
+use urdr_config::path::Path;
 use urdr_config::pattern;
-use urdr_config::profile::{Bind, Profile, Section};
+use urdr_config::profile::{Bind, FieldValue, GroupType, Profile, Section, SimpleType};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
 use urdr_sanitize::token::Tokenizer;
@@ -19,8 +20,9 @@ pub struct Checked {
 
 pub fn check(config: &Config, profile: &Profile) -> Checked {
     let mut checked = Checked::default();
-    if let Err(problems) = config.categories_for(profile) {
-        checked.problems.extend(problems);
+    match config.categories_for(profile) {
+        Ok(categories) => groups_under_categories(profile, &categories, &mut checked),
+        Err(problems) => checked.problems.extend(problems),
     }
     let detectors = match Detectors::new(config) {
         Ok(detectors) => detectors,
@@ -94,6 +96,47 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
     }
     narrowing(profile, &mut checked);
     checked
+}
+
+/// A rule's group that reads a field a category protects, while the report
+/// would print it by the group's type: the card shows a token, the row the
+/// value. Only a path written exactly as the category's is seen; a `*`,
+/// the keys a record actually holds and a protected key above the field
+/// are not, so no warning proves nothing.
+fn groups_under_categories(
+    profile: &Profile,
+    categories: &BTreeMap<Path, String>,
+    checked: &mut Checked,
+) {
+    let links: BTreeSet<&str> = profile.links.iter().map(|l| l.group.as_str()).collect();
+    for (i, rule) in profile.rules.iter().enumerate() {
+        for (group, value) in &rule.fields {
+            let FieldValue::Path(value) = value else {
+                continue;
+            };
+            let Some(category) = categories.get(&value.field) else {
+                continue;
+            };
+            let at = format!("rule {} fields.{group}: reads {}", i + 1, value.field);
+            if links.contains(group.as_str()) {
+                checked.warnings.push(format!(
+                    "{at}, which category {category} protects, and group {group} is a link: the link prints its value as a key of the target profile"
+                ));
+            }
+            let typed = match profile.types.get(group) {
+                // An untyped group never reaches the report.
+                None => continue,
+                Some(GroupType::Category(own)) if own.category == *category => continue,
+                Some(GroupType::Category(own)) => format!("category {}", own.category),
+                Some(GroupType::Simple(SimpleType::Int)) => "int".to_string(),
+                Some(GroupType::Simple(SimpleType::Decimal)) => "decimal".to_string(),
+                Some(GroupType::Simple(SimpleType::Text)) => "text".to_string(),
+            };
+            checked.warnings.push(format!(
+                "{at}, which category {category} protects, but the group is typed {typed}: the report shows it so while the message card shows a token; type it {{ category = \"{category}\" }}"
+            ));
+        }
+    }
 }
 
 /// The price of each `filter_search`: it replaces the search and drops the
