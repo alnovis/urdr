@@ -218,6 +218,33 @@ lines, the most widespread first, each listing at most 10 rows. This is where
 stable tokens pay off: the model sees that two rows share a buyer without
 seeing the buyer.
 
+## Logical field names
+
+Text and service are normalized by the source, so rules over the text and
+names of services hold on any backend. Other fields keep the names of
+their collector: `kubernetes_pod_name` in one place, `kubernetes.pod_name`
+in another. A profile that names them works on one layout only, and on
+another it fails without a word: a search by a missing field finds no
+messages, `allow` hides what it meant to show, and a `[categories]` entry
+under the old name no longer protects the field.
+
+`field_names = "logical"` makes a profile name structured fields by the
+names a source declares in `[fields]` (sources.md, "Logical fields"), so
+one profile serves every source that declares them. Without the key a
+profile names the collector's fields, as before. With it:
+
+- a field in `search`, `row.filter_search` or `expand` is always a logical
+  field, and the source must declare a search it can send;
+- a path in `allow`, `[categories]`, `service_values` or a rule's
+  `fields.<group>` names a declared field whole, without `*` or `[]`, or
+  JSON in the text under a root, where `*` and `[]` keep their meaning; a
+  rule's own `root` keeps naming the JSON of its text, and a path that
+  would name both a declared field and JSON under a root is refused.
+
+`urd profile check --source <name>` checks these against one source
+before any request. This version checks logical names but does not apply
+them to a fetch yet: `timeline` refuses such a profile.
+
 ## Service values
 
 Some questions are about what changed rather than about one entity: which
@@ -429,6 +456,7 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
 | `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
 | `service_values` | list of paths | empty | Fields whose values the services section shows per service; each written as it is in `allow` or `[categories]`, without `*` or `[]` (see "Service values") |
+| `field_names` | `"logical"` | the collector's names | Structured fields go by the names a source declares in `[fields]` (see "Logical field names") |
 | `[types]` | group = `"int"`, `"decimal"`, `"text"` or `{ category = "name" }` | none | How a group's value may reach output (see "Group values in output") |
 
 ### `[entity]`
@@ -580,6 +608,9 @@ This is where outside users come in, so it gets its own tooling:
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
     primitives").
+  - `--source <name>`: a profile with `field_names = "logical"` is also
+    checked against that source of the config directory (see "Logical
+    field names"); a profile without it passes this part as it is.
 - `urd profile test [--config-dir <dir>] <dir> [--update]`: a golden test.
   The directory holds `profile.toml`, `fixture.jsonl` (normalized messages,
   the file source's `jsonl` format) and `expected.txt`; the profile is named

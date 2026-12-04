@@ -383,3 +383,59 @@ fn two_sources_cannot_share_environment_variables() {
         ]
     );
 }
+
+#[test]
+fn logical_fields_give_each_value_one_name() {
+    let fields = |declared: &str| problems(&format!("{LOGS}\n[source.logs-qa.fields]\n{declared}"));
+    let ok = fields(
+        "\"k8s.pod.name\" = { read = \"kubernetes_pod_name\", search = { field = \"kubernetes_pod_name\" } }\n\
+         \"k8s.node.name\" = { read = \"kubernetes.host\", search = { text = true } }\n\
+         \"app.version\" = { read = \"version\" }\n",
+    );
+    assert!(ok.is_empty(), "{ok:?}");
+    let source: HttpSource = match sources_from_toml(&format!(
+        "{LOGS}\n[source.logs-qa.fields]\n\"k8s.pod.name\" = {{ read = \"pod\", search = {{ text = true }} }}\n"
+    ))
+    .unwrap()
+    .remove("logs-qa")
+    {
+        Some(Source::Http(http)) => *http,
+        _ => panic!("an http source"),
+    };
+    assert_eq!(
+        source.fields["k8s.pod.name"].search,
+        Some(FieldSearch::Text)
+    );
+    assert_eq!(
+        fields("a = { read = \"x\" }\n\"a.b\" = { read = \"y\" }\n"),
+        ["source logs-qa: logical field a.b lies inside a; a value has one name"]
+    );
+    assert_eq!(
+        fields("a = { read = \"x\" }\nb = { read = \"x\" }\n"),
+        ["source logs-qa: logical fields a and b both read x; a value has one name"]
+    );
+    assert_eq!(
+        fields("a = { read = \"x.y\" }\nb = { read = \"x\" }\n"),
+        ["source logs-qa: logical fields a and b read x and x.y inside it; a value has one name"]
+    );
+    let bad_path = fields("a = { read = \"x OR y\" }\n");
+    assert!(
+        bad_path[0].starts_with("source logs-qa: fields.\"a\".read: field 'x OR y' must be"),
+        "{bad_path:?}"
+    );
+    let one_form = "search is { field = \"<backend field>\" } or { text = true }, one of them";
+    for (search, expected) in [
+        ("{ field = \"x\", text = true }", one_form),
+        (
+            "{ text = false }",
+            "search.text must be true; a field only read takes no search",
+        ),
+        ("{ }", one_form),
+    ] {
+        let found = fields(&format!("a = {{ read = \"x\", search = {search} }}\n"));
+        assert!(
+            found.len() == 1 && found[0].contains(expected),
+            "{search}: {found:?}"
+        );
+    }
+}

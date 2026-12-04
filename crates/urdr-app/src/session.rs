@@ -821,6 +821,11 @@ impl App {
             .ok_or_else(|| AppError::UnknownProfile {
                 known: catalog.profiles.keys().cloned().collect(),
             })?;
+        if profile.field_names.is_some() {
+            return Err(AppError::LogicalNotApplied {
+                profile: name.clone(),
+            });
+        }
         let (source_name, source) =
             catalog
                 .sources

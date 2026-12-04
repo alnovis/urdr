@@ -561,6 +561,23 @@ fn show_names_the_way_a_source_reads_its_answer() {
 }
 
 #[test]
+fn show_names_each_logical_field_with_where_it_comes_from() {
+    let catalog = catalog_of(&http_source(
+        8080,
+        "fields.\"k8s.pod.name\" = { read = \"kubernetes_pod_name\", search = { text = true } }\n\
+         fields.\"app.version\" = { read = \"version\" }",
+    ));
+    let shown = show(&catalog, "remote").unwrap();
+    assert!(
+        shown.contains(
+            "  field app.version: read version (source), search none (default)\n  \
+             field k8s.pod.name: read kubernetes_pod_name (source), search text (source)\n"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
 fn show_names_a_set_of_credentials_and_its_secrets() {
     let catalog = catalog_of(&http_source(
         8080,

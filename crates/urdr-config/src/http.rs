@@ -90,6 +90,53 @@ pub struct HttpSource {
     /// A condition every message of the source meets, such as the
     /// environment on a shared backend.
     pub filter: Option<Filter>,
+    /// Logical fields by name: where the source reads each and how the
+    /// backend searches it, for profiles with `field_names = "logical"`.
+    #[serde(default)]
+    pub fields: BTreeMap<String, LogicalField>,
+}
+
+/// A logical field of a source (sources.md, "Logical fields").
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LogicalField {
+    /// The path of the value in a message's fields, after `map` or
+    /// `[mapping]`.
+    pub read: String,
+    /// How the backend looks for a value of the field; a field only read
+    /// needs none.
+    pub search: Option<FieldSearch>,
+}
+
+/// `search = { field = "<backend field>" }` or `search = { text = true }`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldSearch {
+    /// A field term of the query language.
+    Field(String),
+    /// The value looked for in the text, then checked exactly on the field.
+    Text,
+}
+
+impl<'de> Deserialize<'de> for FieldSearch {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Given {
+            field: Option<String>,
+            text: Option<bool>,
+        }
+        let given = Given::deserialize(deserializer)?;
+        match (given.field, given.text) {
+            (Some(field), None) => Ok(FieldSearch::Field(field)),
+            (None, Some(true)) => Ok(FieldSearch::Text),
+            (None, Some(false)) => Err(serde::de::Error::custom(
+                "search.text must be true; a field only read takes no search",
+            )),
+            _ => Err(serde::de::Error::custom(
+                "search is { field = \"<backend field>\" } or { text = true }, one of them",
+            )),
+        }
+    }
 }
 
 /// How one record becomes a message (sources.md, "Mapping"): for each part
@@ -484,6 +531,7 @@ impl HttpSource {
                 ));
             }
         }
+        self.check_fields(&at, problems);
         let scheme = self.url.split_once("://").map(|(s, _)| s);
         let private_network = self.transport == Transport::PrivateNetwork;
         match scheme {
@@ -686,6 +734,65 @@ impl HttpSource {
                 ));
             }
         }
+    }
+}
+
+impl HttpSource {
+    /// Names and paths of the logical fields, and that each value has one
+    /// name: no logical name inside another, no read path inside another.
+    fn check_fields(&self, at: &str, problems: &mut Vec<String>) {
+        for (name, field) in &self.fields {
+            let here = format!("{at}: fields.\"{name}\"");
+            crate::profile::field_path(&here, name, problems);
+            crate::profile::field_path(&format!("{here}.read"), &field.read, problems);
+            if let Some(FieldSearch::Field(backend)) = &field.search {
+                crate::profile::field_path(&format!("{here}.search"), backend, problems);
+            }
+        }
+        let names: Vec<&str> = self.fields.keys().map(String::as_str).collect();
+        let reads: Vec<(&str, &str)> = self
+            .fields
+            .iter()
+            .map(|(name, field)| (field.read.as_str(), name.as_str()))
+            .collect();
+        for (i, outer) in names.iter().enumerate() {
+            for inner in &names[i + 1..] {
+                if let Some((parent, child)) = nested(outer, inner) {
+                    problems.push(format!(
+                        "{at}: logical field {child} lies inside {parent}; a value has one name"
+                    ));
+                }
+            }
+        }
+        for (i, (read, name)) in reads.iter().enumerate() {
+            for (other, other_name) in &reads[i + 1..] {
+                if read == other {
+                    problems.push(format!(
+                        "{at}: logical fields {name} and {other_name} both read {read}; a value has one name"
+                    ));
+                } else if let Some((parent, child)) = nested(read, other) {
+                    problems.push(format!(
+                        "{at}: logical fields {name} and {other_name} read {parent} and {child} inside it; a value has one name"
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// The two dotted paths as (parent, child) when one lies inside the other.
+fn nested<'a>(a: &'a str, b: &'a str) -> Option<(&'a str, &'a str)> {
+    let inside = |parent: &str, child: &str| {
+        child
+            .strip_prefix(parent)
+            .is_some_and(|rest| rest.starts_with('.'))
+    };
+    if inside(a, b) {
+        Some((a, b))
+    } else if inside(b, a) {
+        Some((b, a))
+    } else {
+        None
     }
 }
 

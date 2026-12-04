@@ -156,6 +156,24 @@ fn a_filter_is_one_of_the_profile_with_a_value_of_its_type() {
 }
 
 #[test]
+fn a_profile_with_logical_field_names_is_refused_before_a_fetch() {
+    run(async {
+        let store = store();
+        assert!(store.contains("\nkey = "));
+        let app = file_app(&store.replacen("\nkey = ", "\nfield_names = \"logical\"\nkey = ", 1));
+        let refused = app
+            .timeline(&request("app", None))
+            .await
+            .unwrap_err()
+            .text();
+        assert_eq!(
+            refused.as_str(),
+            "profile store uses field_names = \"logical\", which this version checks (urd profile check --source) but does not apply to a fetch yet; it is refused rather than searched by the collector's names"
+        );
+    });
+}
+
+#[test]
 fn a_narrowed_fetch_asks_for_the_pattern_and_names_what_it_drops() {
     run(async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

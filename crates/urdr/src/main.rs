@@ -222,6 +222,10 @@ enum ProfileCommand {
         /// Exit with 1 on warnings too.
         #[arg(long)]
         deny_warnings: bool,
+        /// Also check the profile's logical field names against this
+        /// source's [fields] (field_names = "logical").
+        #[arg(long)]
+        source: Option<String>,
     },
     /// Run the profile in a directory over its synthetic fixture and compare
     /// with the expected output (profile.toml, fixture.jsonl, expected.txt).
@@ -280,8 +284,9 @@ fn main() -> ExitCode {
                 ProfileCommand::Check {
                     file,
                     deny_warnings,
+                    source,
                 },
-        } => profile_check(dir, &file, deny_warnings),
+        } => profile_check(dir, &file, deny_warnings, source.as_deref()),
         Command::Profile {
             command: ProfileCommand::Test { dir: test, update },
         } => profile_test(dir, &test, update),
@@ -851,7 +856,12 @@ fn load_config(
 
 /// 0 when valid, 1 with every problem on its own line (and on warnings
 /// with `--deny-warnings`), 2 when a file cannot be read.
-fn profile_check(dir: Option<&Path>, file: &Path, deny_warnings: bool) -> ExitCode {
+fn profile_check(
+    dir: Option<&Path>,
+    file: &Path,
+    deny_warnings: bool,
+    source: Option<&str>,
+) -> ExitCode {
     let shown = file.display();
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -879,6 +889,29 @@ fn profile_check(dir: Option<&Path>, file: &Path, deny_warnings: bool) -> ExitCo
     };
     if let Some(profile) = &profile {
         link_targets(dir, file, profile, &mut problems, &mut warnings);
+    }
+    if let (Some(profile), Some(source)) = (&profile, source) {
+        let dir = match config_dir(dir) {
+            Ok(dir) => dir,
+            Err(code) => return code,
+        };
+        match Catalog::load_sources(&dir, &urdr_app::presets()) {
+            Err(found) => problems.extend(found),
+            Ok(catalog) => match catalog.sources.get(source) {
+                None => {
+                    let known: Vec<&str> = catalog.sources.keys().map(|k| k.as_str()).collect();
+                    problems.push(format!(
+                        "--source: unknown source {source}; sources: {}",
+                        known.join(", ")
+                    ));
+                }
+                Some(config) => problems.extend(
+                    urdr_config::logical::check(profile, source, config)
+                        .into_iter()
+                        .map(|p| format!("{shown}: {p}")),
+                ),
+            },
+        }
     }
     if let (Some(config), Some(profile)) = (&config, &profile) {
         let checked = check::check(config, profile);

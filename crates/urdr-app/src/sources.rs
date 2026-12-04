@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::catalog::Catalog;
 use urdr_config::http::{
-    Auth, Filter, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit, TlsVerify,
-    Transport, private,
+    Auth, FieldSearch, Filter, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit,
+    TlsVerify, Transport, private,
 };
 use urdr_config::profile::Profile;
 use urdr_config::source::{
@@ -206,6 +206,19 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                     "  filter field {} ({})",
                     filter.field,
                     at("filter")
+                ));
+            }
+            for (logical, field) in &config.fields {
+                let search = match &field.search {
+                    None => "none".to_string(),
+                    Some(FieldSearch::Field(backend)) => format!("field {backend}"),
+                    Some(FieldSearch::Text) => "text".to_string(),
+                };
+                lines.line(format!(
+                    "  field {logical}: read {} ({}), search {search} ({})",
+                    field.read,
+                    under(&["fields", logical, "read"]),
+                    under(&["fields", logical, "search"])
                 ));
             }
             lines.line(format!(

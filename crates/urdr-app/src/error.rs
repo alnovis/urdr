@@ -40,6 +40,11 @@ pub enum AppError {
     KeyNotLocal {
         profile: ConfigText,
     },
+    /// A profile with `field_names = "logical"`, which this version checks
+    /// but does not apply to a fetch yet.
+    LogicalNotApplied {
+        profile: ConfigText,
+    },
     /// A sensitive key on the command line, where it stays in the shell
     /// history and shows in `ps`.
     KeyOnCommandLine {
@@ -237,6 +242,11 @@ impl AppError {
                 SafeText::from(profile.clone()),
                 ": ",
                 SafeText::from(format.clone())
+            ),
+            AppError::LogicalNotApplied { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " uses field_names = \"logical\", which this version checks (urd profile check --source) but does not apply to a fetch yet; it is refused rather than searched by the collector's names"
             ),
             AppError::KeyNotLocal { profile } => safe_format!(
                 "profile ",

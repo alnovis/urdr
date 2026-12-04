@@ -462,6 +462,60 @@ takes the inherited `map` away and keeps an inherited `[mapping]`; a
 A layer that sets `map` together with either of the others is refused with
 its name (`source qa: its own table sets map with records or [mapping]`).
 
+#### Logical fields
+
+A source normalizes four parts of a record: time, service, level and text.
+Every other field reaches a profile under the name its collector gave it,
+so a profile written for one layout finds nothing on another: a search by
+`kubernetes_pod_name` on a backend that keeps `kubernetes.pod_name` returns
+no messages, and that reads as an answer. `[fields]` gives such fields
+names of their own, which a profile with `field_names = "logical"` uses
+(profiles.md, "Logical field names"):
+
+```toml
+# A backend that keeps Kubernetes metadata as flat fields
+[source.apps.fields]
+"k8s.pod.name" = { read = "kubernetes_pod_name", search = { field = "kubernetes_pod_name" } }
+"app.version" = { read = "kubernetes_labels_version" }
+
+# One that keeps it as JSON in the line, which map parses into fields
+[source.lines.fields]
+"k8s.pod.name" = { read = "kubernetes.pod_name", search = { text = true } }
+```
+
+- `read`: the path of the value in the message's fields, after `map` or
+  `[mapping]`.
+- `search`: how the backend looks for a value of the field, needed only
+  for a field a fetch selects by (the profile's `search`,
+  `row.filter_search`, `expand`). `{ field = "<backend field>" }` is a
+  field term of a `lucene` query; `{ text = true }` looks for the value in
+  the text, with `lucene` or `logql`, and the field is then checked exactly
+  on every message returned. The text search finds the value only as the
+  backend's line writes it: an escaped character in the raw line can hide
+  a value the parsed field holds, and the exact check removes what is too
+  much, never restores what is missed.
+- A value has one name: two logical names that read one path, a path read
+  inside another one read, or a logical name inside another are refused.
+
+Through presets, `read` and `search` merge like other keys, but `search`
+is one value: a layer that sets `{ text = true }` replaces a `{ field }`
+below whole, and a table with both forms, or `text = false`, is refused.
+`urd sources NAME --show` names both with their origin.
+
+`urd profile check --source <name> <file>` checks a profile with
+`field_names = "logical"` against one source before any request: a field
+a fetch selects by must be declared with a search the source can send
+(`{ field }` needs `query = "lucene"` and `{query}` in the request,
+`{ text = true }` a `lucene` or `logql` query with `{query}`); a path of
+`allow`, `[categories]`, `service_values` or a rule's `fields.<group>`
+must name a declared field whole, without `*` or `[]`, or JSON in the text
+under a root; a path that would name both is refused. A file source has
+no `[fields]`.
+
+This version checks logical names but does not apply them to a fetch
+yet: `timeline` refuses a profile with `field_names = "logical"` instead
+of searching by the collector's names.
+
 #### Notices
 
 What a fetch did that changes how to read the result goes into the header,

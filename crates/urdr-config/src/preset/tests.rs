@@ -328,6 +328,33 @@ fn both_ways_in_one_layer_are_refused_by_name() {
 }
 
 #[test]
+fn a_logical_field_takes_its_search_whole_from_one_layer() {
+    let presets = presets()
+        .with_user(&[(
+            "team",
+            "preset = \"backend\"\n\
+             [fields.\"k8s.pod.name\"]\nread = \"kubernetes_pod_name\"\n\
+             search = { field = \"kubernetes_pod_name\" }\n",
+        )])
+        .unwrap();
+    let text = "[source.logs]\npreset = \"team\"\nbase = \"https://logs.example\"\n\
+                [source.logs.fields.\"k8s.pod.name\"]\nsearch = { text = true }\n";
+    let (http, origins) = match crate::source::sources_with_origins(text, &presets)
+        .unwrap()
+        .remove("logs")
+    {
+        Some((Source::Http(http), origins)) => (*http, origins),
+        _ => panic!("an http source"),
+    };
+    let field = &http.fields["k8s.pod.name"];
+    assert_eq!(field.read, "kubernetes_pod_name");
+    assert_eq!(field.search, Some(crate::http::FieldSearch::Text));
+    let at = |part: &str| origins.of(&["fields", "k8s.pod.name", part]);
+    assert_eq!(at("search"), Origin::Source(None));
+    assert_eq!(at("read"), Origin::Preset("team".into()));
+}
+
+#[test]
 fn a_source_without_a_preset_is_read_as_written() {
     let text = "[source.logs]\ntype = \"file\"\npath = \"a.jsonl\"\nformat = \"jsonl\"\n";
     let sources = sources_with_presets(text, &presets()).unwrap();

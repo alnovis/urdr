@@ -112,6 +112,59 @@ fn the_default_config_is_found_in_the_config_directory() {
 }
 
 #[test]
+fn a_logical_profile_is_checked_against_the_source_named() {
+    let dir = config_dir("logical", "");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::write(
+        dir.join("sources/apps.toml"),
+        "[source.apps]\ntype = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\n\
+         map = \".hits[]\"\nrequest = { path = \"/search\", params = { q = \"{query}\" } }\n\
+         [source.apps.fields]\n\"app.name\" = { read = \"application\", search = { field = \"application\" } }\n",
+    )
+    .unwrap();
+    let profile = |field: &str| {
+        file(
+            &format!("logical-{field}.toml"),
+            &format!(
+                "description = \"activity of a service\"\nkey = '^[a-z-]+$'\n\
+                 example = \"order-api\"\nfield_names = \"logical\"\n\
+                 search = [{{ field = \"{field}\", equals = \"{{key}}\" }}]\n"
+            ),
+        )
+    };
+    let check = |path: &PathBuf, source: &str| {
+        urd(&[
+            "profile",
+            "check",
+            "--config-dir",
+            dir.to_str().unwrap(),
+            "--source",
+            source,
+            path.to_str().unwrap(),
+        ])
+    };
+    let good = profile("app.name");
+    let out = check(&good, "apps");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let wrong = profile("application");
+    let out = check(&wrong, "apps");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).ends_with(
+            ": search 1: application is not a logical field of source apps; declare [fields.\"application\"] there\n"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
+    let out = check(&good, "nope");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr),
+        "--source: unknown source nope; sources: apps\n"
+    );
+}
+
+#[test]
 fn a_missing_link_target_fails_inside_the_catalog_and_warns_outside() {
     let dir = config_dir("links", "");
     std::fs::create_dir_all(dir.join("profiles")).unwrap();

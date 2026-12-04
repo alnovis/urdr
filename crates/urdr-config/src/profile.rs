@@ -64,6 +64,15 @@ pub struct Profile {
     /// Names of JSON inside the text of a service's messages, for paths.
     #[serde(default, rename = "json_root")]
     pub json_roots: Vec<JsonRoot>,
+    /// `"logical"`: structured fields go by the names a source declares in
+    /// `[fields]`, not by the collector's.
+    pub field_names: Option<FieldNames>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldNames {
+    Logical,
 }
 
 #[derive(Debug, Clone, Deserialize)]

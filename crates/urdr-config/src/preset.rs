@@ -339,7 +339,8 @@ fn mark(
 
 /// `over` merged into `base`: tables by key, anything else replaced. A
 /// node `over` sets is marked `kind`; a node it replaces takes what was
-/// under it along.
+/// under it along. The `search` of a logical field is one value: a layer
+/// switches `{ field }` and `{ text }` with one line.
 fn merge(
     base: &mut toml::Table,
     over: toml::Table,
@@ -350,8 +351,9 @@ fn merge(
     for (key, value) in over {
         path.push(key.clone());
         nodes.insert(path.clone(), kind.clone());
+        let whole = path.len() == 3 && path[0] == "fields" && path[2] == "search";
         match (base.get_mut(&key), value) {
-            (Some(toml::Value::Table(inner)), toml::Value::Table(value)) => {
+            (Some(toml::Value::Table(inner)), toml::Value::Table(value)) if !whole => {
                 merge(inner, value, kind, path, nodes);
             }
             (_, value) => {
