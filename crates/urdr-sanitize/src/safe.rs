@@ -97,10 +97,7 @@ impl SafeText {
     /// profile's regex, so it is printed as is (obfuscation.md, "The
     /// requested key").
     pub fn checked_key(key: &NormText, format: &Regex) -> Option<Self> {
-        format
-            .find(key)
-            .is_some_and(|m| m.start() == 0 && m.end() == key.len())
-            .then(|| Self(key.to_string()))
+        is_key(key, format).then(|| Self(key.to_string()))
     }
 
     /// A time in UTC by a format written in the program.
@@ -143,6 +140,13 @@ impl SafeText {
         }
         Self(out)
     }
+}
+
+/// Whether `text` is the whole of a match of a profile's key format.
+pub fn is_key(text: &str, format: &Regex) -> bool {
+    format
+        .find(text)
+        .is_some_and(|m| m.start() == 0 && m.end() == text.len())
 }
 
 impl fmt::Display for SafeText {

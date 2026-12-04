@@ -16,7 +16,7 @@ use urdr_model::raw::{FieldRef, Gap, Origin, Raw};
 use urdr_model::report::{Link, Report};
 
 use crate::detect::Piece;
-use crate::safe::SafeText;
+use crate::safe::{SafeText, is_key};
 use crate::sanitize::Sanitizer;
 use crate::sanitize::{FieldDecision, Protection};
 use crate::token::Token;
@@ -175,15 +175,16 @@ impl<R: FnMut(&FieldRef) -> Option<FieldDecision>> Decisions<R> {
         wanted.map_or(Verdict::Open, Verdict::Token)
     }
 
-    /// What a token of a value is made of: the card's text of the field
-    /// when the value is that field whole, read by the value shown itself
-    /// (`own`); else the value as it is, a part a `match` or `each` cut, or
-    /// a value of the text standing for rows that read fields.
-    fn shown(&mut self, own: Option<&FieldRef>, text: &NormText) -> NormText {
+    /// What a token of a value is made of: the card's text of the field,
+    /// exactly as the card passes it on, when the value is that field
+    /// whole, read by the value shown itself (`own`); else the value as it
+    /// is, a part a `match` or `each` cut, or a value of the text standing
+    /// for rows that read fields.
+    fn shown(&mut self, own: Option<&FieldRef>, text: &NormText) -> String {
         let whole = own.and_then(|own| self.decision(own)?.whole.as_ref());
         match whole {
-            Some(whole) if whole.read.as_str() == text.as_str() => NormText::new(&whole.card),
-            _ => text.clone(),
+            Some(whole) if whole.read.as_str() == text.as_str() => whole.card.clone(),
+            _ => text.to_string(),
         }
     }
 }
@@ -232,8 +233,8 @@ impl Sanitizer<'_> {
             // same category, made of what the card's token is; that value
             // is the one its key format checks too.
             let target = self.links.get(link.profile.as_str());
-            let key = match verdict {
-                Verdict::Open => Some(link.value.text.clone()),
+            let shown = match verdict {
+                Verdict::Open => Some(link.value.text.to_string()),
                 Verdict::Token(category)
                     if target.and_then(|t| t.category.as_deref()) == Some(category.as_str()) =>
                 {
@@ -245,7 +246,8 @@ impl Sanitizer<'_> {
                 }
                 Verdict::Token(_) | Verdict::Hidden => None,
             };
-            let value = key.and_then(|key| self.link_value(link.profile.as_str(), &key));
+            let value = shown
+                .and_then(|shown| self.link_value(link.profile.as_str(), &link.value.text, &shown));
             match value {
                 Some(value) => report.links.push(Link {
                     profile: SafeText::from(link.profile),
@@ -259,19 +261,22 @@ impl Sanitizer<'_> {
     }
 
     /// A link's value as a key of its target profile: as written when the
-    /// target's key format takes all of it, a token when the target has a
-    /// `key_category`; none when it is not a key there or the target is not
-    /// configured.
-    fn link_value(&self, profile: &str, text: &NormText) -> Option<SafeValue> {
+    /// target's key format takes all of it, a token of `shown` when the
+    /// target has a `key_category` and its format takes all of `shown`,
+    /// the very string the token is made of; none when it is not a key
+    /// there or the target is not configured.
+    fn link_value(&self, profile: &str, text: &NormText, shown: &str) -> Option<SafeValue> {
         let target = self.links.get(profile)?;
-        let key = SafeText::checked_key(text, &target.key)?;
         Some(match &target.category {
             Some(category) => {
-                let canonical = self.detectors.canonical_for(category, text);
+                if !is_key(shown, &target.key) {
+                    return None;
+                }
+                let canonical = self.detectors.canonical_for(category, shown);
                 SafeValue::Token(self.tokens.token(category, &canonical))
             }
             None => SafeValue::Text {
-                pieces: vec![Piece::Text(key)],
+                pieces: vec![Piece::Text(SafeText::checked_key(text, &target.key)?)],
                 quoted: false,
                 cut: false,
             },
@@ -337,7 +342,7 @@ impl Sanitizer<'_> {
     }
 
     /// A token of `category`, or `<key>` when the value is the key asked for.
-    fn token(&self, category: &str, text: &NormText) -> SafeValue {
+    fn token(&self, category: &str, text: &str) -> SafeValue {
         let canonical = self.detectors.canonical_for(category, text);
         let is_key = self
             .key

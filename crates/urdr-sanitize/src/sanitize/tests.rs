@@ -993,6 +993,93 @@ mod protection {
     }
 
     #[test]
+    fn a_joined_value_goes_to_the_token_as_the_card_passes_it() {
+        use urdr_model::raw::{Origin, Raw};
+        use urdr_model::report::{Header, Report, Row};
+        use urdr_model::tree::Layer;
+
+        let config = Config::from_toml("[categories]\n\"code\" = \"opaque\"\n").unwrap();
+        let profile =
+            Profile::from_toml(&format!("{HEAD}[types]\ncode = \"text\"\n{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, None).unwrap();
+        // Text and a decoded part starting with a combining accent: the
+        // card's text is the parts as they are, which normalizing again
+        // would change at the seam.
+        let join = Tree::Join(vec![
+            Tree::Text(NormText::new("cafe")),
+            Tree::Decoded {
+                layer: Layer::Url,
+                original: NormText::new("%CC%81"),
+                decoded: Box::new(Tree::Text(NormText::new("\u{301}"))),
+            },
+        ]);
+        let fields = Tree::Object(vec![(NormText::new("code"), join)]);
+        let text = tree::text(&NormText::new("x")).tree;
+        let message = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: "x".into(),
+            fields: Default::default(),
+        };
+        let read = FieldRef {
+            message: identify(vec![message.clone()])[0].0,
+            path: "code".into(),
+            in_text: false,
+        };
+        let whole = sanitizer
+            .field_decision(&fields, &text, &read, None)
+            .unwrap()
+            .whole
+            .unwrap();
+        assert_eq!(whole.card, "cafe\u{301}");
+        assert_ne!(NormText::new(&whole.card).as_str(), whole.card);
+        // The card's token and the report's are one.
+        let card = sanitizer.message(&message, &text, &fields, None);
+        let Some(SafeNode::Object { entries, .. }) = card.fields else {
+            panic!("fields");
+        };
+        let SafeNode::Token(in_card) = &entries[0].1 else {
+            panic!("a token: {:?}", entries[0].1);
+        };
+        let value = Raw {
+            text: whole.read.clone(),
+            origin: Origin::Field {
+                group: "code".into(),
+                reads: vec![read.clone()],
+                own: Some(read.clone()),
+            },
+        };
+        let report = Report {
+            header: Header {
+                messages: 1,
+                cut: 0,
+            },
+            columns: Vec::new(),
+            rows: vec![Row {
+                values: [("code".to_string(), value)].into_iter().collect(),
+                start: "2026-11-29T10:00:00Z".parse().unwrap(),
+                messages: Vec::new(),
+                events: Vec::new(),
+                cells: Vec::new(),
+            }],
+            unattached: Vec::new(),
+            findings: Vec::new(),
+            links: Vec::new(),
+            services: Vec::new(),
+        };
+        let safe = sanitizer.report(report, |read| {
+            sanitizer.field_decision(&fields, &text, read, None)
+        });
+        assert_eq!(
+            safe.report.rows[0].values["code"],
+            crate::report::SafeValue::Token(in_card.clone())
+        );
+    }
+
+    #[test]
     fn a_node_found_but_not_read_as_a_value_has_no_protection() {
         let record = json!({"order": {"id": null, "ref": "R-1"}});
         assert_eq!(field("", record.clone(), "order.id"), None);
