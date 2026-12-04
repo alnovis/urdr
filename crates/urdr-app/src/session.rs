@@ -1744,14 +1744,13 @@ async fn expand_fetch(
     key: &NormText,
     filter: Option<RowFilter>,
     expand: &urdr_config::profile::Expand,
-    first: Page,
+    mut first: Page,
 ) -> Result<(Page, Option<HashSet<InternalId>>, Expanded), AppError> {
     let expansion = {
         let (shared, name, key) = (Arc::clone(shared), profile_name.clone(), key.to_string());
         // In the order the final pass sorts them.
-        let mut records = first.records.clone();
-        pipeline::sort(&mut records);
-        let sorted = pipeline::pairs(&records);
+        pipeline::sort(&mut first.records);
+        let sorted = pipeline::pairs(&first.records);
         tokio::task::spawn_blocking(move || {
             let profile = shared
                 .catalog
