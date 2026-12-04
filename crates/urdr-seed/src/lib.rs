@@ -1,6 +1,7 @@
-//! Fixtures into log engines: the one copy of the push format, shared by
-//! the engine tests (`urdr-source/tests/engines.rs`, `urdr-app/tests/
-//! loki_golden.rs`) and `cargo xtask seed-loki`. Not published.
+//! Fixtures into log engines: the one copy of the Loki push and of
+//! Graylog's GELF input and send, shared by the engine tests
+//! (`urdr-source/tests/engines.rs`, `urdr-app/tests/loki_golden.rs`) and
+//! `cargo xtask seed-loki`. Times come from the caller. Not published.
 
 use jiff::{SignedDuration, Timestamp};
 use serde::Deserialize;
@@ -85,6 +86,130 @@ pub async fn loki_push(
     }
     let body = response.text().await.unwrap_or_default();
     Err(format!("push to {url}: {status}: {body}"))
+}
+
+/// A Graylog API request with basic auth and the header its API wants.
+fn graylog(
+    request: reqwest::RequestBuilder,
+    (user, password): (&str, &str),
+    body: Option<Value>,
+) -> reqwest::RequestBuilder {
+    let request = request
+        .basic_auth(user, Some(password))
+        .header("X-Requested-By", "urdr-seed");
+    match body {
+        Some(body) => request
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        None => request,
+    }
+}
+
+/// The answer's JSON (null when it is not JSON), or the engine's words on
+/// any status but success.
+async fn answer(request: reqwest::RequestBuilder, what: &str) -> Result<Value, String> {
+    let response = request.send().await.map_err(|e| format!("{what}: {e}"))?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("{what}: {status}: {body}"));
+    }
+    Ok(serde_json::from_str(&body).unwrap_or(Value::Null))
+}
+
+/// A global GELF HTTP input titled `title` on port 12201 of Graylog's API
+/// at `url`, made unless one with that title is there. Graylog fails to
+/// bind a second input on the port, so callers running in parallel make
+/// it one at a time.
+pub async fn graylog_input(
+    client: &reqwest::Client,
+    url: &str,
+    auth: (&str, &str),
+    title: &str,
+) -> Result<(), String> {
+    let inputs = answer(
+        graylog(client.get(format!("{url}/api/system/inputs")), auth, None),
+        "inputs",
+    )
+    .await?;
+    let present = inputs["inputs"]
+        .as_array()
+        .is_some_and(|all| all.iter().any(|i| i["title"] == title));
+    if present {
+        return Ok(());
+    }
+    let input = json!({
+        "title": title,
+        "type": "org.graylog2.inputs.gelf.http.GELFHttpInput",
+        "global": true,
+        "configuration": {
+            "bind_address": "0.0.0.0",
+            "port": 12201,
+            "recv_buffer_size": 1048576,
+            "number_worker_threads": 2,
+            "enable_cors": true,
+            "max_chunk_size": 65536,
+            "idle_writer_timeout": 60,
+            "decompress_size_limit": 8388608,
+            "tls_enable": false,
+        },
+    });
+    let made = graylog(
+        client.post(format!("{url}/api/system/inputs")),
+        auth,
+        Some(input),
+    );
+    answer(made, "make the input").await.map(|_| ())
+}
+
+/// The GELF level of a level name.
+fn syslog(level: &str) -> u8 {
+    match level {
+        "error" => 3,
+        "warn" => 4,
+        _ => 6,
+    }
+}
+
+/// `lines` sent to the GELF HTTP input at `gelf`, each at its own time,
+/// with `host` as the service and its additional fields (named without
+/// GELF's `_`). The first send waits up to 30 seconds for the input to
+/// start.
+pub async fn graylog_send(
+    client: &reqwest::Client,
+    gelf: &str,
+    lines: &[(Line, serde_json::Map<String, Value>)],
+) -> Result<(), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    for (i, (line, fields)) in lines.iter().enumerate() {
+        let mut message = json!({
+            "version": "1.1",
+            "host": line.service,
+            "short_message": line.text,
+            "timestamp": line.time.as_millisecond() as f64 / 1000.0,
+            "level": syslog(&line.level),
+        });
+        for (name, value) in fields {
+            message[format!("_{name}")] = value.clone();
+        }
+        loop {
+            let send = client
+                .post(format!("{gelf}/gelf"))
+                .header("Content-Type", "application/json")
+                .body(message.to_string())
+                .send()
+                .await;
+            match send {
+                Ok(response) if response.status().is_success() => break,
+                Ok(response) => return Err(format!("gelf: {}", response.status())),
+                Err(_) if i == 0 && std::time::Instant::now() < deadline => {
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                }
+                Err(e) => return Err(format!("gelf: {e}")),
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

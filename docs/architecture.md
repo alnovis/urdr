@@ -178,7 +178,7 @@ its own. Everything else is a module.
 | `urdr-app` | Sessions, handles, cache, limits; the use cases `timeline`, `messages`, `message`, `reveal`, `token`; row links over tokens (`row_links`, its own module); audit log; secret lookup and the master secret over a `Store` trait | all of the above | `rmcp`, `clap` |
 | `urdr-mcp` | Tool definitions and hints, server instructions, mapping of errors to tool results | app | engine, source, sanitize directly |
 | `urdr` | The `urd` binary: CLI, `urd mcp` over stdio, profile author tools, TTY check for `reveal`, key prompt with echo off, the system key store (`keyring`) and `urd secret` | app, mcp, config | -- |
-| `urdr-seed` | Not published. Fixtures into log engines: the one copy of the Loki push format, for the engine tests and `cargo xtask seed-loki`; a crate because both test crates and xtask need it and a test file cannot be shared | -- | any other crate of the workspace |
+| `urdr-seed` | Not published. Fixtures into log engines: the one copy of the Loki push and of the GELF input and send, times given by the caller, for the engine tests and `cargo xtask seed-loki`; a crate because both test crates and xtask need it and a test file cannot be shared | -- | any other crate of the workspace |
 
 v1.x adds `urdr-server`: Streamable HTTP, passkey pages, invites and rate
 limits for the team server, on top of `urdr-app` and `urdr-mcp`.
@@ -351,7 +351,9 @@ Checked in CI, so a review does not have to catch them:
   any edge the crate table forbids, transitive network crates in the engine
   included.
 - **No backend names in the core.** `xtask check-names` fails on `graylog` or
-  `grafana` outside `urdr-source` and `docs/`.
+  `grafana` outside `urdr-source` and `docs/`; code that puts fixtures into
+  engines is listed by path (`urdr-seed`, the app's stand test), so the
+  rest of the app is still checked.
 - `#![forbid(unsafe_code)]` in every crate; `cargo deny` for licences and
   advisories; `clippy -D warnings`.
 

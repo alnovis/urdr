@@ -26,7 +26,8 @@ struct Cli {
 enum Task {
     /// The crate table of docs/architecture.md over cargo metadata.
     CheckDeps,
-    /// No backend names in crates other than urdr-source.
+    /// No backend names outside urdr-source and the code that seeds
+    /// engines with fixtures.
     CheckNames,
     /// The engine against the prototype on one fixture.
     Parity(parity::Args),
@@ -152,7 +153,7 @@ fn main() -> ExitCode {
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
             (
                 "check-names",
-                check_names(&root.join("crates"), "urdr-source").map(|v| report("check-names", &v)),
+                check_names(&root.join("crates"), NAMES_ALLOWED).map(|v| report("check-names", &v)),
             )
         }
         Task::Parity(args) => ("parity", parity::run(&args)),
@@ -165,15 +166,23 @@ fn main() -> ExitCode {
     })
 }
 
+/// The paths under `crates` that may name a backend: the crate that talks
+/// to backends, and test code that puts fixtures into them.
+const NAMES_ALLOWED: &[&str] = &[
+    "urdr-source",
+    "urdr-seed",
+    "urdr-app/src/session/tests/stand.rs",
+];
+
 /// Backend names in the core (acceptance check 3): every file under `crates`
-/// except the crate `allowed`, which is the only one that talks to backends.
-fn check_names(crates: &Path, allowed: &str) -> Result<Vec<String>, String> {
+/// outside the paths `allowed`, each a crate or a file under `crates`.
+fn check_names(crates: &Path, allowed: &[&str]) -> Result<Vec<String>, String> {
     let mut files = Vec::new();
-    for entry in read_dir(crates)? {
-        if entry.file_name() != allowed {
-            collect(&entry.path(), &mut files)?;
-        }
-    }
+    collect(crates, &mut files)?;
+    files.retain(|file| {
+        let path = file.strip_prefix(crates).unwrap_or(file);
+        !allowed.iter().any(|a| path.starts_with(a))
+    });
     files.sort();
     let mut violations = Vec::new();
     for file in files {
@@ -185,7 +194,7 @@ fn check_names(crates: &Path, allowed: &str) -> Result<Vec<String>, String> {
             if lower.contains("graylog") || lower.contains("grafana") {
                 let shown = file.strip_prefix(crates).unwrap_or(&file).display();
                 violations.push(format!(
-                    "crates/{shown}:{}: backend name outside urdr-source",
+                    "crates/{shown}:{}: backend name outside urdr-source and fixture code",
                     number + 1
                 ));
             }
@@ -459,11 +468,17 @@ mod tests {
             "fn a() {}\n// reads GRAFANA frames\n",
         );
         write("urdr-engine/Cargo.toml", "description = \"rules\"\n");
-        let found = check_names(&crates, "urdr-source").unwrap();
+        // One file of a crate is allowed, the file beside it is not.
+        write("urdr-app/src/stand.rs", "// seeds Graylog\n");
+        write("urdr-app/src/standing.rs", "// seeds Graylog\n");
+        let found = check_names(&crates, &["urdr-source", "urdr-app/src/stand.rs"]).unwrap();
         std::fs::remove_dir_all(&crates).unwrap();
         assert_eq!(
             found,
-            ["crates/urdr-engine/src/lib.rs:2: backend name outside urdr-source"]
+            [
+                "crates/urdr-app/src/standing.rs:1: backend name outside urdr-source and fixture code",
+                "crates/urdr-engine/src/lib.rs:2: backend name outside urdr-source and fixture code",
+            ]
         );
     }
 }

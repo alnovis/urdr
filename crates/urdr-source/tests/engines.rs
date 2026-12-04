@@ -626,18 +626,6 @@ const GRAYLOG_ADMIN: &str = "admin";
 const GRAYLOG_PASSWORD: &str = "test-only-graylog";
 const GRAYLOG_INPUT: &str = "urdr-test gelf";
 
-fn graylog(request: reqwest::RequestBuilder, body: Option<Value>) -> reqwest::RequestBuilder {
-    let request = request
-        .basic_auth(GRAYLOG_ADMIN, Some(GRAYLOG_PASSWORD))
-        .header("X-Requested-By", "urdr-test");
-    match body {
-        Some(body) => request
-            .header("Content-Type", "application/json")
-            .body(body.to_string()),
-        None => request,
-    }
-}
-
 /// The Graylog tests run in parallel; one input on the port, not two.
 static GRAYLOG_INPUT_MADE: Mutex<()> = Mutex::new(());
 
@@ -646,54 +634,17 @@ fn graylog_input_once(url: &str) {
     let _one = GRAYLOG_INPUT_MADE
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    block_on(graylog_input(url));
-}
-
-/// The GELF HTTP input on port 12201, made unless it is there.
-async fn graylog_input(url: &str) {
-    let inputs = sent(
-        graylog(http().get(format!("{url}/api/system/inputs")), None),
-        "inputs",
-    )
-    .await;
-    let present = inputs["inputs"]
-        .as_array()
-        .is_some_and(|all| all.iter().any(|i| i["title"] == GRAYLOG_INPUT));
-    if present {
-        return;
-    }
-    let input = json!({
-        "title": GRAYLOG_INPUT,
-        "type": "org.graylog2.inputs.gelf.http.GELFHttpInput",
-        "global": true,
-        "configuration": {
-            "bind_address": "0.0.0.0",
-            "port": 12201,
-            "recv_buffer_size": 1048576,
-            "number_worker_threads": 2,
-            "enable_cors": true,
-            "max_chunk_size": 65536,
-            "idle_writer_timeout": 60,
-            "decompress_size_limit": 8388608,
-            "tls_enable": false,
-        },
-    });
-    let made = graylog(http().post(format!("{url}/api/system/inputs")), Some(input));
-    sent(made, "make the input").await;
-}
-
-/// The GELF level of a level name.
-fn syslog(level: &str) -> u8 {
-    match level {
-        "error" => 3,
-        "warn" => 4,
-        _ => 6,
-    }
+    block_on(urdr_seed::graylog_input(
+        &http(),
+        url,
+        (GRAYLOG_ADMIN, GRAYLOG_PASSWORD),
+        GRAYLOG_INPUT,
+    ))
+    .unwrap_or_else(|e| panic!("{e}"));
 }
 
 /// `lines` sent to the GELF HTTP input with `host` as the service and
-/// `_run`; `extra` adds a field to the line at a position. The first send
-/// waits up to 30 seconds for the input to start. Their times.
+/// `_run`; `extra` adds a field to the line at a position. Their times.
 async fn graylog_send(
     gelf: &str,
     run: &str,
@@ -701,36 +652,28 @@ async fn graylog_send(
     extra: &[(usize, &str, &str)],
 ) -> Vec<Timestamp> {
     let times = times(lines.len());
-    let deadline = Instant::now() + Duration::from_secs(30);
-    for (i, (line, time)) in lines.iter().zip(&times).enumerate() {
-        let mut message = json!({
-            "version": "1.1",
-            "host": line.service,
-            "short_message": line.text,
-            "timestamp": time.as_millisecond() as f64 / 1000.0,
-            "level": syslog(line.level),
-            "_run": run,
-        });
-        for (_, field, value) in extra.iter().filter(|(at, ..)| *at == i) {
-            message[format!("_{field}")] = json!(value);
-        }
-        loop {
-            let send = http()
-                .post(format!("{gelf}/gelf"))
-                .header("Content-Type", "application/json")
-                .body(message.to_string())
-                .send()
-                .await;
-            match send {
-                Ok(response) if response.status().is_success() => break,
-                Ok(response) => panic!("gelf: {}", response.status()),
-                Err(_) if i == 0 && Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(500)).await;
-                }
-                Err(e) => panic!("gelf: {e}"),
+    let sent: Vec<(urdr_seed::Line, serde_json::Map<String, Value>)> = lines
+        .iter()
+        .zip(&times)
+        .enumerate()
+        .map(|(i, (line, time))| {
+            let mut fields = serde_json::Map::new();
+            fields.insert("run".into(), json!(run));
+            for (_, field, value) in extra.iter().filter(|(at, ..)| *at == i) {
+                fields.insert((*field).to_string(), json!(value));
             }
-        }
-    }
+            let line = urdr_seed::Line {
+                time: *time,
+                service: line.service.to_string(),
+                level: line.level.to_string(),
+                text: line.text.clone(),
+            };
+            (line, fields)
+        })
+        .collect();
+    urdr_seed::graylog_send(&http(), gelf, &sent)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
     times
 }
 
