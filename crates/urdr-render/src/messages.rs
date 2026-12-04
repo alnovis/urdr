@@ -16,7 +16,7 @@ pub const CARD: usize = 200;
 /// The most characters of the text of one `message`.
 pub const MESSAGE: usize = 20_000;
 
-fn add_tokens(node: &SafeNode, widths: &mut Widths) {
+pub(crate) fn add_tokens(node: &SafeNode, widths: &mut Widths) {
     match node {
         SafeNode::Object { entries, .. } => {
             for (key, value) in entries {

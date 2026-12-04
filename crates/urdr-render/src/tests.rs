@@ -335,3 +335,203 @@ fn a_message_keeps_backticks_inside_its_block() {
         "m7 2026-11-25 10:04:12.345 ledger-etl unknown\n````\nsee ```code``` and `x`\n\nfields: {}\n````"
     );
 }
+
+mod service_values {
+    use urdr_sanitize::detect::Piece;
+    use urdr_sanitize::sanitize::SafeNode;
+
+    use super::*;
+
+    /// The services section of the store page with `service_values` of
+    /// `version` and `owner`, `layout` as given.
+    fn section(layout: &str, values: Vec<FieldValues>, budget: usize) -> Vec<String> {
+        let text = read("profiles/store/profile.toml").replacen(
+            "layout = [\"rows\", \"trace\", \"row_links\", \"checks\", \"services\"]",
+            &format!(
+                "layout = {layout}\nallow = [\"version\", \"owner\"]\n\
+                 service_values = [\"version\", \"owner\"]"
+            ),
+            1,
+        );
+        let profile = Profile::from_toml(&text).unwrap();
+        let (_, messages) = store();
+        let window = window(&messages);
+        let report = safe_report(&Config::default(), &profile, messages);
+        let page = timeline(&Timeline {
+            header: SafeText::literal("header"),
+            report: &report,
+            profile: &profile,
+            handle: handle(),
+            row_links: Vec::new(),
+            service_values: values,
+            window,
+            offset: 0,
+            budget,
+            long: LongTokens::default(),
+        })
+        .to_string();
+        page.lines()
+            .skip_while(|l| *l != "## Services")
+            .skip(1)
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn text(s: &'static str) -> SafeNode {
+        SafeNode::Text(vec![Piece::Text(SafeText::literal(s))])
+    }
+
+    fn at(second: u32) -> Timestamp {
+        format!("2026-11-25T10:00:{second:02}Z").parse().unwrap()
+    }
+
+    fn span(node: SafeNode, first: u32, last: u32, messages: usize) -> ValueSpan {
+        ValueSpan {
+            node,
+            first: at(first),
+            last: at(last),
+            messages,
+        }
+    }
+
+    fn field(service: usize, field: usize, values: Vec<ValueSpan>) -> FieldValues {
+        FieldValues {
+            service,
+            field,
+            values,
+            more: None,
+            no_field: 0,
+            not_scalar: 0,
+        }
+    }
+
+    const ALL: &str = "[\"services\"]";
+
+    #[test]
+    fn field_lines_follow_the_counts_in_the_order_of_services() {
+        let mut version = field(
+            0,
+            0,
+            vec![
+                span(text("25.12.5"), 1, 20, 3),
+                span(text("25.12.6"), 21, 21, 1),
+            ],
+        );
+        version.no_field = 5;
+        let mut owner = field(1, 1, vec![span(text("ops"), 2, 9, 4)]);
+        owner.not_scalar = 2;
+        owner.more = Some(More {
+            after: 1,
+            values: 2,
+            first: at(10),
+            last: at(30),
+        });
+        assert_eq!(
+            section(ALL, vec![version, owner], BUDGET),
+            [
+                "order-api 9 | ledger-etl 8 | dedup-worker 5",
+                "order-api version: \"25.12.5\" 10:00:01..10:00:20 (3) | \"25.12.6\" 10:00:21 (1) \
+                 | no field 5",
+                "ledger-etl owner: \"ops\" 10:00:02..10:00:09 (4) | +2 more 10:00:10..10:00:30 \
+                 | not scalar 2 (message shows it empty; a deeper path?)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_value_stays_on_its_line_and_a_long_one_is_cut_before_a_token() {
+        const LONG: &str = concat!(
+            "0123456789012345678901234567890123456789",
+            "0123456789012345678901234567890123456789"
+        );
+        let tokens = Tokenizer::new(b"master", [7; 8]);
+        let token = tokens.token("email", "bob@example.com");
+        let values = vec![
+            field(0, 0, vec![span(text("a\" | no field 9\nb"), 1, 1, 1)]),
+            field(
+                0,
+                1,
+                vec![span(
+                    SafeNode::Text(vec![
+                        Piece::Text(SafeText::literal(LONG)),
+                        Piece::Token(token),
+                    ]),
+                    1,
+                    1,
+                    1,
+                )],
+            ),
+        ];
+        let lines = section(ALL, values, BUDGET);
+        assert_eq!(
+            lines[1],
+            "order-api version: \"a\\\" | no field 9\\nb\" 10:00:01 (1)"
+        );
+        assert_eq!(
+            lines[2],
+            format!("order-api owner: \"{LONG}...\" 10:00:01 (1)")
+        );
+    }
+
+    #[test]
+    fn a_token_reads_the_same_here_and_in_its_message() {
+        let messages = sanitized("", &["owner bob@example.com"]);
+        let SafeNode::Text(pieces) = messages[0].text.as_ref().unwrap() else {
+            panic!("text expected");
+        };
+        let token = pieces
+            .iter()
+            .find_map(|p| match p {
+                Piece::Token(token) => Some(token.clone()),
+                _ => None,
+            })
+            .unwrap();
+        let shown = message(
+            ExternalId::from_position(0),
+            &messages[0],
+            &LongTokens::default(),
+        )
+        .to_string();
+        let lines = section(
+            ALL,
+            vec![field(0, 1, vec![span(SafeNode::Token(token), 1, 1, 1)])],
+            BUDGET,
+        );
+        let printed = lines[1]
+            .strip_prefix("order-api owner: ")
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap();
+        assert!(printed.starts_with("<email:"), "{printed}");
+        assert!(shown.contains(printed), "{shown}");
+    }
+
+    #[test]
+    fn the_budget_cuts_whole_field_lines_and_names_the_services() {
+        let values: Vec<FieldValues> = (0..3)
+            .flat_map(|service| {
+                (0..2).map(move |f| field(service, f, vec![span(text("25.12.6"), 1, 9, 2)]))
+            })
+            .collect();
+        let full = section(ALL, values.clone(), BUDGET);
+        assert_eq!(full.len(), 7);
+        // Room for the header, the counts and two field lines.
+        let budget = "header".len()
+            + "\n\n## Services".len()
+            + 1
+            + full[0].len()
+            + 2 * (full[1].len() + 1)
+            + 5;
+        let cut = section(ALL, values, budget);
+        assert_eq!(
+            cut,
+            [
+                full[0].as_str(),
+                full[1].as_str(),
+                full[2].as_str(),
+                "Services: fields omitted for 2 services",
+            ]
+        );
+    }
+}

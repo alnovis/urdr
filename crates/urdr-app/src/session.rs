@@ -1026,7 +1026,7 @@ impl App {
             profile: name.clone(),
         })?
         .with_links(link_targets(&shared.catalog, profile))
-        .with_projections(&profile.service_values);
+        .with_projections(&profile.service_value_paths());
         let mut counts = Counts::default();
         let safe: Vec<SafeMessage> = messages
             .iter()

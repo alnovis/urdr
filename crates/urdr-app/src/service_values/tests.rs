@@ -19,7 +19,7 @@ fn values(extra: &str, messages: &[(u32, usize, &str, Value)]) -> Vec<String> {
     let tokens = Tokenizer::new(b"master", [7; 8]);
     let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, None)
         .unwrap()
-        .with_projections(&profile.service_values);
+        .with_projections(&profile.service_value_paths());
     let safe: Vec<SafeMessage> = messages
         .iter()
         .map(|(second, _, text, fields)| {
@@ -62,7 +62,7 @@ fn show(field: &FieldValues) -> String {
         .collect();
     if let Some(more) = field.more {
         parts.insert(
-            FIRST,
+            more.after,
             format!(
                 "+{} more {}..{}",
                 more.values,

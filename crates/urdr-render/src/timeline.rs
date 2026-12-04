@@ -2,17 +2,20 @@
 //! rows, row links and services in that fixed order, which is also the
 //! order they give way to the budget.
 
+use std::collections::BTreeSet;
+
 use jiff::{SignedDuration, Timestamp};
 use urdr_config::profile::{Check, Format, Profile, Section as Layout};
 use urdr_config::template;
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
-use urdr_sanitize::report::{SafeReport, SafeValue};
+use urdr_sanitize::detect::Piece;
+use urdr_sanitize::report::{SafeReport, SafeValue, TEXT_LIMIT};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::SafeNode;
 use urdr_sanitize::token::{LongTokens, Token, Widths};
 
-use crate::text::{delay, duration, joined, padded, time, value, width};
+use crate::text::{dated, delay, duration, joined, padded, time, value, width};
 
 /// What a `timeline` page shows.
 pub struct Timeline<'a> {
@@ -72,6 +75,8 @@ pub struct ValueSpan {
 /// Values left out, and the time they span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct More {
+    /// How many shown values come before them.
+    pub after: usize,
     pub values: usize,
     pub first: Timestamp,
     pub last: Timestamp,
@@ -89,12 +94,19 @@ struct Section {
     head: usize,
     /// For each line after the head, the row it belongs to.
     rows: Option<Vec<usize>>,
+    /// For each line after the head, the service it belongs to.
+    services: Option<Vec<usize>>,
 }
 
 pub fn timeline(page: &Timeline) -> SafeText {
     let mut widths = widths(page.report, &page.long);
     for link in &page.row_links {
         widths.add(&link.token);
+    }
+    for field in &page.service_values {
+        for value in &field.values {
+            crate::messages::add_tokens(&value.node, &mut widths);
+        }
     }
     let shown =
         |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
@@ -366,6 +378,7 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
         lines,
         head: 0,
         rows: None,
+        services: None,
     }
 }
 
@@ -436,6 +449,7 @@ fn trace(page: &Timeline, widths: &Widths) -> Section {
         lines: table(table_rows),
         head: 1,
         rows: Some(owners),
+        services: None,
     }
 }
 
@@ -538,6 +552,7 @@ fn rows(page: &Timeline, widths: &Widths) -> Section {
         lines,
         head: 1,
         rows: Some(line_rows),
+        services: None,
     }
 }
 
@@ -565,27 +580,136 @@ fn row_links(page: &Timeline, widths: &Widths) -> Section {
         lines,
         head: 0,
         rows: None,
+        services: None,
     }
 }
 
+/// The count of each service on one line, then a line per service and
+/// field of `service_values`, in the same order of services.
 fn services(page: &Timeline, widths: &Widths) -> Section {
     let services = &page.report.report.services;
-    let lines = if services.is_empty() {
-        Vec::new()
-    } else {
-        vec![joined(
+    let mut lines = Vec::new();
+    let mut owners = Vec::new();
+    if !services.is_empty() {
+        lines.push(joined(
             services
                 .iter()
                 .map(|s| safe_format!(value(&s.service, widths), " ", SafeText::from(s.messages))),
             " | ",
-        )]
-    };
+        ));
+        let dated = dated(page.window);
+        for field in &page.service_values {
+            let (Some(service), Some(name)) = (
+                services.get(field.service),
+                page.profile.service_values.get(field.field),
+            ) else {
+                continue;
+            };
+            lines.push(safe_format!(
+                value(&service.service, widths),
+                " ",
+                SafeText::from(name.clone()),
+                ": ",
+                field_values(field, widths, dated)
+            ));
+            owners.push(field.service);
+        }
+    }
+    // With fields, the counts stay as the head of the section.
+    let fields = !owners.is_empty();
     Section {
         title: "Services",
         lines,
-        head: 0,
+        head: usize::from(fields),
         rows: None,
+        services: fields.then_some(owners),
     }
+}
+
+/// `1.2 07:10:02..07:34:20 (120) | ... | no field 3`.
+fn field_values(field: &FieldValues, widths: &Widths, dated: bool) -> SafeText {
+    let mut parts: Vec<SafeText> = field
+        .values
+        .iter()
+        .map(|v| {
+            let span = if v.first == v.last {
+                time(v.first, dated)
+            } else {
+                safe_format!(time(v.first, dated), "..", time(v.last, dated))
+            };
+            safe_format!(
+                shown_value(&v.node, widths),
+                " ",
+                span,
+                " (",
+                SafeText::from(v.messages),
+                ")"
+            )
+        })
+        .collect();
+    if let Some(more) = field.more {
+        parts.insert(
+            more.after.min(parts.len()),
+            safe_format!(
+                "+",
+                SafeText::from(more.values),
+                " more ",
+                time(more.first, dated),
+                "..",
+                time(more.last, dated)
+            ),
+        );
+    }
+    if field.no_field > 0 {
+        parts.push(safe_format!("no field ", SafeText::from(field.no_field)));
+    }
+    if field.not_scalar > 0 {
+        parts.push(safe_format!(
+            "not scalar ",
+            SafeText::from(field.not_scalar),
+            " (message shows it empty; a deeper path?)"
+        ));
+    }
+    joined(parts, " | ")
+}
+
+/// A value on one line: text in quotes with quotes and newlines escaped,
+/// at most `TEXT_LIMIT` visible characters; a token is never cut.
+fn shown_value(node: &SafeNode, widths: &Widths) -> SafeText {
+    let pieces = match node {
+        SafeNode::Text(pieces) => pieces,
+        // Text with decoded payloads: whole, since a cut could split a
+        // token inside it.
+        SafeNode::Join(_) => return quoted(&crate::text::node(node, widths), false),
+        other => return crate::text::node(other, widths),
+    };
+    let mut out = SafeText::default();
+    let mut used = 0;
+    let mut cut = false;
+    for piece in pieces {
+        let part = crate::text::pieces(std::slice::from_ref(piece), widths);
+        let part_width = width(&part);
+        if used + part_width <= TEXT_LIMIT {
+            out.push(&part);
+            used += part_width;
+            continue;
+        }
+        if let Piece::Text(text) = piece {
+            out.push(&text.truncated(TEXT_LIMIT - used));
+        }
+        cut = true;
+        break;
+    }
+    quoted(&out, cut)
+}
+
+fn quoted(text: &SafeText, cut: bool) -> SafeText {
+    let ellipsis = if cut {
+        SafeText::literal("...")
+    } else {
+        SafeText::default()
+    };
+    safe_format!("\"", text.escaped_for_quotes(), ellipsis, "\"")
 }
 
 fn heading(title: &'static str) -> SafeText {
@@ -661,6 +785,27 @@ fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
                     ", offset=",
                     SafeText::from(page.offset + shown_rows),
                     ")"
+                )
+            }
+            // No way on: the values are in the handle's messages.
+            None if section.services.is_some() => {
+                let cut: BTreeSet<usize> = section
+                    .services
+                    .iter()
+                    .flatten()
+                    .skip(kept.saturating_sub(section.head))
+                    .copied()
+                    .collect();
+                safe_format!(
+                    "\n",
+                    SafeText::literal(section.title),
+                    ": fields omitted for ",
+                    SafeText::from(cut.len()),
+                    SafeText::literal(if cut.len() == 1 {
+                        " service"
+                    } else {
+                        " services"
+                    })
                 )
             }
             _ => safe_format!(

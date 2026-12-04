@@ -55,9 +55,10 @@ pub struct Profile {
     /// Categories of fields, added to those of config.toml.
     #[serde(default)]
     pub categories: BTreeMap<Path, String>,
-    /// Fields whose values the services section shows per service.
+    /// Fields whose values the services section shows per service, named
+    /// in output as written; `service_value_paths` parses them.
     #[serde(default)]
-    pub service_values: Vec<Path>,
+    pub service_values: Vec<ConfigText>,
     /// The text mode; config.toml can make it stricter.
     pub text: Option<TextMode>,
     /// Names of JSON inside the text of a service's messages, for paths.
@@ -640,7 +641,14 @@ impl Profile {
         }
         // Values come from what output shows, and a key a `*` takes comes
         // out as a token: a path must be one that output prints by name.
-        for path in &self.service_values {
+        for text in &self.service_values {
+            let path = match Path::parse(text) {
+                Ok(path) => path,
+                Err(e) => {
+                    problems.push(format!("service_values: {e}"));
+                    continue;
+                }
+            };
             let literal = path
                 .parts()
                 .iter()
@@ -653,7 +661,7 @@ impl Profile {
                 .allow
                 .iter()
                 .chain(self.categories.keys())
-                .any(|p| p == path)
+                .any(|p| *p == path)
             {
                 problems.push(format!(
                     "service_values: '{path}' is not written as it is in allow or [categories]; \
@@ -675,6 +683,14 @@ impl Profile {
             ));
         }
         problems
+    }
+
+    /// The paths of `service_values`, in their order; checked at load.
+    pub fn service_value_paths(&self) -> Vec<Path> {
+        self.service_values
+            .iter()
+            .map(|text| Path::parse(text).expect("service_values are checked at load"))
+            .collect()
     }
 
     /// The strings of the profile that output prints as written.

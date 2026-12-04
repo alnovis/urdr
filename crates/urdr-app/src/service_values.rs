@@ -100,6 +100,7 @@ impl Field {
         if values.len() > FIRST + LAST + 1 {
             let left: Vec<ValueSpan> = values.drain(FIRST..values.len() - LAST).collect();
             more = Some(More {
+                after: FIRST,
                 values: left.len(),
                 first: left.iter().map(|v| v.first).min().expect("two or more"),
                 last: left.iter().map(|v| v.last).max().expect("two or more"),
