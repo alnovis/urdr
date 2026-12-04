@@ -16,7 +16,7 @@ use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
 use urdr_engine::Engine;
-use urdr_model::id::{ExternalId, InternalId, identify};
+use urdr_model::id::{ExternalId, InternalId, Scope};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::raw::FieldRef;
@@ -26,7 +26,7 @@ use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{Counts, LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{TOKEN_SCHEME, Tokenizer, Unresolved, Widths, is_token};
-use urdr_source::file::{FileError, FileSource, matches, passes};
+use urdr_source::file::{FileError, FileSource};
 use urdr_source::http::{Compiled, HttpError, HttpFetch, PagingError};
 use urdr_source::map::MapError;
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
@@ -34,7 +34,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 use crate::audit::{Audit, Field};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
-use crate::pipeline::{Prepared, Terms, join_notices};
+use crate::pipeline::{Page, Prepared, Record, Terms, join_notices};
 use crate::row_links::row_links;
 use crate::secrets::Secrets;
 use crate::service_values::service_values;
@@ -997,12 +997,8 @@ impl App {
 
     /// The blocking part of `open`: identify, decode, the engine, the
     /// sanitizer, row links and the header, as a handle to keep.
-    fn analyze(shared: &Shared, analysis: Analysis, fetched: Fetched) -> Result<Handle, AppError> {
-        let Fetched {
-            messages: fetched,
-            notices,
-            peer: _,
-        } = fetched;
+    fn analyze(shared: &Shared, analysis: Analysis, page: Page) -> Result<Handle, AppError> {
+        let Page { records, notices } = page;
         let Analysis {
             id,
             name,
@@ -1024,7 +1020,11 @@ impl App {
             .profiles
             .get(name.as_str())
             .expect("the profile was looked up before the fetch");
-        let sorted = identify(fetched);
+        // Every record keeps the id the fetch gave it.
+        let not_carried: usize = records.iter().map(|r| r.dropped).sum();
+        let mut sorted: Vec<(InternalId, Message)> =
+            records.into_iter().map(|r| (r.id, r.message)).collect();
+        urdr_model::id::sort(&mut sorted);
         let expanded: Vec<bool> = sorted
             .iter()
             .map(|(id, _)| first.as_ref().is_some_and(|ids| !ids.contains(id)))
@@ -1071,6 +1071,7 @@ impl App {
                 counts.merged += safe.counts.merged;
                 counts.ambiguous += safe.counts.ambiguous;
                 counts.allow_on_object += safe.counts.allow_on_object;
+                counts.refused += safe.counts.refused;
                 safe
             })
             .collect();
@@ -1211,7 +1212,7 @@ impl App {
                 );
             }
         }
-        let sanitized = sanitized_counts(&counts, &report.counts);
+        let sanitized = sanitized_counts(&counts, &report.counts, not_carried);
         if !sanitized.as_str().is_empty() {
             header = safe_format!(header, "\nsanitized: ", sanitized);
         }
@@ -1586,7 +1587,11 @@ fn window_text(window: (Timestamp, Timestamp)) -> SafeText {
 }
 
 /// What sanitizing hid or joined, only the counts that are not zero.
-fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCounts) -> SafeText {
+fn sanitized_counts(
+    messages: &Counts,
+    report: &urdr_sanitize::report::ReportCounts,
+    not_carried: usize,
+) -> SafeText {
     let parts = [
         ("hidden ", messages.hidden),
         ("merged ", messages.merged + report.merged),
@@ -1596,6 +1601,8 @@ fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCou
         ("report values hidden ", report.hidden),
         ("ambiguous paths ", messages.ambiguous),
         ("allowed objects ", messages.allow_on_object),
+        ("fields not carried ", not_carried),
+        ("fields hidden by source policy ", messages.refused),
     ];
     let mut out = SafeText::default();
     for (label, count) in parts.into_iter().filter(|(_, n)| *n > 0) {
@@ -1667,7 +1674,7 @@ fn level(text: &str) -> Result<Level, AppError> {
 
 /// The messages of the window that may concern the key, by the profile's
 /// search terms.
-async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetched, AppError> {
+async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Page, AppError> {
     let prepared = at.prepare(urdr_source::terms(search, key))?;
     let request = Request {
         terms: prepared.backend,
@@ -1677,28 +1684,34 @@ async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetc
         max_messages: at.source.max_messages(),
         budget: at.budget.clone(),
     };
-    let mut fetched = fetch_from(at, &request)
+    let fetched = fetch_from(at, &request)
         .await
         .map_err(|e| source_error(at.name, e))?;
-    fetched.notices.extend(at.terms.notices(&prepared.as_text));
+    let mut notices = fetched.notices;
+    notices.extend(at.terms.notices(&prepared.as_text));
     // The backend's match is coarse; the file source's is the reference,
     // and the result is the intersection of the two. The source's filter
     // is checked the same way.
-    let returned = fetched.messages.len();
-    fetched.messages.retain(|m| passes(m, filter_of(at.source)));
-    let filtered = returned - fetched.messages.len();
-    if filtered > 0 {
-        fetched
-            .notices
-            .push(Notice::FilterNotMatched { count: filtered });
+    let kept = at.terms.keep(
+        fetched.messages,
+        filter_of(at.source),
+        &prepared.local,
+        &mut Scope::default(),
+    );
+    if kept.filtered > 0 {
+        notices.push(Notice::FilterNotMatched {
+            count: kept.filtered,
+        });
     }
-    let kept = fetched.messages.len();
-    fetched.messages.retain(|m| matches(m, &prepared.local));
-    let count = kept - fetched.messages.len();
-    if count > 0 {
-        fetched.notices.push(Notice::NotMatched { count });
+    if kept.unmatched > 0 {
+        notices.push(Notice::NotMatched {
+            count: kept.unmatched,
+        });
     }
-    Ok(fetched)
+    Ok(Page {
+        records: kept.records,
+        notices,
+    })
 }
 
 /// The filter of a source, which every message it returns must meet.
@@ -1730,11 +1743,11 @@ async fn expand_fetch(
     key: &NormText,
     filter: Option<RowFilter>,
     expand: &urdr_config::profile::Expand,
-    first: Fetched,
-) -> Result<(Fetched, Option<HashSet<InternalId>>, Expanded), AppError> {
+    first: Page,
+) -> Result<(Page, Option<HashSet<InternalId>>, Expanded), AppError> {
     let expansion = {
         let (shared, name, key) = (Arc::clone(shared), profile_name.clone(), key.to_string());
-        let messages = first.messages.clone();
+        let messages: Vec<Message> = first.records.iter().map(|r| r.message.clone()).collect();
         tokio::task::spawn_blocking(move || {
             let profile = shared
                 .catalog
@@ -1762,19 +1775,14 @@ async fn expand_fetch(
         return Ok((first, None, Expanded::Skipped));
     }
     let max = at.source.max_messages();
-    let first_ids: HashSet<InternalId> = identify(first.messages.clone())
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    // The messages the first fetch lacks.
-    let new_of = |found: Vec<Message>| -> Vec<Message> {
-        identify(found)
-            .into_iter()
-            .filter(|(id, _)| !first_ids.contains(id))
-            .map(|(_, m)| m)
-            .collect()
-    };
-    let mut found = Vec::new();
+    let first_ids: HashSet<InternalId> = first.records.iter().map(|r| r.id).collect();
+    // The messages the first fetch lacks, by the ids of what the source
+    // returned: two messages alike only in the fields a profile names
+    // stay two.
+    let is_new = |record: &Record| !first_ids.contains(&record.id);
+    // One count of identical messages for all batches.
+    let mut scope = Scope::default();
+    let mut found: Vec<Record> = Vec::new();
     let mut notices = Vec::new();
     let mut text_search = false;
     // Logical fields looked for in the text, named once for all batches.
@@ -1821,19 +1829,17 @@ async fn expand_fetch(
         }
         // The source's filter, then the expansion's own condition, not the
         // key's terms.
-        let returned = fetched.messages.len();
-        let passing: Vec<Message> = fetched
-            .messages
-            .into_iter()
-            .filter(|m| passes(m, filter_of(at.source)))
-            .collect();
-        filtered += returned - passing.len();
-        let kept = passing.len();
-        let before = found.len();
-        found.extend(passing.into_iter().filter(|m| matches(m, &prepared.local)));
-        unmatched += kept - (found.len() - before);
+        let kept = at.terms.keep(
+            fetched.messages,
+            filter_of(at.source),
+            &prepared.local,
+            &mut scope,
+        );
+        filtered += kept.filtered;
+        unmatched += kept.unmatched;
+        found.extend(kept.records);
         // The limit counts both fetches, each message once.
-        let count = first.messages.len() + new_of(found.clone()).len();
+        let count = first.records.len() + found.iter().filter(|r| is_new(r)).count();
         if count > max {
             return Err(AppError::TooMany {
                 count,
@@ -1849,7 +1855,7 @@ async fn expand_fetch(
     if unmatched > 0 {
         notices.push(Notice::NotMatched { count: unmatched });
     }
-    let new = new_of(found);
+    let new: Vec<Record> = found.into_iter().filter(|r| is_new(r)).collect();
     let done = Expanded::Done {
         values: expansion.values.len(),
         messages: new.len(),
@@ -1857,7 +1863,7 @@ async fn expand_fetch(
         text_search,
     };
     let mut merged = first;
-    merged.messages.extend(new);
+    merged.records.extend(new);
     join_notices(&mut merged.notices, notices);
     Ok((merged, Some(first_ids), done))
 }

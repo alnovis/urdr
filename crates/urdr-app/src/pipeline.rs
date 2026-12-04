@@ -3,10 +3,13 @@
 //! against exactly, the same for the first fetch, a row filter's search,
 //! every expansion batch and the data probe.
 
-use urdr_config::http::{FieldSearch, HttpSource, QueryLanguage};
+use urdr_config::http::{FieldSearch, Filter, HttpSource, QueryLanguage};
 use urdr_config::logical;
 use urdr_config::profile::{FieldNames, Profile};
 use urdr_config::source::Source as SourceConfig;
+use urdr_model::id::{Content, InternalId, Scope};
+use urdr_model::message::Message;
+use urdr_source::file::{matches, passes};
 use urdr_source::{Notice, Term};
 
 /// How one profile's terms go to one source.
@@ -29,6 +32,34 @@ pub(crate) fn join_notices(notices: &mut Vec<Notice>, more: Vec<Notice>) {
             notices.push(notice);
         }
     }
+}
+
+/// A message a fetch keeps, under the id of what the source returned.
+#[derive(Debug, Clone)]
+pub(crate) struct Record {
+    pub id: InternalId,
+    /// With only the declared fields, under their logical names, for a
+    /// profile naming them; as returned otherwise.
+    pub message: Message,
+    /// Declared fields left out of it as objects or arrays.
+    pub dropped: usize,
+}
+
+/// The records of a fetch and what the header says of it.
+#[derive(Debug, Default)]
+pub(crate) struct Page {
+    pub records: Vec<Record>,
+    pub notices: Vec<Notice>,
+}
+
+/// One page of a source after the app's checks.
+#[derive(Debug, Default)]
+pub(crate) struct Kept {
+    pub records: Vec<Record>,
+    /// Failed the source's filter.
+    pub filtered: usize,
+    /// Failed the exact check of the terms.
+    pub unmatched: usize,
 }
 
 /// The terms of one fetch.
@@ -105,6 +136,46 @@ impl<'a> Terms<'a> {
             local: terms,
             as_text,
         })
+    }
+
+    /// What a page of the source gives: the source's filter on the fields
+    /// as the collector names them, the id of the message as returned,
+    /// the logical fields alone for a profile naming them, then the exact
+    /// check of `local`. Identical messages are counted in `scope` only
+    /// when kept, so one left out by a batch's terms does not move the id
+    /// of its copy another batch keeps.
+    pub(crate) fn keep(
+        &self,
+        messages: Vec<Message>,
+        filter: Option<&Filter>,
+        local: &[Term],
+        scope: &mut Scope,
+    ) -> Kept {
+        let mut kept = Kept::default();
+        for message in messages {
+            if !passes(&message, filter) {
+                kept.filtered += 1;
+                continue;
+            }
+            let content = Content::of(&message);
+            let (message, dropped) = match self.logical {
+                Some(http) => {
+                    let normalized = logical::normalize(&http.fields, message);
+                    (normalized.message, normalized.dropped)
+                }
+                None => (message, 0),
+            };
+            if !matches(&message, local) {
+                kept.unmatched += 1;
+                continue;
+            }
+            kept.records.push(Record {
+                id: scope.id(content),
+                message,
+                dropped,
+            });
+        }
+        kept
     }
 
     /// The notices of logical fields looked for in the text, `fields`

@@ -1,5 +1,6 @@
 use urdr_config::catalog::Catalog;
 use urdr_config::http::QueryLanguage;
+use urdr_model::message::Level;
 
 use super::*;
 
@@ -39,6 +40,25 @@ fn field(path: &str, value: &str) -> Term {
     Term::Field {
         path: path.into(),
         value: value.into(),
+    }
+}
+
+/// A message of the collector at a fixed time with `fields` as JSON.
+fn returned(fields: &str) -> Message {
+    Message {
+        time: "2026-12-05T10:00:00Z".parse().unwrap(),
+        service: "s".into(),
+        level: Level::Info,
+        text: "t".into(),
+        fields: serde_json::from_str(fields).unwrap(),
+    }
+}
+
+/// The source's filter, on a field no logical name keeps.
+fn qa() -> Filter {
+    Filter {
+        field: "namespace".into(),
+        equals: "qa".into(),
     }
 }
 
@@ -136,4 +156,108 @@ fn a_text_search_is_named_once_for_the_whole_call() {
             Notice::NotMatched { count: 1 },
         ]
     );
+}
+
+#[test]
+fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let local = [field("app.name", "order-api")];
+    let kept = terms.keep(
+        vec![
+            returned(
+                r#"{"namespace": "qa", "application": "order-api", "kubernetes_pod_name": "pod-1"}"#,
+            ),
+            // Left out by the filter, though its logical fields match.
+            returned(r#"{"namespace": "dev", "application": "order-api"}"#),
+            // Left out by the exact check.
+            returned(r#"{"namespace": "qa", "application": "other"}"#),
+            // An object is not carried and is counted.
+            returned(
+                r#"{"namespace": "qa", "application": "order-api", "kubernetes_pod_name": {"a": 1}}"#,
+            ),
+        ],
+        Some(&qa()),
+        &local,
+        &mut Scope::default(),
+    );
+    assert_eq!((kept.filtered, kept.unmatched), (1, 1));
+    let fields: Vec<_> = kept
+        .records
+        .iter()
+        .map(|r| (r.message.fields.clone(), r.dropped))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            (
+                serde_json::from_str(r#"{"app.name": "order-api", "k8s.pod.name": "pod-1"}"#)
+                    .unwrap(),
+                0
+            ),
+            (
+                serde_json::from_str(r#"{"app.name": "order-api"}"#).unwrap(),
+                1
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_record_keeps_the_id_of_what_the_source_returned() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let local = [field("app.name", "order-api")];
+    // Alike only under the logical names; and one returned twice.
+    let a = returned(r#"{"application": "order-api", "trace": "1"}"#);
+    let b = returned(r#"{"application": "order-api", "trace": "2"}"#);
+    let kept = terms.keep(
+        vec![a.clone(), b.clone(), a.clone()],
+        None,
+        &local,
+        &mut Scope::default(),
+    );
+    assert_eq!(kept.records[0].message, kept.records[1].message);
+    let ids: Vec<InternalId> = kept.records.iter().map(|r| r.id).collect();
+    assert!(ids[0] != ids[1] && ids[0] != ids[2] && ids[1] != ids[2]);
+    // The ids are those of the returned messages, as identify gives them.
+    let mut raw: Vec<InternalId> = urdr_model::id::identify(vec![a.clone(), b, a])
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    let mut ids = ids;
+    raw.sort();
+    ids.sort();
+    assert_eq!(ids, raw);
+}
+
+#[test]
+fn a_copy_left_out_by_one_batch_does_not_move_the_id_another_keeps() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let message = returned(r#"{"application": "order-api"}"#);
+    // The first fetch keeps it.
+    let first = terms.keep(
+        vec![message.clone()],
+        None,
+        &[field("app.name", "order-api")],
+        &mut Scope::default(),
+    );
+    // An expansion: one batch returns it but its terms do not take it, the
+    // next takes it; one scope for both.
+    let mut scope = Scope::default();
+    let left = terms.keep(
+        vec![message.clone()],
+        None,
+        &[field("app.name", "other")],
+        &mut scope,
+    );
+    let taken = terms.keep(
+        vec![message],
+        None,
+        &[field("app.name", "order-api")],
+        &mut scope,
+    );
+    assert_eq!((left.records.len(), left.unmatched), (0, 1));
+    assert_eq!(taken.records[0].id, first.records[0].id);
 }

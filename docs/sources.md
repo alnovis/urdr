@@ -87,7 +87,10 @@ expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
   timeline's request budget. It is checked against its own condition (the
   field equals one of the values), not the key's terms, which its messages
   do not contain; messages the first fetch already has are dropped by their
-  internal id. `max_messages` counts both fetches, each message once.
+  internal id, taken from the message as the source returned it. Identical
+  messages are counted once for all batches, and only those kept, so a copy
+  one batch's condition leaves out does not change the id of the copy
+  another batch keeps. `max_messages` counts both fetches, each message once.
 - Its messages only join rows: as events of rules with `bind = "expand"`.
   They create no row, give no mention and are no event of another rule, so
   the rows are those of the first pass, whose values were fetched. The
@@ -507,7 +510,17 @@ fields, each as one key named by its logical name (`k8s.pod.name` is one
 key, not three levels); an undeclared field never enters, even one that
 happens to carry a logical name. Only a scalar is carried: a declared
 field whose value is an object or an array is left out, since a part of
-a tree cannot keep the policy of the whole yet.
+a tree cannot keep the policy of the whole yet; the `sanitized:` line of
+the header counts them over the messages the handle keeps, as `fields not
+carried N`.
+
+A page of the source goes the same way for the first fetch, every
+expansion batch and the data probe: the source's `filter` on the fields as
+the collector names them, then only the declared fields under their logical
+names, then the exact check of the search under those names. A message
+keeps the internal id of what the source returned, so two messages alike
+only in their declared fields stay two, and the expansion drops what the
+first fetch has by that id.
 
 A field keeps the protection its collector's keys gave it. `read` finds a
 value by the longest key at every level, so `meta.operator` may be one key
@@ -523,7 +536,8 @@ the record under them would have:
 - a category or a secret key name on a key above the value would have
   kept the whole subtree: the value is hidden, not carried out of it.
 
-A value hidden this way counts as hidden. `urd profile check --source`
+A value hidden this way counts as hidden, and once more as `fields hidden
+by source policy N` in the `sanitized:` line. `urd profile check --source`
 reports what the declarations alone settle: different categories named
 on the collector's path and on the logical name, and a `read` inside a
 path a category keeps whole. Paths with `*` or `[]`, and keys a record

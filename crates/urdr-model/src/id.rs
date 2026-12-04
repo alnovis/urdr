@@ -63,26 +63,53 @@ impl FromStr for ExternalId {
     }
 }
 
+/// The content of a message as its id hashes it, taken before the message
+/// changes: a record keeps the id of what the source returned. `Debug` is
+/// left out, as for `InternalId`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Content([u8; 16]);
+
+impl Content {
+    pub fn of(message: &Message) -> Self {
+        Self(content_hash(message))
+    }
+}
+
+/// The ids of one set of messages: identical contents are told apart by
+/// the order they come in.
+#[derive(Default)]
+pub struct Scope {
+    seen: HashMap<[u8; 16], u32>,
+}
+
+impl Scope {
+    pub fn id(&mut self, content: Content) -> InternalId {
+        let count = self.seen.entry(content.0).or_default();
+        let id = InternalId {
+            hash: content.0,
+            occurrence: *count,
+        };
+        *count += 1;
+        id
+    }
+}
+
 /// Gives every message its internal id and sorts by time, then by id. The
 /// same messages in any order give the same result, so a message's position
 /// in it can serve as its external id.
 pub fn identify(messages: Vec<Message>) -> Vec<(InternalId, Message)> {
-    let mut seen: HashMap<[u8; 16], u32> = HashMap::new();
+    let mut scope = Scope::default();
     let mut identified: Vec<(InternalId, Message)> = messages
         .into_iter()
-        .map(|message| {
-            let hash = content_hash(&message);
-            let count = seen.entry(hash).or_default();
-            let id = InternalId {
-                hash,
-                occurrence: *count,
-            };
-            *count += 1;
-            (id, message)
-        })
+        .map(|message| (scope.id(Content::of(&message)), message))
         .collect();
-    identified.sort_by(|(a, ma), (b, mb)| ma.time.cmp(&mb.time).then(a.cmp(b)));
+    sort(&mut identified);
     identified
+}
+
+/// The order of `identify`: by time, then by id.
+pub fn sort(identified: &mut [(InternalId, Message)]) {
+    identified.sort_by(|(a, ma), (b, mb)| ma.time.cmp(&mb.time).then(a.cmp(b)));
 }
 
 /// Time in UTC nanoseconds, service, level, text and fields, each length-

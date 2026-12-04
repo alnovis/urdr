@@ -17,8 +17,9 @@ use urdr_config::source::{
     FileFormat, FileSource as FileConfig, Origin, Source as SourceConfig, Span,
 };
 use urdr_config::text::ConfigText;
-use urdr_model::message::Level;
-use urdr_source::file::{FileSource, matches, passes};
+use urdr_model::id::Scope;
+use urdr_model::message::{Level, Message};
+use urdr_source::file::FileSource;
 use urdr_source::http::{Compiled, HttpError, HttpFetch, ca_certificates};
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, terms};
 
@@ -104,6 +105,7 @@ pub async fn sources(
                 Ok(DataTerms {
                     key: profile.example.to_string(),
                     prepared,
+                    plan,
                 })
             },
         );
@@ -134,9 +136,11 @@ pub async fn sources(
 
 /// What a data probe asks a source for: the profile's example key, and
 /// the terms for the backend and for the exact check.
-struct DataTerms {
+struct DataTerms<'a> {
     key: String,
     prepared: Prepared,
+    /// What a page goes through, as in a timeline.
+    plan: Terms<'a>,
 }
 
 /// `urd sources NAME --show`: the settings one source runs with, each with
@@ -453,7 +457,7 @@ async fn http(
     name: &ConfigText,
     config: &HttpSource,
     probe: &Probe<'_>,
-    asked: Option<&DataTerms>,
+    asked: Option<&DataTerms<'_>>,
     secrets: &Secrets,
     lines: &mut Lines,
 ) {
@@ -593,14 +597,7 @@ async fn http(
             let asked = asked.expect("a data probe names a profile");
             let request = data_request(asked, config.max_messages);
             let fetched = fetch.first_page(&request).await;
-            data(
-                name,
-                &asked.prepared.local,
-                config.filter.as_ref(),
-                fetched,
-                started,
-                lines,
-            );
+            data(name, asked, config.filter.as_ref(), fetched, started, lines);
         }
         _ => {
             let request = connection_request(config.max_messages);
@@ -626,7 +623,7 @@ async fn file(
     name: &ConfigText,
     config: &FileConfig,
     probe: &Probe<'_>,
-    asked: Option<&DataTerms>,
+    asked: Option<&DataTerms<'_>>,
     lines: &mut Lines,
 ) {
     lines.ok = true;
@@ -659,7 +656,7 @@ async fn file(
             let asked = asked.expect("a data probe names a profile");
             let request = data_request(asked, config.max_messages);
             let fetched = source.fetch(&request).await;
-            data(name, &asked.prepared.local, None, fetched, started, lines);
+            data(name, asked, None, fetched, started, lines);
         }
         _ => {
             let whole = Request {
@@ -697,7 +694,7 @@ fn connection_request(max_messages: usize) -> Request {
 }
 
 /// The profile's example key and search over the last hour, one request.
-fn data_request(asked: &DataTerms, max_messages: usize) -> Request {
+fn data_request(asked: &DataTerms<'_>, max_messages: usize) -> Request {
     let now = Timestamp::now();
     Request {
         terms: asked.prepared.backend.clone(),
@@ -714,7 +711,7 @@ fn data_request(asked: &DataTerms, max_messages: usize) -> Request {
 /// terms, both checked exactly, as `session` does.
 fn data(
     name: &ConfigText,
-    local: &[Term],
+    asked: &DataTerms<'_>,
     filter: Option<&Filter>,
     fetched: Result<Fetched, FetchError>,
     started: Instant,
@@ -724,11 +721,13 @@ fn data(
         Ok(fetched) => fetched,
         Err(e) => return failed(name, "data", e, lines),
     };
-    let messages: Vec<_> = fetched
-        .messages
-        .iter()
-        .filter(|m| passes(m, filter) && matches(m, local))
-        .collect();
+    let kept = asked.plan.keep(
+        fetched.messages,
+        filter,
+        &asked.prepared.local,
+        &mut Scope::default(),
+    );
+    let messages: Vec<&Message> = kept.records.iter().map(|r| &r.message).collect();
     let outside: usize = fetched
         .notices
         .iter()

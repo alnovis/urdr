@@ -126,9 +126,13 @@ All in `urdr-model`, with no logic beyond construction and traversal.
   - internal: a hash of the canonical content -- time in UTC nanoseconds,
     service and text as normalized, level, and fields serialized with sorted keys and one
     representation per value -- with a suffix by occurrence for identical
-    messages. It only orders messages of equal time; after sorting, the
-    engine, the report and row links refer to a message by its position,
-    which is its external id. It never leaves the process, its `Debug` does
+    messages. It is taken from the message as the source returned it,
+    before a profile with logical names keeps only its declared fields,
+    and the record carries it on; occurrences are counted per fetch, one
+    count for all expansion batches. It only orders messages of equal
+    time; after sorting, the engine, the report and row links refer to a
+    message by its position, which is its external id. It never leaves
+    the process, its `Debug` does
     not print it, and it is absent from urdr's own logs: an unkeyed hash of
     content the model mostly sees (time, service, the text around tokens)
     would let anyone check guesses for the values under the tokens offline;
