@@ -570,6 +570,12 @@ impl<'a> Sanitizer<'a> {
         };
         let found = path.find(tree)?;
         value_text(found.node)?;
+        // A decoded object or array read whole, as its original string,
+        // would show parts the policy decides on one by one.
+        if matches!(found.node, Tree::Decoded { .. }) && !matches!(shape(found.node), Shape::Scalar)
+        {
+            return Some(Protection::Hidden);
+        }
         let mut states = self.start();
         let last = found.steps.len().checked_sub(1)?;
         for (i, step) in found.steps.iter().enumerate() {

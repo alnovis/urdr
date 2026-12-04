@@ -914,6 +914,20 @@ mod protection {
     }
 
     #[test]
+    fn a_decoded_structure_read_whole_is_hidden() {
+        // A JSON string field read whole, and a scalar inside it.
+        let record = json!({"payload": "{\"card\":\"4242\",\"kind\":\"sale\"}"});
+        assert_eq!(
+            field("", record.clone(), "payload"),
+            Some(Protection::Hidden)
+        );
+        assert_eq!(field("", record, "payload.kind"), Some(Protection::Open));
+        // The root alone names the whole first JSON of the text.
+        let whole = protection("", "", r#"stored {"id":"7"}"#, json!({}), "body", true);
+        assert_eq!(whole, Some(Protection::Hidden));
+    }
+
+    #[test]
     fn a_node_found_but_not_read_as_a_value_has_no_protection() {
         let record = json!({"order": {"id": null, "ref": "R-1"}});
         assert_eq!(field("", record.clone(), "order.id"), None);
