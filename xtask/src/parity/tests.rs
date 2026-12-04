@@ -35,6 +35,23 @@ fn conversion_errors_carry_no_values() {
     ]});
     let error = convert(&document, &mapping(None)).unwrap_err();
     assert_eq!(error, "message 1: time is not a timestamp");
+    // A [mapping] of the settings takes a numeric time's unit from its
+    // size, as before; a source's time_unit is strict.
+    let numeric = json!({"format": 1, "messages": [
+        {"timestamp": 1_764_064_800_000_i64, "message": "ms"},
+        {"timestamp": "1764064800", "message": "s"},
+    ]});
+    let messages = convert(&numeric, &mapping(None)).unwrap();
+    assert_eq!(messages[0].time, messages[1].time);
+    assert_eq!(messages[0].time.as_second(), 1_764_064_800);
+    let strict = Reading {
+        guess_unit: false,
+        ..mapping(None)
+    };
+    assert_eq!(
+        convert(&numeric, &strict).unwrap_err(),
+        "message 1: numeric time needs time_unit"
+    );
     let error = convert(&json!({"format": 2}), &mapping(None)).unwrap_err();
     assert_eq!(error, "not a format-1 --save-raw file");
 }
@@ -141,11 +158,13 @@ fn settings_parse_with_defaults() {
     );
 }
 
-/// Settings over a config directory of the test with three sources.
-fn source_settings(extra: &str) -> (Settings, PathBuf) {
+/// Settings over a config directory of the test `test` with three
+/// sources; each test has its own, since tests run in parallel.
+fn source_settings(test: &str, extra: &str) -> (Settings, PathBuf) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../target/xtask-parity")
-        .join(std::process::id().to_string());
+        .join(std::process::id().to_string())
+        .join(test);
     std::fs::create_dir_all(dir.join("urdr/sources")).unwrap();
     std::fs::write(
         dir.join("urdr/sources/all.toml"),
@@ -189,7 +208,7 @@ format = "jsonl"
 
 #[test]
 fn a_source_gives_its_mapping_and_its_time_settings() {
-    let (mut settings, base) = source_settings("source = \"qa\"\n");
+    let (mut settings, base) = source_settings("gives", "source = \"qa\"\n");
     let reading = settings.reading(&base).unwrap();
     assert_eq!(reading.mapping.service, ["app", "source"]);
     assert_eq!(reading.mapping.drop, ["t", "msg"]);
@@ -211,7 +230,7 @@ fn a_source_gives_its_mapping_and_its_time_settings() {
 #[test]
 fn a_source_that_cannot_give_a_mapping_is_named() {
     let error = |extra: &str| {
-        let (mut settings, base) = source_settings(extra);
+        let (mut settings, base) = source_settings("refused", extra);
         settings.reading(&base).err().unwrap()
     };
     assert_eq!(

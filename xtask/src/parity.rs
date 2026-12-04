@@ -20,6 +20,7 @@ use urdr_model::message::Message;
 use urdr_model::raw::Raw;
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Report, Row};
 use urdr_source::record::read;
+use urdr_source::time::parse_time;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -86,6 +87,10 @@ pub struct Reading {
     pub mapping: Mapping,
     pub unit: Option<TimeUnit>,
     pub tz: TimeZone,
+    /// A numeric time takes its unit from its size, as the first version
+    /// did: for a `[mapping]` of the settings only; a source's
+    /// `time_unit` is strict.
+    pub guess_unit: bool,
 }
 
 impl From<MappingSettings> for Reading {
@@ -117,6 +122,7 @@ impl From<MappingSettings> for Reading {
             },
             unit: None,
             tz: TimeZone::UTC,
+            guess_unit: true,
         }
     }
 }
@@ -154,6 +160,7 @@ impl Settings {
                     unit: http.time_unit,
                     tz: TimeZone::get(&http.tz)
                         .map_err(|_| format!("source {name}: unknown time zone"))?,
+                    guess_unit: false,
                 }),
             },
         }
@@ -333,10 +340,31 @@ pub fn convert(document: &Value, reading: &Reading) -> Result<Vec<Message>, Stri
         .iter()
         .enumerate()
         .map(|(i, record)| {
-            read(record, &reading.mapping, reading.unit, &reading.tz)
+            guessed(record, reading)
+                .and_then(|record| read(&record, &reading.mapping, reading.unit, &reading.tz))
                 .map_err(|problem| format!("message {}: {problem}", i + 1))
         })
         .collect()
+}
+
+/// The record with a numeric time made RFC 3339 by its size, when the
+/// reading guesses units; otherwise as it is.
+fn guessed(record: &Value, reading: &Reading) -> Result<Value, &'static str> {
+    if !reading.guess_unit {
+        return Ok(record.clone());
+    }
+    let field = &reading.mapping.time;
+    let digits = match record.get(field) {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) => {
+            s.clone()
+        }
+        _ => return Ok(record.clone()),
+    };
+    let time = parse_time(&digits, &reading.tz).ok_or("time is not a timestamp")?;
+    let mut record = record.clone();
+    record[field] = Value::String(time.to_string());
+    Ok(record)
 }
 
 /// The parity JSON of urdr's report: rows sorted
