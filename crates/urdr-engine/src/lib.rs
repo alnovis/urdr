@@ -23,11 +23,50 @@ use urdr_config::text::ConfigText;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::norm::NormText;
-use urdr_model::raw::{Origin, Raw};
+use urdr_model::raw::{FieldRef, Origin, Raw};
 use urdr_model::report::{Event, Header, Outcome, Part, Report, Row, ServiceCount};
 use urdr_model::tree::Tree;
 
-type Groups = BTreeMap<String, String>;
+/// A group's value and, for one read from a field, where it was read.
+/// Rows and events compare and filter by the text alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Value {
+    pub(crate) text: String,
+    pub(crate) field: Option<FieldRef>,
+}
+
+impl Value {
+    /// A value taken from the text, which has no field.
+    pub(crate) fn plain(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            field: None,
+        }
+    }
+
+    /// The value as the report carries it, with the group it fills.
+    pub(crate) fn raw(&self, group: &str) -> Raw {
+        let origin = match &self.field {
+            Some(field) => Origin::Field {
+                group: group.to_string(),
+                field: field.clone(),
+            },
+            None => Origin::Group(group.to_string()),
+        };
+        Raw {
+            text: self.text.as_str().into(),
+            origin,
+        }
+    }
+}
+
+impl AsRef<str> for Value {
+    fn as_ref(&self) -> &str {
+        &self.text
+    }
+}
+
+type Groups = BTreeMap<String, Value>;
 
 /// Text beyond this is not matched (profiles.md, "Regexes"); the header
 /// counts the messages cut.
@@ -149,7 +188,8 @@ impl<'p> Engine<'p> {
         };
         let group_type = self.profile.types.get(&filter.group);
         groups.get(&filter.group).is_none_or(|value| {
-            identity::canonical(value, group_type) == identity::canonical(&filter.value, group_type)
+            identity::canonical(&value.text, group_type)
+                == identity::canonical(&filter.value, group_type)
         })
     }
 
@@ -268,8 +308,11 @@ impl<'p> Engine<'p> {
     }
 
     fn build(&self, messages: &[&Message], inputs: &[Input], expanded: &[bool]) -> Built {
-        let matched: Vec<Option<(usize, Groups)>> =
-            inputs.iter().map(|i| self.first_rule(i)).collect();
+        let matched: Vec<Option<(usize, Groups)>> = inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| self.first_rule(input, ExternalId::from_position(index)))
+            .collect();
         let mentions: Vec<Vec<Groups>> = inputs
             .iter()
             .map(|i| {
@@ -277,6 +320,14 @@ impl<'p> Engine<'p> {
                     .as_ref()
                     .map(|e| e.mentions(i.text()))
                     .unwrap_or_default()
+                    .into_iter()
+                    .map(|mention| {
+                        mention
+                            .into_iter()
+                            .map(|(group, text)| (group, Value::plain(&text)))
+                            .collect()
+                    })
+                    .collect()
             })
             .collect();
         let mut classified = vec![false; messages.len()];
@@ -474,11 +525,11 @@ impl<'p> Engine<'p> {
     }
 
     /// The first rule that applies decides what the message is.
-    fn first_rule(&self, input: &Input) -> Option<(usize, Groups)> {
+    fn first_rule(&self, input: &Input, message: ExternalId) -> Option<(usize, Groups)> {
         self.rules
             .iter()
             .enumerate()
-            .find_map(|(i, r)| r.groups(input).map(|g| (i, g)))
+            .find_map(|(i, r)| r.groups(input, message).map(|g| (i, g)))
     }
 
     /// The fixed rule among rows of the same entity: a rejection goes to the
@@ -530,12 +581,9 @@ impl<'p> Engine<'p> {
                     text: self.key.as_str().into(),
                     origin: Origin::Key,
                 })),
-                template::Part::Name(name) => groups.get(&name).map(|text| {
-                    Part::Value(Raw {
-                        text: text.as_str().into(),
-                        origin: Origin::Group(name),
-                    })
-                }),
+                template::Part::Name(name) => {
+                    groups.get(&name).map(|value| Part::Value(value.raw(&name)))
+                }
             })
             .collect()
     }
@@ -596,10 +644,9 @@ fn into_row(state: RowState, cells: Vec<urdr_model::report::Cell>) -> Row<Raw, C
     Row {
         values: values
             .into_iter()
-            .map(|(group, text)| {
-                let origin = Origin::Group(group.clone());
-                let text = text.into();
-                (group, Raw { text, origin })
+            .map(|(group, value)| {
+                let raw = value.raw(&group);
+                (group, raw)
             })
             .collect(),
         start,

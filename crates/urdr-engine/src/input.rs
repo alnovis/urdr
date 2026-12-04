@@ -59,11 +59,7 @@ impl<'m> Input<'m> {
     /// after the Unicode step, not decoded, like the text rules see; numbers
     /// and booleans as written; objects, arrays and null none.
     pub(crate) fn value(&self, root: Option<&str>, path: &Path) -> Option<String> {
-        let into_text = matches!(
-            (root, path.parts().first()),
-            (Some(root), Some(Part::Key { name, arrays: 0 })) if name == root
-        );
-        if into_text {
+        if into_text(root, path) {
             let text = self
                 .text
                 .get_or_init(|| urdr_decode::tree::text(&self.message.text).tree);
@@ -75,6 +71,15 @@ impl<'m> Input<'m> {
             .get_or_init(|| urdr_decode::tree::fields(&self.message.fields).tree);
         source(path.find(fields)?.node)
     }
+}
+
+/// Whether `path` goes into the JSON inside the text: it starts with the
+/// rule's `root`.
+pub(crate) fn into_text(root: Option<&str>, path: &Path) -> bool {
+    matches!(
+        (root, path.parts().first()),
+        (Some(root), Some(Part::Key { name, arrays: 0 })) if name == root
+    )
 }
 
 /// The first JSON payload of a decoded text, through other layers.

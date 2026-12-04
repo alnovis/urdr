@@ -177,7 +177,8 @@ impl Sanitizer<'_> {
                 cut: false,
             },
             Origin::Service => self.scanned(&text, counts),
-            Origin::Group(group) => match self.types.get(&group) {
+            // Where a value was read does not change its output yet.
+            Origin::Group(group) | Origin::Field { group, .. } => match self.types.get(&group) {
                 None => SafeValue::Untyped,
                 Some(GroupType::Simple(SimpleType::Int)) => self.checked(&INT, &text, counts),
                 Some(GroupType::Simple(SimpleType::Decimal)) => {

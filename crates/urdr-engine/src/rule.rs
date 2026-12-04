@@ -1,14 +1,14 @@
 //! Profile rules matched against messages.
 
-use std::collections::BTreeMap;
-
 use regex::Regex;
 use urdr_config::path::Path;
 use urdr_config::pattern;
 use urdr_config::profile::{self, FieldValue, Role};
+use urdr_model::id::ExternalId;
+use urdr_model::raw::FieldRef;
 
-use crate::EngineError;
-use crate::input::Input;
+use crate::input::{Input, into_text};
+use crate::{EngineError, Groups, Value};
 
 pub(crate) struct Rule {
     service: Option<String>,
@@ -64,8 +64,10 @@ impl Rule {
     }
 
     /// One set of groups per item of `each`, the item's groups over the
-    /// message's; without `each`, the message's groups once.
-    pub(crate) fn items(&self, groups: &BTreeMap<String, String>) -> Vec<BTreeMap<String, String>> {
+    /// message's; without `each`, the message's groups once. An item's
+    /// groups come from the value `each` parsed, so they keep where that
+    /// value was read, even when one replaces a group of the same name.
+    pub(crate) fn items(&self, groups: &Groups) -> Vec<Groups> {
         let Some((group, pattern)) = &self.each else {
             return vec![groups.clone()];
         };
@@ -73,12 +75,16 @@ impl Rule {
             return Vec::new();
         };
         pattern
-            .captures_iter(list)
+            .captures_iter(&list.text)
             .map(|caps| {
                 let mut item = groups.clone();
                 for name in pattern.capture_names().flatten() {
                     if let Some(m) = caps.name(name) {
-                        item.insert(name.to_string(), m.as_str().to_string());
+                        let value = Value {
+                            text: m.as_str().to_string(),
+                            field: list.field.clone(),
+                        };
+                        item.insert(name.to_string(), value);
                     }
                 }
                 item
@@ -87,20 +93,21 @@ impl Rule {
     }
 
     /// The named groups of the match and the first match of every field
-    /// regex, or `None` when the rule does not apply.
-    pub(crate) fn groups(&self, input: &Input) -> Option<BTreeMap<String, String>> {
+    /// regex, or `None` when the rule does not apply. A value read from a
+    /// field of `message`, or cut from one, says so.
+    pub(crate) fn groups(&self, input: &Input, message: ExternalId) -> Option<Groups> {
         if self.service.as_ref().is_some_and(|s| s != input.service()) {
             return None;
         }
         let text = input.text();
         let caps = self.pattern.captures(text)?;
-        let mut groups: BTreeMap<String, String> = self
+        let mut groups: Groups = self
             .pattern
             .capture_names()
             .flatten()
             .filter_map(|name| {
                 caps.name(name)
-                    .map(|m| (name.to_string(), m.as_str().to_string()))
+                    .map(|m| (name.to_string(), Value::plain(m.as_str())))
             })
             .collect();
         for (name, field) in &self.fields {
@@ -108,16 +115,26 @@ impl Rule {
                 Field::Regex(regex) => regex
                     .captures(text)
                     .and_then(|c| c.get(1))
-                    .map(|m| m.as_str().to_string()),
+                    .map(|m| Value::plain(m.as_str())),
                 Field::Path { path, cut } => {
+                    let root = self.root.as_deref();
+                    let read = FieldRef {
+                        message,
+                        path: path.as_str().to_string(),
+                        in_text: into_text(root, path),
+                    };
                     input
-                        .value(self.root.as_deref(), path)
+                        .value(root, path)
                         .and_then(|value| match cut {
                             None => Some(value),
                             Some(cut) => cut
                                 .captures(&value)
                                 .and_then(|c| c.get(1))
                                 .map(|m| m.as_str().to_string()),
+                        })
+                        .map(|text| Value {
+                            text,
+                            field: Some(read),
                         })
                 }
             };

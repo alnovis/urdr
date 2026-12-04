@@ -9,7 +9,7 @@ use urdr_config::profile::{Check, GroupType, Profile};
 use urdr_config::text::ConfigText;
 use urdr_model::id::ExternalId;
 use urdr_model::message::{Level, Message};
-use urdr_model::raw::{Origin, Raw};
+use urdr_model::raw::Raw;
 use urdr_model::report::{Event, EventRef, Finding, Link, Outcome};
 
 use crate::RowState;
@@ -115,7 +115,7 @@ fn duplicates(
         };
         let group = group_by.and_then(|g| key(row, g, types));
         by_value
-            .entry((group, canonical(v, types.get(value)).into_owned()))
+            .entry((group, canonical(&v.text, types.get(value)).into_owned()))
             .or_default()
             .push(i);
     }
@@ -155,7 +155,11 @@ fn gaps(
 ) -> Vec<Finding<Raw, ConfigText>> {
     let mut per_group: BTreeMap<Option<String>, (usize, BTreeSet<i128>)> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
-        let Some(n) = row.values.get(value).and_then(|v| v.parse::<i128>().ok()) else {
+        let Some(n) = row
+            .values
+            .get(value)
+            .and_then(|v| v.text.parse::<i128>().ok())
+        else {
             continue;
         };
         let group = group_by.and_then(|g| key(row, g, types));
@@ -239,12 +243,10 @@ fn event_refs(
 fn key(row: &RowState, group: &str, types: &BTreeMap<String, GroupType>) -> Option<String> {
     row.values
         .get(group)
-        .map(|v| canonical(v, types.get(group)).into_owned())
+        .map(|v| canonical(&v.text, types.get(group)).into_owned())
 }
 
+/// A group of a row as the report carries it, with where it was read.
 fn raw(row: &RowState, group: &str) -> Option<Raw> {
-    row.values.get(group).map(|text| Raw {
-        text: text.as_str().into(),
-        origin: Origin::Group(group.to_string()),
-    })
+    row.values.get(group).map(|value| value.raw(group))
 }

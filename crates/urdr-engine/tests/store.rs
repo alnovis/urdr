@@ -109,7 +109,7 @@ fn describe(report: &Report<Raw, ConfigText>) -> String {
 fn raw_text(raw: &Raw) -> String {
     let Raw { text, origin } = raw;
     match origin {
-        Origin::Group(group) => format!("{text:?}<{group}>"),
+        Origin::Group(group) | Origin::Field { group, .. } => format!("{text:?}<{group}>"),
         Origin::Service => format!("{text:?}<service>"),
         Origin::Key => format!("{text:?}<key>"),
     }

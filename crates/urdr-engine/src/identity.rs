@@ -18,9 +18,9 @@ pub(crate) fn canonical<'a>(value: &'a str, group_type: Option<&GroupType>) -> C
 /// Two sets of group values name the same entity when they agree on every
 /// identity group both have, and both have at least one: a value absent on
 /// either side matches any, but nothing in common matches nothing.
-pub(crate) fn same(
-    a: &BTreeMap<String, String>,
-    b: &BTreeMap<String, String>,
+pub(crate) fn same<V: AsRef<str>>(
+    a: &BTreeMap<String, V>,
+    b: &BTreeMap<String, V>,
     identity: &[String],
     types: &BTreeMap<String, GroupType>,
 ) -> bool {
@@ -28,7 +28,7 @@ pub(crate) fn same(
     for group in identity {
         if let (Some(x), Some(y)) = (a.get(group), b.get(group)) {
             let group_type = types.get(group);
-            if canonical(x, group_type) != canonical(y, group_type) {
+            if canonical(x.as_ref(), group_type) != canonical(y.as_ref(), group_type) {
                 return false;
             }
             shared = true;

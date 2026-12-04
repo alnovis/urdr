@@ -405,6 +405,102 @@ fn label_parts_keep_their_origin() {
 }
 
 #[test]
+fn a_value_read_from_a_field_keeps_where_it_was_read() {
+    let profile = Profile::from_toml(
+        r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+links = [{ group = "card", profile = "cards" }]
+
+[row]
+identity = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+till = "int"
+card = "text"
+code = "int"
+
+[[rule]]
+service = "order-api"
+match = '^Order (?P<kind>\w+) stored'
+role = "origin"
+root = "body"
+fields.seq = { field = "body.order.receipt" }
+fields.till = { field = "terminal", match = '^till-(\d+)$' }
+fields.card = { field = "payment.card" }
+
+[[rule]]
+service = "order-api"
+match = '^Codes (?P<list>[0-9,]+)'
+fields.code = { field = "codes" }
+each = { group = "list", match = '(?P<code>\d+)' }
+bind = "follows"
+outcome = "note"
+label = "code {code}"
+"#,
+    )
+    .unwrap();
+    let mut stored = message(
+        "01",
+        "order-api",
+        r#"Order SALE stored {"order":{"receipt":417}}"#,
+    );
+    stored
+        .fields
+        .insert("terminal".into(), serde_json::json!("till-7"));
+    stored
+        .fields
+        .insert("payment".into(), serde_json::json!({"card": "4242"}));
+    let mut codes = message("02", "order-api", "Codes 11,12");
+    codes.fields.insert("codes".into(), serde_json::json!("99"));
+    let report = run(&profile, vec![stored, codes]);
+    let read = |message: usize, path: &str, in_text: bool| FieldRef {
+        message: ExternalId::from_position(message),
+        path: path.into(),
+        in_text,
+    };
+    let field = |group: &str, field: FieldRef| Origin::Field {
+        group: group.into(),
+        field,
+    };
+    let row = &report.rows[0].values;
+    // Into the JSON of the text, under the rule's root.
+    assert_eq!(
+        row["seq"].origin,
+        field("seq", read(0, "body.order.receipt", true))
+    );
+    // Cut by match: the part keeps the field it was cut from.
+    assert_eq!(row["till"].text.as_str(), "7");
+    assert_eq!(
+        row["till"].origin,
+        field("till", read(0, "terminal", false))
+    );
+    // A group of the match has no field.
+    assert_eq!(row["kind"].origin, Origin::Group("kind".into()));
+    // A link carries it too.
+    assert_eq!(
+        report.links[0].value.origin,
+        field("card", read(0, "payment.card", false))
+    );
+    // An item of each comes from the value each parsed, a group of the
+    // text: it replaces the group read from a field, and its field too.
+    let labels: Vec<&Part<Raw, ConfigText>> = report.rows[0]
+        .events
+        .iter()
+        .map(|event| &event.label[1])
+        .collect();
+    let code = |text: &str| {
+        Part::Value(Raw {
+            text: text.into(),
+            origin: Origin::Group("code".into()),
+        })
+    };
+    assert_eq!(labels, [&code("11"), &code("12")]);
+}
+
+#[test]
 fn input_order_does_not_change_the_report() {
     let profile = origin_profile();
     let engine = Engine::new(&profile, "1042").unwrap();
