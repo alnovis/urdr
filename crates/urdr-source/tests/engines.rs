@@ -624,7 +624,6 @@ fn grafana_loki_reads_data_frames_with_string_times() {
 
 const GRAYLOG_ADMIN: &str = "admin";
 const GRAYLOG_PASSWORD: &str = "test-only-graylog";
-const GRAYLOG_INPUT: &str = "urdr-test gelf";
 
 /// The Graylog tests run in parallel; one input on the port, not two.
 static GRAYLOG_INPUT_MADE: Mutex<()> = Mutex::new(());
@@ -638,7 +637,6 @@ fn graylog_input_once(url: &str) {
         &http(),
         url,
         (GRAYLOG_ADMIN, GRAYLOG_PASSWORD),
-        GRAYLOG_INPUT,
     ))
     .unwrap_or_else(|e| panic!("{e}"));
 }

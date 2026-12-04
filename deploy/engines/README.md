@@ -43,6 +43,13 @@ URDR_ENGINE_LOKI_URL=http://<node address>:31000 \
 
 The engines outlive a run, so every test adds a suffix unique to the run to
 its keys and labels, and data of earlier runs never meets the expectations.
+
+All Graylog tests send to one GELF HTTP input, `urdr-test gelf` on port
+12201, which the first of them makes; runs keep their events apart by the
+field `_run`. On a fresh Graylog, run the preset tests and the app's stand
+one after the other the first time, until the input is there: two test
+binaries at once could both try to make it, and Graylog cannot bind the
+port twice. CI runs them in turn.
 The tests reach the engines over plain http on a private address, so their
 sources set `transport = "private-network"`. Run with `--ignored` but
 without the variable, a test fails and points here.

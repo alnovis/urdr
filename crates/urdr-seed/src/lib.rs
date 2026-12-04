@@ -117,16 +117,19 @@ async fn answer(request: reqwest::RequestBuilder, what: &str) -> Result<Value, S
     Ok(serde_json::from_str(&body).unwrap_or(Value::Null))
 }
 
-/// A global GELF HTTP input titled `title` on port 12201 of Graylog's API
-/// at `url`, made unless one with that title is there. Graylog fails to
-/// bind a second input on the port, so callers running in parallel make
-/// it one at a time.
+/// The one GELF HTTP input every test uses, on port 12201; runs keep
+/// their events apart by a field of their own (`_run`).
+pub const GELF_INPUT: &str = "urdr-test gelf";
+
+/// The input `GELF_INPUT` of Graylog's API at `url`, made unless it is
+/// there. Graylog fails to bind a second input on the port, so callers
+/// running in parallel on a fresh Graylog make it one at a time.
 pub async fn graylog_input(
     client: &reqwest::Client,
     url: &str,
     auth: (&str, &str),
-    title: &str,
 ) -> Result<(), String> {
+    let title = GELF_INPUT;
     let inputs = answer(
         graylog(client.get(format!("{url}/api/system/inputs")), auth, None),
         "inputs",
