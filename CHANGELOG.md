@@ -27,6 +27,11 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 - `filter = { field, equals }` on a source: sent with every query (Lucene
   only) and checked exactly on every message, so environments on a shared
   backend become one preset and a filter each.
+- `records` with `[mapping]` on an HTTP source, instead of `map`: jq takes
+  the records out of the answer, and a table names the fields of time,
+  service, level and text, each the first that holds a value, and what
+  to drop from `fields`. A `map` of a source's own still wins over a
+  preset that reads by records.
 
 ### Changed
 

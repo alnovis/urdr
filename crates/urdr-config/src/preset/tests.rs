@@ -213,6 +213,101 @@ fn a_filter_needs_lucene_and_the_query_after_the_merge() {
     );
 }
 
+/// A preset that reads its answer by records and a mapping.
+const DECLARATIVE: &str = r#"
+type = "http"
+url = "https://logs.example"
+query = "lucene"
+records = ".hits[]"
+
+[mapping]
+time = "timestamp"
+service = ["app", "source"]
+text = ["message"]
+drop = ["timestamp", "message"]
+
+[request]
+path = "/search"
+params = { q = "{query}" }
+"#;
+
+/// Source `logs` of `own` over the preset `declarative`.
+fn load_declarative(own: &str) -> Result<(crate::http::HttpSource, Origins), Vec<String>> {
+    let presets = Presets::new(&[("declarative", DECLARATIVE)]).unwrap();
+    let text = format!("[source.logs]\npreset = \"declarative\"\n{own}");
+    match crate::source::sources_with_origins(&text, &presets) {
+        Ok(mut sources) => match sources.remove("logs") {
+            Some((Source::Http(http), origins)) => Ok((*http, origins)),
+            _ => panic!("an http source"),
+        },
+        Err(SourceError::Invalid(problems)) => Err(problems),
+        Err(e) => Err(vec![e.to_string()]),
+    }
+}
+
+#[test]
+fn a_map_of_its_own_takes_the_records_and_the_mapping_away() {
+    let (http, origins) =
+        load_declarative("map = '.hits[] | {time: .t, service: .s, text: .m}'\n").unwrap();
+    assert!(http.map.is_some() && http.records.is_none() && http.mapping.is_none());
+    assert_eq!(origins.of(&["records"]), Origin::Default);
+    assert!(origins.keys_under(&["mapping"]).is_empty());
+}
+
+#[test]
+fn a_mapping_alone_adds_to_the_records_below() {
+    let (http, origins) = load_declarative(
+        "[source.logs.mapping]\nservice = [\"application\"]\nlevel = \"app_level\"\n",
+    )
+    .unwrap();
+    let mapping = http.mapping.unwrap();
+    // Lists are replaced whole; the rest of the table stays.
+    assert_eq!(mapping.service, ["application"]);
+    assert_eq!(mapping.level, ["app_level"]);
+    assert_eq!(mapping.text, ["message"]);
+    assert_eq!(origins.of(&["mapping", "service"]), Origin::Source(None));
+    assert_eq!(
+        origins.of(&["mapping", "text"]),
+        Origin::Preset("declarative".into())
+    );
+    // New records keep the mapping.
+    let (http, _) = load_declarative("records = \".data[]\"\n").unwrap();
+    assert_eq!(http.records.as_deref(), Some(".data[]"));
+    assert!(http.mapping.is_some());
+}
+
+#[test]
+fn both_ways_in_one_layer_are_refused_by_name() {
+    assert_eq!(
+        load_declarative("map = '.x'\nrecords = '.y'\n").unwrap_err(),
+        [
+            "source logs: its own table sets map with records or [mapping]; a source reads its answer one way"
+        ]
+    );
+    let presets = Presets::new(&[("declarative", DECLARATIVE)])
+        .unwrap()
+        .with_user(&[(
+            "team",
+            "preset = \"declarative\"\nmap = '.x'\n[mapping]\ntime = \"t\"\n",
+        )])
+        .unwrap();
+    let Err(SourceError::Invalid(problems)) =
+        sources_with_presets("[source.logs]\npreset = \"team\"\n", &presets)
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        problems,
+        [
+            "source logs: preset team sets map with records or [mapping]; a source reads its answer one way"
+        ]
+    );
+    // Half of the pair, left after the merge, is named by the check.
+    let records_over_map =
+        load("base = \"https://logs.example\"\nrecords = '.hits[]'\n").unwrap_err();
+    assert_eq!(records_over_map, ["source logs: records needs [mapping]"]);
+}
+
 #[test]
 fn a_source_without_a_preset_is_read_as_written() {
     let text = "[source.logs]\ntype = \"file\"\npath = \"a.jsonl\"\nformat = \"jsonl\"\n";

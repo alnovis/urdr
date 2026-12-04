@@ -203,3 +203,43 @@ fn the_environment_and_side_effects_are_left_out() {
         assert!(Map::compile(code).is_err(), "{code} compiled");
     }
 }
+
+#[test]
+fn records_are_read_as_the_record_reader_reads_one() {
+    let mapping = Mapping {
+        time: "timestamp".into(),
+        service: vec!["source".into()],
+        strip_service_prefix: None,
+        level: vec!["level".into()],
+        text: vec!["message".into()],
+        drop: vec!["timestamp".into(), "message".into()],
+        drop_prefixes: Vec::new(),
+    };
+    let tz = utc();
+    let times = Times {
+        unit: None,
+        tz: &tz,
+    };
+    let map = Map::records(".messages[].message", mapping.clone()).unwrap();
+    let messages = map.run(ROWS.as_bytes(), 100, &times).unwrap();
+    let body: Value = serde_json::from_str(ROWS).unwrap();
+    let each: Vec<Message> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| record::read(&m["message"], &mapping, None, &tz).unwrap())
+        .collect();
+    assert_eq!(messages, each);
+    assert_eq!(messages[0].service.as_str(), "orders");
+    assert_eq!(messages[0].level, Level::Error);
+    assert!(messages[0].fields.contains_key("source"));
+    // A problem of one record names its output, as for map.
+    let broken = r#"{"messages": [{"message": {"timestamp": "now"}}]}"#;
+    assert_eq!(
+        map.run(broken.as_bytes(), 100, &times).unwrap_err(),
+        MapError::Output {
+            output: 1,
+            problem: "time is not a timestamp"
+        }
+    );
+}

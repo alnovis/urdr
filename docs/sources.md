@@ -378,6 +378,45 @@ error the core does not catch. Errors give the number of the output and
 what is wrong with it (`map output 12: no text`); a runtime error of jq
 quotes values from the data, so only `map failed at output 12` is shown.
 
+Instead of `map`, a source can take the records out of the answer with
+one jq expression, `records`, and read each with a table:
+
+```toml
+records = '.results.q1.search_types.m1.messages[].message'
+
+[mapping]
+time = "timestamp"
+service = ["application", "facility", "source"]
+strip_service_prefix = "default-"
+level = ["app_level", "log_level", "level"]
+text = ["full_message", "message"]
+drop = ["timestamp", "level", "message", "_id", "streams"]
+drop_prefixes = ["gl2_"]
+```
+
+Each part takes the first of its fields that holds a value: a string that
+is not blank, kept as it is, or a number, written as text. An empty
+`app_level` so leaves the level to `log_level`, while `app_level = "NOISY"`
+gives `unknown`: the level is read from the field chosen, and the next is
+not tried, so a wrong value shows instead of being covered by another.
+Without a field that holds one, the service is `unknown`, the text empty
+and the level `unknown`; a record without its time, or with one that is no
+timestamp, fails like a `map` output (`map output 3: no time`), read with
+`tz` and `time_unit` as above. A field or a list of fields may be given.
+Every field of the record stays in `fields`, the ones read included, so a
+field search can still check the service's field; `drop` and
+`drop_prefixes` leave out the rest. The parity runner reads saved records
+the same way.
+
+A source reads its answer one way: either `map`, or `records` with
+`[mapping]`. Through presets, a layer that sets `map` takes the inherited
+`records` and `[mapping]` away, so a source with a `map` of its own keeps
+working over a preset that moved to `records`; a layer that sets `records`
+takes the inherited `map` away and keeps an inherited `[mapping]`; a
+`[mapping]` alone adds to the one below, by key, each list replaced whole.
+A layer that sets `map` together with either of the others is refused with
+its name (`source qa: its own table sets map with records or [mapping]`).
+
 #### Notices
 
 What a fetch did that changes how to read the result goes into the header,

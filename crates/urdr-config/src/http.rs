@@ -24,8 +24,13 @@ pub struct HttpSource {
     pub query: QueryLanguage,
     #[serde(default)]
     pub time_format: TimeFormat,
-    /// The jq expression that turns a response into normalized messages.
-    pub map: String,
+    /// The jq expression that turns a response into normalized messages;
+    /// or `records` with `mapping`.
+    pub map: Option<String>,
+    /// The jq expression that takes the records out of a response, each
+    /// read by `mapping`.
+    pub records: Option<String>,
+    pub mapping: Option<Mapping>,
     /// The unit of numeric time in the output of `map`; numeric time
     /// without it is an error, never a guess.
     pub time_unit: Option<TimeUnit>,
@@ -81,6 +86,44 @@ pub struct HttpSource {
     /// A condition every message of the source meets, such as the
     /// environment on a shared backend.
     pub filter: Option<Filter>,
+}
+
+/// How one record becomes a message (sources.md, "Mapping"): for each part
+/// the first field that holds a value, a string not blank or a number.
+/// Every field of the record but those of `drop` and `drop_prefixes` stays
+/// in the message's fields, the ones read included, so a field search can
+/// still check them.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mapping {
+    pub time: String,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub service: Vec<String>,
+    pub strip_service_prefix: Option<String>,
+    /// The first field with a value is read as the level, an unknown one
+    /// as `unknown`: the next field is not tried.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub level: Vec<String>,
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub text: Vec<String>,
+    #[serde(default)]
+    pub drop: Vec<String>,
+    #[serde(default)]
+    pub drop_prefixes: Vec<String>,
+}
+
+/// A field name, or a list of them tried in order.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Names {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Names::deserialize(deserializer)? {
+        Names::One(name) => vec![name],
+        Names::Many(names) => names,
+    })
 }
 
 /// `filter = { field, equals }`: sent with every query of the source, and
@@ -536,8 +579,27 @@ impl HttpSource {
         if self.max_requests == Some(0) {
             problems.push(format!("{at}: max_requests must be at least 1"));
         }
-        if self.map.trim().is_empty() {
-            problems.push(format!("{at}: map is empty"));
+        match (&self.map, &self.records, &self.mapping) {
+            (Some(map), None, None) if map.trim().is_empty() => {
+                problems.push(format!("{at}: map is empty"));
+            }
+            (Some(_), None, None) => {}
+            (None, Some(records), Some(mapping)) => {
+                if records.trim().is_empty() {
+                    problems.push(format!("{at}: records is empty"));
+                }
+                if mapping.time.trim().is_empty() {
+                    problems.push(format!("{at}: mapping.time is empty"));
+                }
+            }
+            (Some(_), _, _) => problems.push(format!(
+                "{at}: map excludes records and [mapping]; a source reads its answer one way"
+            )),
+            (None, Some(_), None) => problems.push(format!("{at}: records needs [mapping]")),
+            (None, None, Some(_)) => problems.push(format!("{at}: [mapping] needs records")),
+            (None, None, None) => problems.push(format!(
+                "{at}: needs map, or records with [mapping], to read the answer"
+            )),
         }
         if !slots.contains(&Slot::Query) && !slots.contains(&Slot::Key) {
             problems.push(format!(

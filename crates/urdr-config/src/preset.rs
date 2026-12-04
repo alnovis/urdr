@@ -247,6 +247,8 @@ pub(crate) fn apply(
         &mut origins.nodes,
     );
     for (layer, preset) in layers {
+        switch(&mut base, &preset, &mut origins.nodes)
+            .map_err(|both| vec![format!("{at}: preset {layer} {both}")])?;
         merge(
             &mut base,
             preset,
@@ -255,6 +257,8 @@ pub(crate) fn apply(
             &mut origins.nodes,
         );
     }
+    switch(&mut base, &table, &mut origins.nodes)
+        .map_err(|both| vec![format!("{at}: its own table {both}")])?;
     merge(
         &mut base,
         table,
@@ -277,6 +281,34 @@ pub(crate) fn apply(
         )]);
     }
     Ok((base, origins))
+}
+
+/// The way a source reads its answer is one: a layer that sets `map`
+/// takes the `records` and `[mapping]` below it away, and one that sets
+/// `records` the `map`; `[mapping]` alone adds to the records below,
+/// tables by key, lists whole. A layer with `map` and either of the others
+/// is refused.
+fn switch(
+    base: &mut toml::Table,
+    over: &toml::Table,
+    nodes: &mut BTreeMap<Vec<String>, Kind>,
+) -> Result<(), &'static str> {
+    let map = over.contains_key("map");
+    if map && (over.contains_key("records") || over.contains_key("mapping")) {
+        return Err("sets map with records or [mapping]; a source reads its answer one way");
+    }
+    let gone: &[&str] = if map {
+        &["records", "mapping"]
+    } else if over.contains_key("records") {
+        &["map"]
+    } else {
+        &[]
+    };
+    for key in gone {
+        base.remove(*key);
+        nodes.retain(|node, _| node.first().map(String::as_str) != Some(key));
+    }
+    Ok(())
 }
 
 /// Every node of `table` under `path`, marked `kind`.

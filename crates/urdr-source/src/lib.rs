@@ -10,6 +10,7 @@ pub mod http;
 pub mod map;
 pub mod presets;
 pub mod query;
+pub mod record;
 pub mod time;
 
 use std::sync::Arc;

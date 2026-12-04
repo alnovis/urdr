@@ -12,10 +12,11 @@ use jaq_core::{Compiler, Ctx, Vars};
 use jaq_json::Val;
 use jiff::tz::TimeZone;
 use serde_json::Value;
-use urdr_config::http::TimeUnit;
+use urdr_config::http::{Mapping, TimeUnit};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 
+use crate::record;
 use crate::time::record_time;
 
 /// Filters left out of the expression's library: the environment holds the
@@ -46,9 +47,11 @@ pub enum MapError {
     Reported { count: usize },
 }
 
-/// A compiled jq expression: a source's `map`, or its paging `cursor`.
+/// A compiled jq expression: a source's `map`, its `records` with the
+/// `[mapping]` that reads each output, or its paging `cursor`.
 pub struct Map {
     filter: jaq_core::Filter<JustLut<Val>>,
+    mapping: Option<Mapping>,
 }
 
 /// How a source writes time, for the output of `map`.
@@ -99,7 +102,17 @@ impl Map {
                     None => "does not compile".into(),
                 }
             })?;
-        Ok(Self { filter })
+        Ok(Self {
+            filter,
+            mapping: None,
+        })
+    }
+
+    /// `records` compiled, each of its outputs read by `mapping`.
+    pub fn records(code: &str, mapping: Mapping) -> Result<Self, String> {
+        let mut map = Self::compile(code)?;
+        map.mapping = Some(mapping);
+        Ok(map)
     }
 
     /// The messages `map` makes of a response body: at most `max`, more is
@@ -155,11 +168,11 @@ impl Map {
             }
             let value = jaq_core::unwrap_valr(out).map_err(|_| MapError::Failed { output })?;
             let problem = |problem| MapError::Output { output, problem };
-            messages.push(
-                json(&value)
-                    .and_then(|v| message(v, times))
-                    .map_err(problem)?,
-            );
+            let read = |value: Value| match &self.mapping {
+                None => message(value, times),
+                Some(mapping) => record::read(&value, mapping, times.unit, times.tz),
+            };
+            messages.push(json(&value).and_then(read).map_err(problem)?);
         }
         Ok(messages)
     }

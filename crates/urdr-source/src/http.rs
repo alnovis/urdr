@@ -331,8 +331,16 @@ impl Compiled {
             Some(Paging::Cursor { cursor }) => Some(compile("paging.cursor", cursor)?),
             _ => None,
         };
+        let map = match (&config.map, &config.records, &config.mapping) {
+            (Some(map), _, _) => compile("map", map)?,
+            (None, Some(records), Some(mapping)) => {
+                Map::records(records, mapping.clone()).map_err(|e| format!("records: {e}"))?
+            }
+            // Loading refuses a source without either.
+            _ => return Err("map: none, and no records with [mapping]".into()),
+        };
         Ok(Self {
-            map: compile("map", &config.map)?,
+            map,
             cursor,
             total: config
                 .total

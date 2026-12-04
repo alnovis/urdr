@@ -527,6 +527,40 @@ fn show_follows_a_user_preset_to_its_base() {
 }
 
 #[test]
+fn show_names_the_way_a_source_reads_its_answer() {
+    let declarative = "type = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\n\
+                       records = \".hits[]\"\n\
+                       [mapping]\ntime = \"timestamp\"\nservice = [\"app\", \"source\"]\n\
+                       strip_service_prefix = \"env-\"\ntext = \"message\"\n\
+                       [request]\npath = \"/search\"\nparams = { q = \"{query}\" }\n";
+    let presets = Presets::new(&[("declarative", declarative)]).unwrap();
+    let sources = "[source.qa]\npreset = \"declarative\"\n\
+                   [source.qa.mapping]\nlevel = [\"app_level\", \"log_level\"]\n\
+                   [source.own]\npreset = \"declarative\"\n\
+                   map = '.hits[] | {time: .t, service: .s, text: .m}'\n";
+    let catalog = Catalog::with_presets("", sources, &[("orders", PROFILE)], &presets).unwrap();
+    let qa = show(&catalog, "qa").unwrap();
+    assert!(qa.contains("  jq: records (preset declarative)\n"), "{qa}");
+    assert!(
+        qa.contains(
+            "  mapping: time timestamp (preset declarative), service app source (preset declarative), \
+             level app_level log_level (source), text message (preset declarative), \
+             drop none (default), drop_prefixes none (default), \
+             strip_service_prefix set (preset declarative)\n"
+        ),
+        "{qa}"
+    );
+    assert!(!qa.contains("env-") && !qa.contains(".hits"), "{qa}");
+    // A map of its own: only the way in force shows.
+    let own = show(&catalog, "own").unwrap();
+    assert!(own.contains("  jq: map (source)\n"), "{own}");
+    assert!(
+        !own.contains("mapping") && !own.contains("records"),
+        "{own}"
+    );
+}
+
+#[test]
 fn show_prints_no_value_of_the_request() {
     let catalog = catalog_of(
         r#"

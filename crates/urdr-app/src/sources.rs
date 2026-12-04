@@ -221,7 +221,10 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                 config.tz,
                 at("tz")
             ));
-            let mut jq = vec![format!("map ({})", at("map"))];
+            let mut jq = vec![match &config.map {
+                Some(_) => format!("map ({})", at("map")),
+                None => format!("records ({})", at("records")),
+            }];
             jq.extend(
                 config
                     .total
@@ -235,6 +238,32 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                     .map(|_| format!("errors ({})", at("errors"))),
             );
             lines.line(format!("  jq: {}", jq.join(", ")));
+            // Field names are config; the prefix is a value, said as set.
+            if let Some(mapping) = &config.mapping {
+                let part = |key: &str, names: &[String]| {
+                    let names = if names.is_empty() {
+                        "none".to_string()
+                    } else {
+                        names.join(" ")
+                    };
+                    format!("{key} {names} ({})", under(&["mapping", key]))
+                };
+                let mut parts = vec![
+                    part("time", std::slice::from_ref(&mapping.time)),
+                    part("service", &mapping.service),
+                    part("level", &mapping.level),
+                    part("text", &mapping.text),
+                    part("drop", &mapping.drop),
+                    part("drop_prefixes", &mapping.drop_prefixes),
+                ];
+                if mapping.strip_service_prefix.is_some() {
+                    parts.push(format!(
+                        "strip_service_prefix set ({})",
+                        under(&["mapping", "strip_service_prefix"])
+                    ));
+                }
+                lines.line(format!("  mapping: {}", parts.join(", ")));
+            }
             let paging = match &config.paging {
                 None => "none",
                 Some(Paging::Offset) => "offset",
