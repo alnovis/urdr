@@ -3,7 +3,7 @@
 //! against exactly, the same for the first fetch, a row filter's search,
 //! every expansion batch and the data probe.
 
-use urdr_config::http::{FieldSearch, Filter, HttpSource, QueryLanguage};
+use urdr_config::http::{FieldSearch, Filter, HttpSource};
 use urdr_config::logical::{self, Carried};
 use urdr_config::profile::{FieldNames, Profile};
 use urdr_config::source::Source as SourceConfig;
@@ -27,7 +27,10 @@ pub(crate) struct NotSearched(pub String);
 /// named once for the whole call, whichever fetch made it.
 pub(crate) fn join_notices(notices: &mut Vec<Notice>, more: Vec<Notice>) {
     for notice in more {
-        let repeated = matches!(notice, Notice::FieldAsText { .. }) && notices.contains(&notice);
+        let repeated = matches!(
+            notice,
+            Notice::FieldAsText { .. } | Notice::FieldDeclaredText { .. }
+        ) && notices.contains(&notice);
         if !repeated {
             notices.push(notice);
         }
@@ -200,15 +203,13 @@ impl<'a> Terms<'a> {
     /// The notices of logical fields looked for in the text, `fields`
     /// named as the profile names them, each once.
     pub(crate) fn notices(&self, fields: &[String]) -> Vec<Notice> {
-        let Some(http) = self.logical else {
+        if self.logical.is_none() {
             return Vec::new();
-        };
-        let language: QueryLanguage = http.query;
+        }
         fields
             .iter()
-            .map(|field| Notice::FieldAsText {
+            .map(|field| Notice::FieldDeclaredText {
                 field: field.clone(),
-                language,
             })
             .collect()
     }

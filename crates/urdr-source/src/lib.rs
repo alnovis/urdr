@@ -125,6 +125,10 @@ pub enum Notice {
         field: String,
         language: QueryLanguage,
     },
+    /// A logical field the source declares searched as text
+    /// (`{ text = true }`), sent as `contains` while other fields of the
+    /// same query may be searched as fields; the core matches it exactly.
+    FieldDeclaredText { field: String },
     /// As many messages as `page_size`: the backend may have cut the page.
     PageFull { page_size: usize },
     /// Messages outside the window, dropped; `by` is the farthest.

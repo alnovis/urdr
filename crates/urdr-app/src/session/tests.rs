@@ -171,13 +171,32 @@ fn a_field_searched_as_text_is_named_wherever_the_profile_selects_by_it() {
         };
         notice(source, profile, &text).as_str().to_string()
     };
+    let declared = |field: &str| {
+        let text = Notice::FieldDeclaredText {
+            field: field.into(),
+        };
+        notice(source, profile, &text).as_str().to_string()
+    };
     for field in ["till_id", "trace_id"] {
+        let fallback = shown(field);
         assert!(
-            shown(field).contains(&format!("; field {field} was searched as text")),
-            "{}",
-            shown(field)
+            fallback.contains(&format!("; field {field} was searched as text")),
+            "{fallback}"
+        );
+        // Only the fallback says the source has no field search.
+        assert!(
+            fallback.contains("has no field search in logql"),
+            "{fallback}"
+        );
+        let declared = declared(field);
+        assert_eq!(
+            declared,
+            format!(
+                "notice: source logs searched field {field} as text, as configured; the core checked the field exactly"
+            )
         );
     }
     // A name the profile does not write is not repeated.
     assert!(shown("other").contains("; field (a field) was searched"));
+    assert!(declared("other").contains(" field (a field) as text"));
 }

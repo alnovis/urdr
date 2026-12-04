@@ -100,9 +100,8 @@ fn logical_names_stay_for_the_check_and_the_backend_gets_its_own() {
     assert_eq!(prepared.as_text, ["k8s.pod.name"]);
     assert_eq!(
         terms.notices(&prepared.as_text),
-        [Notice::FieldAsText {
+        [Notice::FieldDeclaredText {
             field: "k8s.pod.name".into(),
-            language: QueryLanguage::Lucene,
         }]
     );
 }
@@ -134,25 +133,37 @@ fn a_term_the_pair_check_did_not_see_is_refused_not_sent() {
 
 #[test]
 fn a_text_search_is_named_once_for_the_whole_call() {
+    // A fallback of the backend and a declared text search, each its own.
     let text = |field: &str| Notice::FieldAsText {
         field: field.into(),
         language: QueryLanguage::Lucene,
     };
-    let mut first = vec![text("k8s.pod.name"), Notice::NotMatched { count: 2 }];
+    let declared = |field: &str| Notice::FieldDeclaredText {
+        field: field.into(),
+    };
+    let mut first = vec![
+        text("trace"),
+        declared("k8s.pod.name"),
+        Notice::NotMatched { count: 2 },
+    ];
     join_notices(
         &mut first,
         vec![
-            text("k8s.pod.name"),
-            text("app.name"),
+            text("trace"),
+            declared("k8s.pod.name"),
+            declared("app.name"),
+            declared("trace"),
             Notice::NotMatched { count: 1 },
         ],
     );
     assert_eq!(
         first,
         [
-            text("k8s.pod.name"),
+            text("trace"),
+            declared("k8s.pod.name"),
             Notice::NotMatched { count: 2 },
-            text("app.name"),
+            declared("app.name"),
+            declared("trace"),
             Notice::NotMatched { count: 1 },
         ]
     );

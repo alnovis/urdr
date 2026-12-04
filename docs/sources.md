@@ -568,10 +568,11 @@ before.
 What a fetch did that changes how to read the result goes into the header,
 one `notice:` line each, from fixed templates:
 
-- a field search sent as `contains` because the query language has none,
-  or a logical field declared `{ text = true }`, with the field named as
-  the profile writes it in `search`, a row filter's `filter_search` or
-  `expand`;
+- a field search sent as `contains` because the query language has none;
+- a logical field declared `{ text = true }`, searched as text as
+  configured while other fields of the same query may go as fields, once
+  per call; this one and the one above name the field as the profile
+  writes it in `search`, a row filter's `filter_search` or `expand`;
 - `page is full (page_size N) and the source has no paging`: as many
   messages as `page_size` (the value of `{limit}`) from a source without
   `paging`, so the backend may have cut the page;

@@ -2113,28 +2113,33 @@ pub fn source_error(name: &ConfigText, error: FetchError) -> AppError {
     }
 }
 
+/// `field` as the profile writes it, wherever a fetch selects by it: the
+/// search, a row filter's search, the expansion; never the notice's own
+/// text.
+fn selecting_field(profile: &Profile, field: &str) -> SafeText {
+    profile
+        .search
+        .iter()
+        .chain(profile.row.filter_search.values())
+        .find_map(|s| match s {
+            Search::Field { field: f, .. } if f.as_str() == field => Some(f),
+            _ => None,
+        })
+        .or_else(|| {
+            let expand = &profile.expand.as_ref()?.field;
+            (expand.as_str() == field).then_some(expand)
+        })
+        .map(|f| SafeText::from(f.clone()))
+        .unwrap_or_else(|| SafeText::literal("(a field)"))
+}
+
 /// A notice of the fetch as a header line, from fixed templates: field
 /// names come from the profile, the rest are numbers and config names.
 fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
     let source = SafeText::from(source.clone());
     match notice {
         Notice::FieldAsText { field, language } => {
-            // The name as the profile writes it, wherever a fetch selects
-            // by it: the search, a row filter's search, the expansion.
-            let field = profile
-                .search
-                .iter()
-                .chain(profile.row.filter_search.values())
-                .find_map(|s| match s {
-                    Search::Field { field: f, .. } if f.as_str() == field => Some(f),
-                    _ => None,
-                })
-                .or_else(|| {
-                    let expand = &profile.expand.as_ref()?.field;
-                    (expand.as_str() == field).then_some(expand)
-                })
-                .map(|f| SafeText::from(f.clone()))
-                .unwrap_or_else(|| SafeText::literal("(a field)"));
+            let field = selecting_field(profile, field);
             let language = SafeText::literal(match language {
                 QueryLanguage::Lucene => "lucene",
                 QueryLanguage::Logql => "logql",
@@ -2150,6 +2155,13 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
                 " was searched as text, the core still matches the field exactly"
             )
         }
+        Notice::FieldDeclaredText { field } => safe_format!(
+            "notice: source ",
+            source,
+            " searched field ",
+            selecting_field(profile, field),
+            " as text, as configured; the core checked the field exactly"
+        ),
         Notice::PageFull { page_size } => safe_format!(
             "notice: page is full (page_size ",
             SafeText::from(*page_size),

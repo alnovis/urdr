@@ -285,11 +285,15 @@ fn a_logical_profile_keeps_the_collectors_protection_through_a_timeline() {
         for logical in ["order.id", "order.note", "trace.id"] {
             assert!(!seen.iter().any(|s| s.contains(logical)), "{seen:?}");
         }
+        // Declared, not a fallback: the same query searched order_id as a
+        // field.
         assert_eq!(
-            page.matches("order.note was searched as text").count(),
+            page.matches("notice: source logs searched field order.note as text, as configured; the core checked the field exactly")
+                .count(),
             1,
             "{page}"
         );
+        assert!(!page.contains("has no field search"), "{page}");
 
         // Each dropped message by its own step.
         assert!(
