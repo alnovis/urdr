@@ -302,6 +302,25 @@ fn both_ways_in_one_layer_are_refused_by_name() {
             "source logs: preset team sets map with records or [mapping]; a source reads its answer one way"
         ]
     );
+    // A preset with no base is a first layer: a map of the source above
+    // must not hide its conflict.
+    let presets = Presets::default()
+        .with_user(&[(
+            "alone",
+            "type = \"http\"\nmap = '.x'\nrecords = '.y'\n[mapping]\ntime = \"t\"\n",
+        )])
+        .unwrap();
+    let Err(SourceError::Invalid(problems)) =
+        sources_with_presets("[source.logs]\npreset = \"alone\"\nmap = '.z'\n", &presets)
+    else {
+        panic!("refused");
+    };
+    assert_eq!(
+        problems,
+        [
+            "source logs: preset alone sets map with records or [mapping]; a source reads its answer one way"
+        ]
+    );
     // Half of the pair, left after the merge, is named by the check.
     let records_over_map =
         load("base = \"https://logs.example\"\nrecords = '.hits[]'\n").unwrap_err();

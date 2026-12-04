@@ -240,6 +240,7 @@ pub(crate) fn apply(
     }
     let mut layers = layers.into_iter();
     let (first, mut base) = layers.next().expect("one layer at least");
+    one_way(&base).map_err(|both| vec![format!("{at}: preset {first} {both}")])?;
     mark(
         &mut Vec::new(),
         &base,
@@ -293,11 +294,8 @@ fn switch(
     over: &toml::Table,
     nodes: &mut BTreeMap<Vec<String>, Kind>,
 ) -> Result<(), &'static str> {
-    let map = over.contains_key("map");
-    if map && (over.contains_key("records") || over.contains_key("mapping")) {
-        return Err("sets map with records or [mapping]; a source reads its answer one way");
-    }
-    let gone: &[&str] = if map {
+    one_way(over)?;
+    let gone: &[&str] = if over.contains_key("map") {
         &["records", "mapping"]
     } else if over.contains_key("records") {
         &["map"]
@@ -307,6 +305,17 @@ fn switch(
     for key in gone {
         base.remove(*key);
         nodes.retain(|node, _| node.first().map(String::as_str) != Some(key));
+    }
+    Ok(())
+}
+
+/// One layer reads the answer one way: `map`, or `records` and
+/// `[mapping]`, never both. Checked on every layer, the first included,
+/// so a layer above cannot hide the conflict.
+fn one_way(layer: &toml::Table) -> Result<(), &'static str> {
+    if layer.contains_key("map") && (layer.contains_key("records") || layer.contains_key("mapping"))
+    {
+        return Err("sets map with records or [mapping]; a source reads its answer one way");
     }
     Ok(())
 }
