@@ -29,8 +29,14 @@ fn read(name: &str) -> String {
 const CONFIG: &str =
     "[categories]\n\"operator_code\" = \"opaque\"\n\"meta.operator\" = \"opaque\"\n";
 
-/// Both sources of the stand, `{url}` and `{run}` put in.
+/// Both sources of the stand, `{url}` and `{run}` put in, with the
+/// portable profile.
 fn catalog(graylog: &str, loki: &str, run: &str) -> Catalog {
+    catalog_of(&read("profile.toml"), graylog, loki, run)
+}
+
+/// `catalog` with `profile` in place of the portable one.
+fn catalog_of(profile: &str, graylog: &str, loki: &str, run: &str) -> Catalog {
     let fill = |text: String, url: &str| text.replace("{url}", url).replace("{run}", run);
     let sources = format!(
         "{}\n{}",
@@ -40,7 +46,7 @@ fn catalog(graylog: &str, loki: &str, run: &str) -> Catalog {
     Catalog::with_presets(
         CONFIG,
         &sources,
-        &[("portable", &read("profile.toml"))],
+        &[("portable", profile)],
         &crate::presets(),
     )
     .unwrap()
@@ -63,6 +69,37 @@ fn the_portable_profile_fits_both_layouts_and_names_nothing_protected() {
     for logical in ["order.id", "trace.id", "k8s.pod", "op.ref", "party.label"] {
         assert!(!detectors.is_person_key(logical), "{logical}");
         assert!(!urdr_sanitize::detect::is_secret_key(logical), "{logical}");
+    }
+}
+
+#[test]
+fn a_field_neither_layout_searches_is_refused_on_both_before_any_request() {
+    // k8s.pod is declared on both sources, with no search: in the search,
+    // and as the expansion's field.
+    let portable = read("profile.toml");
+    let search = r#"search = [{ field = "order.id", equals = "{key}" }]"#;
+    let expand = r#"expand = { field = "trace.id","#;
+    assert!(portable.contains(search) && portable.contains(expand));
+    let cases = [
+        portable.replace(
+            search,
+            r#"search = [{ field = "k8s.pod", equals = "{key}" }]"#,
+        ),
+        portable.replace(expand, r#"expand = { field = "k8s.pod","#),
+    ];
+    for profile in &cases {
+        let catalog = catalog_of(profile, "http://192.168.0.1:1", "http://192.168.0.1:2", "r");
+        let profile = &catalog.profiles["portable"];
+        for (name, source) in &catalog.sources {
+            let terms = crate::pipeline::Terms::new(profile, name.as_str(), source);
+            let Err(problems) = terms else {
+                panic!("{name}: a field with no search was let through");
+            };
+            assert!(
+                problems.iter().any(|p| p.contains("k8s.pod")),
+                "{name}: {problems:?}"
+            );
+        }
     }
 }
 
