@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 use urdr_config::catalog::Catalog;
 use urdr_config::config::{Class, TextMode};
 use urdr_config::http::{Filter, HttpSource, QueryLanguage};
+use urdr_config::logical::Carried;
 use urdr_config::pattern;
 use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
 use urdr_config::source::Source as SourceConfig;
@@ -1024,8 +1025,11 @@ impl App {
         let mut records = records;
         pipeline::sort(&mut records);
         let not_carried: usize = records.iter().map(|r| r.dropped).sum();
-        let sorted: Vec<(InternalId, Message)> =
-            records.into_iter().map(|r| (r.id, r.message)).collect();
+        // By position, as the messages: the collector's keys of a record.
+        let (sorted, carried): (Vec<(InternalId, Message)>, Vec<Option<Carried>>) = records
+            .into_iter()
+            .map(|r| ((r.id, r.message), r.carried))
+            .unzip();
         let expanded: Vec<bool> = sorted
             .iter()
             .map(|(id, _)| first.as_ref().is_some_and(|ids| !ids.contains(id)))
@@ -1066,8 +1070,14 @@ impl App {
             .iter()
             .zip(&texts)
             .zip(&fields)
-            .map(|((message, text), fields)| {
-                let safe = sanitizer.message(message, text, fields, None);
+            .zip(&carried)
+            .map(|(((message, text), fields), carried)| {
+                let safe = match carried {
+                    Some(carried) => {
+                        sanitizer.logical_message(message, text, fields, None, carried)
+                    }
+                    None => sanitizer.message(message, text, fields, None),
+                };
                 counts.hidden += safe.counts.hidden;
                 counts.merged += safe.counts.merged;
                 counts.ambiguous += safe.counts.ambiguous;
@@ -1085,7 +1095,7 @@ impl App {
             .collect();
         let resolve = |read: &FieldRef| {
             let &i = position.get(&read.message)?;
-            sanitizer.field_decision(&fields[i], &texts[i], read, None)
+            sanitizer.field_decision(&fields[i], &texts[i], read, carried[i].as_ref())
         };
         // The engine counted services over these same messages.
         let service_of: HashMap<&str, usize> = report
@@ -2159,3 +2169,6 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

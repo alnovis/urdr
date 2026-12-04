@@ -4,7 +4,7 @@
 //! every expansion batch and the data probe.
 
 use urdr_config::http::{FieldSearch, Filter, HttpSource, QueryLanguage};
-use urdr_config::logical;
+use urdr_config::logical::{self, Carried};
 use urdr_config::profile::{FieldNames, Profile};
 use urdr_config::source::Source as SourceConfig;
 use urdr_model::id::{Content, InternalId, Scope};
@@ -43,6 +43,9 @@ pub(crate) struct Record {
     pub message: Message,
     /// Declared fields left out of it as objects or arrays.
     pub dropped: usize,
+    /// The collector's keys each logical field was read by, for a profile
+    /// naming them: the field keeps the protection they gave it.
+    pub carried: Option<Carried>,
 }
 
 /// Records in the order of `identify`, by the ids they carry: whole, so
@@ -169,12 +172,16 @@ impl<'a> Terms<'a> {
                 continue;
             }
             let content = Content::of(&message);
-            let (message, dropped) = match self.logical {
+            let (message, dropped, carried) = match self.logical {
                 Some(http) => {
                     let normalized = logical::normalize(&http.fields, message);
-                    (normalized.message, normalized.dropped)
+                    (
+                        normalized.message,
+                        normalized.dropped,
+                        Some(normalized.carried),
+                    )
                 }
-                None => (message, 0),
+                None => (message, 0, None),
             };
             if !matches(&message, local) {
                 kept.unmatched += 1;
@@ -184,6 +191,7 @@ impl<'a> Terms<'a> {
                 id: scope.id(content),
                 message,
                 dropped,
+                carried,
             });
         }
         kept
