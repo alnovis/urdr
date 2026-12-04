@@ -9,7 +9,12 @@ on:
       - crates/urdr-model/**
       - crates/urdr-app/**
       - crates/urdr-seed/**
+      - crates/urdr-engine/**
+      - crates/urdr-sanitize/**
+      - crates/urdr-decode/**
+      - crates/urdr-render/**
       - profiles/store/**
+      - profiles/portable/**
       - xtask/src/seed.rs
       - deploy/engines/**
       - Cargo.lock
@@ -22,7 +27,12 @@ on:
       - crates/urdr-model/**
       - crates/urdr-app/**
       - crates/urdr-seed/**
+      - crates/urdr-engine/**
+      - crates/urdr-sanitize/**
+      - crates/urdr-decode/**
+      - crates/urdr-render/**
       - profiles/store/**
+      - profiles/portable/**
       - xtask/src/seed.rs
       - deploy/engines/**
       - Cargo.lock
@@ -64,6 +74,7 @@ jobs:
         run: |
           cargo test --locked -p urdr-source --test engines --no-run
           cargo test --locked -p urdr-app --test loki_golden --no-run
+          cargo test --locked -p urdr-app --lib --no-run
           cargo build --locked -p xtask
 
       # OpenSearch refuses to start below this; k3d nodes share the host's kernel.
@@ -99,6 +110,14 @@ jobs:
         env:
           URDR_ENGINE_LOKI_URL: http://127.0.0.1:31000
         run: cargo test --locked -p urdr-app --test loki_golden -- --ignored --nocapture
+
+      # After the preset tests, which make the GELF input on a fresh Graylog.
+      - name: The portable profile on Graylog and Loki
+        env:
+          URDR_ENGINE_LOKI_URL: http://127.0.0.1:31000
+          URDR_ENGINE_GRAYLOG_URL: http://127.0.0.1:31004
+          URDR_ENGINE_GRAYLOG_GELF_URL: http://127.0.0.1:31005
+        run: "cargo test --locked -p urdr-app --lib session::tests::stand:: -- --ignored --nocapture"
 
       - name: Seed the store fixture as docs/e2e.md does
         run: cargo xtask seed-loki --url http://127.0.0.1:31000 --fixture profiles/store/fixture.jsonl

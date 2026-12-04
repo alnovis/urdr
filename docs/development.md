@@ -54,9 +54,11 @@ Two kinds of tests carry the security promises and fail loudly:
 ## Engines
 
 Every preset is tested against its real engine. The Engines workflow does
-it on changes to the sources, the config, the app layer or the manifests:
-it starts the engines in `k3d` from [deploy/engines](../deploy/engines)
-and runs the preset tests and the Loki golden test. Locally, apply
+it on changes to the sources, the config, the app layer and the crates
+under it, the fixtures or the manifests: it starts the engines in `k3d`
+from [deploy/engines](../deploy/engines) and runs the preset tests, the
+Loki golden test, and the stand of the portable profile on Graylog and
+Loki (`profiles/portable`), in that order. Locally, apply
 `deploy/engines/overlays/local` to a node and point the tests at it with
 the variables listed in that README.
 
