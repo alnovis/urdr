@@ -48,13 +48,20 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   A fetch does not apply them yet: `timeline` and the data probe of
   `urd sources --check --profile` refuse such a profile instead of
   searching by the collector's names.
-- `urd profile check` warns when a rule reads into a group a field that a
-  path category protects, written exactly as the category's path, and the
-  group's type is not that category, or the group is a link or the
-  `value` of a `gaps` check: the report would show the value, or numbers
-  between such values, while the message card shows a token.
 
 ### Changed
+
+- A group a rule reads from a field keeps that field's protection in the
+  report, as the message card has it: a category of the path or a secret
+  or person key name prints a token of that category whatever the group's
+  type; a protected key above the field, a value read whole that holds a
+  JWT, credentials or decoded JSON, two categories for one value or a field
+  no longer found print `<hidden>`, counted as `report values hidden N`.
+  A type still decides whether and how an open value is shown. A link whose value is protected
+  is left out unless its target takes that category as its key, and a
+  missing range of a gaps check is not shown when a number around it was
+  read from a protected field. `<hidden>` joins the marks a profile's
+  printed text may not hold.
 
 - The built-in personal key names keep only those that name personal
   data in any system: names (by role too, such as `payerName`), dates of

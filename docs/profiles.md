@@ -79,11 +79,12 @@ in "Reference" below.
 
 ## Group values in output
 
-A value a rule extracts into a group has no path, so a path category
-(`[categories]`) cannot apply to it, and detectors do not catch names in free
-text. A rule `match = '^Shipped to (?P<buyer>.+)$'` with the label
-`shipped to {buyer}` would print the buyer's name as is. So a group used in a
-label, a column or a check reaches output only if `[types]` says what it is:
+A value a rule captures from the text into a group has no path, so a path
+category (`[categories]`) cannot apply to it, and detectors do not catch
+names in free text. A rule `match = '^Shipped to (?P<buyer>.+)$'` with the
+label `shipped to {buyer}` would print the buyer's name as is. So a group
+used in a label, a column or a check reaches output only if `[types]` says
+what it is:
 
 | Type | Output |
 |---|---|
@@ -96,26 +97,36 @@ An `int` or `decimal` value still goes through the detectors: a card number
 is an integer too. A value that does not parse as its type is shown as
 `<invalid>` and counted in the header.
 
-A group read from a field with `fields.<group> = { field }` is printed by
-its type too, today even when a path category protects that field: the
-message card then shows a token while the report row shows the value.
-`urd profile check` warns when the path is written exactly as a category's
-and the group's type is not that category; when such a group is a link,
-which prints its value as a key of the target profile; and when it is the
-`value` of a `gaps` check, whose missing ranges print numbers between its
-values. The last two do so whatever the group's type. A path the category
-reaches through `*`, through the keys a record actually holds or through
-a protected key above the field is not seen, so no warning proves
-nothing. Until the report applies the field's protection to such groups,
-type them `{ category = "..." }`: that covers labels, columns and check
-entries that print the group, not links or `gaps` ranges, so keep such a
-group out of those.
+A group read from a field with `fields.<group> = { field }`, or cut from
+one by `match`, keeps where it was read, and the report applies what
+protects that field, as the message card does: a category of the path
+(through `*` too, on the keys the record actually holds), a secret or
+person key name, and for a logical field what its collector's keys asked
+for. The field's protection only narrows what the type shows, never
+widens it: a group without a type still reaches no output, a `text` group
+under `rules-only` is still `<omitted>`. For a group that may be shown:
+
+- a category, or a secret or person key, prints a token of that category
+  (`<key>` when it is the requested key), whatever the type;
+- a value under a protected key, a field read whole that holds a JWT,
+  Basic credentials, an opaque payload or decoded JSON, two categories for
+  one value, or a field no longer found prints `<hidden>`, counted in the
+  header as `report values hidden N`;
+- an open field prints by the type as above.
+
+A value standing for several rows -- a link, a repeated value, its group
+-- takes the protection of every field it was read from: one agreed
+category gives its token, two give `<hidden>`, whatever the order of the
+rows. A link whose value is protected is kept only as a token of the same
+category, when its target's `key_category` is that category; otherwise it
+is left out and counted in `links dropped`. A missing range of `gaps` is
+shown only when no number around it was read from a protected field.
 
 Strings of the profile that output prints as written -- label templates,
 rule categories and stages, rule services, `stages`, `compare` names, check
 categories, linked profile names -- must hold no control, bidi or
 zero-width character and nothing that reads as a token (`<name:hex>`,
-`<key>`, `<invalid>`, `<omitted>`); `urd profile check` rejects them, so a template copied
+`<key>`, `<invalid>`, `<omitted>`, `<hidden>`); `urd profile check` rejects them, so a template copied
 from a log carries neither into output. A group used only for identity, binding, filters or
 `compare` needs no type: its value does not reach output. A group of
 `links` needs none either: the target profile types it (the Links row of
@@ -625,10 +636,7 @@ This is where outside users come in, so it gets its own tooling:
     `text = "full"` under a `rules-only` config; a config category with a
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
-    primitives"); a group read from a path a category protects, written
-    exactly as the category's, whose type is not that category, or which
-    is a link or the `value` of a `gaps` check (see "Group values in
-    output").
+    primitives").
   - `--source <name>`: a profile with `field_names = "logical"` is also
     checked against that source of the config directory (see "Logical
     field names"); a profile without it passes this part as it is.

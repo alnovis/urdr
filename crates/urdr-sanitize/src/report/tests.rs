@@ -83,9 +83,14 @@ fn one(config: &str, value: Raw) -> (SafeValue, ReportCounts) {
     let detectors = Detectors::new(&config).unwrap();
     let tokens = Tokenizer::new(b"master", [7; 8]);
     let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042")).unwrap();
-    let mut safe = sanitizer.report(report(vec![("v", value)], Vec::new()));
+    let mut safe = sanitizer.report(report(vec![("v", value)], Vec::new()), no_field);
     let value = safe.report.rows.remove(0).values.remove("v").unwrap();
     (value, safe.counts)
+}
+
+/// A resolver for reports whose values come from no field.
+fn no_field(read: &FieldRef) -> Option<Protection> {
+    panic!("no field read is expected: {}", read.path)
 }
 
 /// Pieces written with tokens as `<category>`.
@@ -106,6 +111,7 @@ fn shown(value: &SafeValue) -> String {
         SafeValue::Key => "<key>".into(),
         SafeValue::Invalid => "<invalid>".into(),
         SafeValue::Omitted => "(omitted)".into(),
+        SafeValue::Hidden => "<hidden>".into(),
         SafeValue::Untyped => "(untyped)".into(),
     }
 }
@@ -229,7 +235,7 @@ fn profile_strings_pass_as_written() {
         category: rule.category.clone(),
         ambiguous: false,
     };
-    let safe = sanitizer.report(report(Vec::new(), vec![event]));
+    let safe = sanitizer.report(report(Vec::new(), vec![event]), no_field);
     let event = &safe.report.rows[0].events[0];
     let label: String = event
         .label
@@ -241,4 +247,220 @@ fn profile_strings_pass_as_written() {
         .collect();
     assert_eq!(label, "stored 418 for <key>");
     assert_eq!(event.category.as_ref().map(SafeText::as_str), Some("audit"));
+}
+
+mod fields {
+    use std::cell::Cell;
+
+    use urdr_model::id::identify;
+    use urdr_model::message::{Level, Message};
+    use urdr_model::raw::{FieldRef, Gap};
+    use urdr_model::report::{Finding, Link};
+
+    use super::*;
+    use crate::sanitize::{LinkTarget, Protection};
+
+    /// Text of the profile, as loading makes it.
+    fn written(text: &str) -> ConfigText {
+        serde_json::from_value(serde_json::json!(text)).unwrap()
+    }
+
+    /// A read of `path` in a record of its own.
+    fn read(path: &str) -> FieldRef {
+        let message = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: path.into(),
+            fields: Default::default(),
+        };
+        FieldRef {
+            message: identify(vec![message])[0].0,
+            path: path.into(),
+            in_text: false,
+        }
+    }
+
+    fn from(text: &str, group: &str, reads: &[&FieldRef]) -> Raw {
+        raw(
+            text,
+            Origin::Field {
+                group: group.into(),
+                reads: reads.iter().map(|&r| r.clone()).collect(),
+            },
+        )
+    }
+
+    /// The protection of each path, and how many times the app was asked.
+    struct Fields {
+        known: BTreeMap<String, Option<Protection>>,
+        asked: Cell<usize>,
+    }
+
+    impl Fields {
+        fn new(known: &[(&str, Option<Protection>)]) -> Self {
+            Self {
+                known: known
+                    .iter()
+                    .map(|(path, p)| (path.to_string(), p.clone()))
+                    .collect(),
+                asked: Cell::new(0),
+            }
+        }
+
+        fn resolve(&self) -> impl FnMut(&FieldRef) -> Option<Protection> + '_ {
+            |read| {
+                self.asked.set(self.asked.get() + 1);
+                self.known[&read.path].clone()
+            }
+        }
+    }
+
+    fn sanitize(config: &str, report: Report<Raw, ConfigText, Gap>, fields: &Fields) -> SafeReport {
+        let config = Config::from_toml(config).unwrap();
+        let profile = Profile::from_toml(PROFILE).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = Tokenizer::new(b"master", [7; 8]);
+        let targets = BTreeMap::from([
+            (
+                "plain".to_string(),
+                LinkTarget {
+                    key: urdr_config::pattern::compile("^[0-9]+$").unwrap(),
+                    category: None,
+                },
+            ),
+            (
+                "phones".to_string(),
+                LinkTarget {
+                    key: urdr_config::pattern::compile("^[0-9]+$").unwrap(),
+                    category: Some("phone".into()),
+                },
+            ),
+        ]);
+        let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042"))
+            .unwrap()
+            .with_links(targets);
+        sanitizer.report(report, fields.resolve())
+    }
+
+    fn values(safe: &SafeReport) -> Vec<String> {
+        safe.report.rows[0].values.values().map(shown).collect()
+    }
+
+    #[test]
+    fn a_field_narrows_what_the_type_shows_and_never_widens_it() {
+        let (open, phone, secret) = (read("a"), read("b"), read("c"));
+        let fields = Fields::new(&[
+            ("a", Some(Protection::Open)),
+            ("b", Some(Protection::Category("opaque".into()))),
+            ("c", Some(Protection::Secret)),
+        ]);
+        let report = report(
+            vec![
+                ("1", from("418", "seq", &[&open])),
+                ("2", from("419", "seq", &[&phone])),
+                ("3", from("Ivan", "note", &[&secret])),
+                // An untyped group stays unshown, whatever its field.
+                ("4", from("x", "untyped", &[&phone])),
+            ],
+            Vec::new(),
+        );
+        let safe = sanitize(CONFIG, report, &fields);
+        assert_eq!(values(&safe), ["418", "<opaque>", "<secret>", "(untyped)"]);
+        // rules-only keeps a text group omitted.
+        let report = super::report(vec![("1", from("Ivan", "note", &[&secret]))], Vec::new());
+        let safe = sanitize("text = \"rules-only\"", report, &fields);
+        assert_eq!(values(&safe), ["(omitted)"]);
+    }
+
+    #[test]
+    fn reads_that_agree_give_a_token_and_others_hide_the_value_once_asked() {
+        let (phone, other, gone, open) = (read("a"), read("b"), read("c"), read("d"));
+        let fields = Fields::new(&[
+            ("a", Some(Protection::Category("opaque".into()))),
+            ("b", Some(Protection::Secret)),
+            ("c", None),
+            ("d", Some(Protection::Open)),
+        ]);
+        let label = vec![
+            Part::Text(written("seen ")),
+            Part::Value(from("418", "seq", &[&phone])),
+        ];
+        let event = Event {
+            message: ExternalId::from_position(0),
+            outcome: Outcome::Note,
+            label,
+            category: None,
+            ambiguous: false,
+        };
+        let report = report(
+            vec![
+                // The same read in a row and in a label.
+                ("1", from("418", "seq", &[&phone, &open])),
+                ("2", from("418", "seq", &[&phone, &other])),
+                ("3", from("418", "seq", &[&gone])),
+            ],
+            vec![event],
+        );
+        let safe = sanitize(CONFIG, report, &fields);
+        assert_eq!(values(&safe), ["<opaque>", "<hidden>", "<hidden>"]);
+        assert_eq!(safe.counts.hidden, 2);
+        // Four reads, each asked once though "a" comes three times.
+        assert_eq!(fields.asked.get(), 4);
+    }
+
+    #[test]
+    fn a_gap_range_shows_only_when_no_bound_around_it_is_protected() {
+        let (open, secret) = (read("a"), read("b"));
+        let fields = Fields::new(&[
+            ("a", Some(Protection::Open)),
+            ("b", Some(Protection::Secret)),
+        ]);
+        let gap = |first, last, reads: Vec<FieldRef>| Gap { first, last, reads };
+        let mut with = report(Vec::new(), Vec::new());
+        with.findings = vec![
+            Finding::Gaps {
+                check: 0,
+                group: None,
+                missing: vec![
+                    gap(2, 3, Vec::new()),
+                    gap(5, 6, vec![open.clone()]),
+                    gap(8, 9, vec![open.clone(), secret.clone()]),
+                ],
+            },
+            Finding::Gaps {
+                check: 1,
+                group: None,
+                missing: vec![gap(11, 12, vec![secret.clone()])],
+            },
+        ];
+        let safe = sanitize(CONFIG, with, &fields);
+        // The second finding lost its only range and is gone.
+        assert_eq!(
+            safe.report.findings,
+            [Finding::Gaps {
+                check: 0,
+                group: None,
+                missing: vec![(2, 3), (5, 6)],
+            }]
+        );
+    }
+
+    #[test]
+    fn a_link_keeps_a_protected_value_only_as_its_targets_token() {
+        let phone = read("a");
+        let fields = Fields::new(&[("a", Some(Protection::Category("phone".into())))]);
+        let link = |profile: &str| Link {
+            profile: written(profile),
+            value: from("4915112345678", "seq", &[&phone]),
+            rows: vec![0],
+        };
+        let mut with = report(Vec::new(), Vec::new());
+        with.links = vec![link("plain"), link("phones")];
+        let safe = sanitize(CONFIG, with, &fields);
+        assert_eq!(safe.report.links.len(), 1);
+        assert_eq!(safe.report.links[0].profile.as_str(), "phones");
+        assert_eq!(shown(&safe.report.links[0].value), "<phone>");
+        assert_eq!(safe.counts.links_dropped, 1);
+    }
 }

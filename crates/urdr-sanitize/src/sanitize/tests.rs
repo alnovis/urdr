@@ -929,6 +929,34 @@ mod protection {
     }
 
     #[test]
+    fn a_value_read_whole_with_a_part_the_card_replaces_is_hidden() {
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MSJ9.c2lnbmF0dXJl";
+        // A JWT, Basic credentials and a text with JSON in it, read whole.
+        let cases = [
+            (json!({"v": jwt}), Some(Protection::Hidden)),
+            (json!({"v": "Basic dXNlcjpwYXNz"}), Some(Protection::Hidden)),
+            (
+                json!({"v": "sent {\"card\":\"4242\"} ok"}),
+                Some(Protection::Hidden),
+            ),
+            // A decoded scalar keeps the field's own policy.
+            (json!({"v": "hello%20world"}), Some(Protection::Open)),
+        ];
+        for (record, expected) in cases {
+            let tree = tree::fields(&serde_json::from_value(record.clone()).unwrap()).tree;
+            assert_eq!(field("", record, "v"), expected, "{tree:?}");
+        }
+        // JSON in JSON past the depth decoding goes to is opaque.
+        let deepest = json!({"d": 1}).to_string();
+        let third = json!({"c": deepest}).to_string();
+        let second = json!({"b": third}).to_string();
+        let record = json!({"v": json!({"a": second}).to_string()});
+        let fields = serde_json::from_value(record.clone()).unwrap();
+        assert!(format!("{:?}", tree::fields(&fields).tree).contains("Opaque"));
+        assert_eq!(field("", record, "v.a.b.c"), Some(Protection::Hidden));
+    }
+
+    #[test]
     fn a_node_found_but_not_read_as_a_value_has_no_protection() {
         let record = json!({"order": {"id": null, "ref": "R-1"}});
         assert_eq!(field("", record.clone(), "order.id"), None);

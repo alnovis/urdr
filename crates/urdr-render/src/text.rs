@@ -73,6 +73,7 @@ pub(crate) fn value(value: &SafeValue, widths: &Widths) -> SafeText {
         SafeValue::Key => SafeText::literal("<key>"),
         SafeValue::Invalid => SafeText::literal("<invalid>"),
         SafeValue::Omitted => SafeText::literal("<omitted>"),
+        SafeValue::Hidden => SafeText::literal("<hidden>"),
         SafeValue::Untyped => SafeText::default(),
     }
 }

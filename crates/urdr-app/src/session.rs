@@ -19,6 +19,7 @@ use urdr_engine::Engine;
 use urdr_model::id::{ExternalId, InternalId, identify};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
+use urdr_model::raw::FieldRef;
 use urdr_render::{BUDGET, Timeline};
 use urdr_sanitize::detect::{Detectors, Piece};
 use urdr_sanitize::safe::SafeText;
@@ -1046,6 +1047,17 @@ impl App {
                 safe
             })
             .collect();
+        // What protects a field a value of the report was read from: its
+        // record by id, the field found in it as the engine found it.
+        let position: HashMap<InternalId, usize> = sorted
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (*id, i))
+            .collect();
+        let resolve = |read: &FieldRef| {
+            let &i = position.get(&read.message)?;
+            sanitizer.field_protection(&fields[i], &texts[i], read, None)
+        };
         // The engine counted services over these same messages.
         let service_of: HashMap<&str, usize> = report
             .services
@@ -1064,7 +1076,7 @@ impl App {
             TextMode::RulesOnly => 0,
         };
         let values = service_values(&safe, &services, fields);
-        let report = sanitizer.report(report);
+        let report = sanitizer.report(report, resolve);
         let rows: Vec<Vec<usize>> = report
             .report
             .rows
@@ -1554,6 +1566,7 @@ fn sanitized_counts(messages: &Counts, report: &urdr_sanitize::report::ReportCou
         ("invalid ", report.invalid),
         ("cut ", report.cut),
         ("links dropped ", report.links_dropped),
+        ("report values hidden ", report.hidden),
         ("ambiguous paths ", messages.ambiguous),
         ("allowed objects ", messages.allow_on_object),
     ];

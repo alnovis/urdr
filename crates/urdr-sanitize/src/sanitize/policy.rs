@@ -5,7 +5,7 @@
 //! value a rule's group read.
 
 use urdr_config::logical;
-use urdr_config::path::{Part, Path, State, under_root, value_text};
+use urdr_config::path::{Part, Path, State, enters, under_root, value_text};
 use urdr_model::norm::NormText;
 use urdr_model::raw::FieldRef;
 use urdr_model::tree::Tree;
@@ -116,10 +116,7 @@ impl Sanitizer<'_> {
         };
         let found = path.find(tree)?;
         value_text(found.node)?;
-        // A decoded object or array read whole, as its original string,
-        // would show parts the policy decides on one by one.
-        if matches!(found.node, Tree::Decoded { .. }) && !matches!(shape(found.node), Shape::Scalar)
-        {
+        if composite(found.node) {
             return Some(Protection::Hidden);
         }
         let mut states = self.start();
@@ -156,5 +153,21 @@ impl Sanitizer<'_> {
             });
         }
         None
+    }
+}
+
+/// Whether a value read whole, as its original string, would show a part
+/// the card replaces or protects on its own: a JWT, Basic credentials, an
+/// opaque payload or a decoded object or array, inside a join or under
+/// another decoding as well. A decoded scalar is no such part.
+fn composite(node: &Tree<NormText>) -> bool {
+    match node {
+        Tree::Opaque { .. } => true,
+        Tree::Decoded { layer, .. } if !enters(*layer) => true,
+        Tree::Decoded { decoded, .. } => {
+            !matches!(shape(decoded), Shape::Scalar) || composite(decoded)
+        }
+        Tree::Join(parts) => parts.iter().any(composite),
+        _ => false,
     }
 }

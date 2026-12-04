@@ -44,7 +44,10 @@ fn safe_report(config: &Config, profile: &Profile, messages: Vec<Message>) -> Sa
     let sanitizer = Sanitizer::new(config, profile, &detectors, &tokens, Some("1042"))
         .unwrap()
         .with_links(BTreeMap::from([("payments".to_string(), payments)]));
-    sanitizer.report(report)
+    // The store profile takes no group from a field.
+    sanitizer.report(report, |read| {
+        panic!("no field read is expected: {}", read.path)
+    })
 }
 
 fn window(messages: &[Message]) -> (Timestamp, Timestamp) {

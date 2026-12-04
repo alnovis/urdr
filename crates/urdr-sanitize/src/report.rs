@@ -1,9 +1,10 @@
 //! Sanitizing the engine's report by origin (profiles.md, "Group values in
-//! output"): a group value by its declared type, the requested key as
-//! `<key>`, a service by name when the profile names it; strings of the
-//! profile pass as written.
+//! output"): a group value by its declared type, within what protects the
+//! field it was read from; the requested key as `<key>`, a service by name
+//! when the profile names it; strings of the profile pass as written.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -11,11 +12,12 @@ use urdr_config::config::TextMode;
 use urdr_config::profile::{GroupType, SimpleType};
 use urdr_config::text::ConfigText;
 use urdr_model::norm::NormText;
-use urdr_model::raw::{Gap, Origin, Raw};
+use urdr_model::raw::{FieldRef, Gap, Origin, Raw};
 use urdr_model::report::{Link, Report};
 
 use crate::detect::Piece;
 use crate::safe::SafeText;
+use crate::sanitize::Protection;
 use crate::sanitize::Sanitizer;
 use crate::token::Token;
 
@@ -39,6 +41,10 @@ pub enum SafeValue {
     /// A `text` value in `rules-only` mode; written `<omitted>`, so the
     /// reader sees that a value was there.
     Omitted,
+    /// A value read from a field whose protection forbids showing it here:
+    /// part of a protected subtree, two categories for one value, or a
+    /// field no longer found; written `<hidden>`.
+    Hidden,
     /// A group without a type: must not reach output, so nothing is written.
     Untyped,
 }
@@ -115,9 +121,58 @@ pub struct ReportCounts {
     pub invalid: usize,
     pub cut: usize,
     pub merged: usize,
-    /// Links whose value is not a key of the target, or whose target is
-    /// not configured.
+    /// Links whose value is not a key of the target, whose target is not
+    /// configured, or whose field's protection the target cannot keep.
     pub links_dropped: usize,
+    /// Values written `<hidden>` for their field's protection, in the whole
+    /// report.
+    pub hidden: usize,
+}
+
+/// What the fields a value was read from let the report show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Verdict {
+    Open,
+    /// A token of this category, whatever the group's type.
+    Token(String),
+    Hidden,
+}
+
+/// The protection of each field read, asked of the app once per read.
+struct Decisions<R> {
+    resolve: R,
+    known: HashMap<FieldRef, Option<Protection>>,
+}
+
+impl<R: FnMut(&FieldRef) -> Option<Protection>> Decisions<R> {
+    /// One category of token for the reads, or none: a field not found or
+    /// hidden hides the value, and two categories leave none to choose.
+    fn verdict(&mut self, reads: &[FieldRef]) -> Verdict {
+        let mut wanted: Option<String> = None;
+        for read in reads {
+            let protection = match self.known.get(read) {
+                Some(known) => known.clone(),
+                None => {
+                    let found = (self.resolve)(read);
+                    self.known.insert(read.clone(), found.clone());
+                    found
+                }
+            };
+            let category = match protection {
+                None | Some(Protection::Hidden) => return Verdict::Hidden,
+                Some(Protection::Open) => continue,
+                Some(Protection::Category(category)) => category,
+                Some(Protection::Secret) => "secret".to_string(),
+                Some(Protection::Person) => "person".to_string(),
+            };
+            match &wanted {
+                Some(known) if *known != category => return Verdict::Hidden,
+                Some(_) => {}
+                None => wanted = Some(category),
+            }
+        }
+        wanted.map_or(Verdict::Open, Verdict::Token)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,18 +185,49 @@ static INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?[0-9]+$").unwr
 static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?$").unwrap());
 
 impl Sanitizer<'_> {
-    pub fn report(&self, mut report: Report<Raw, ConfigText, Gap>) -> SafeReport {
+    /// The report as output shows it. `resolve` tells what protects a field
+    /// a value was read from, and none when the record or the field is not
+    /// found: then the value is not shown. It is asked once per field read.
+    pub fn report(
+        &self,
+        mut report: Report<Raw, ConfigText, Gap>,
+        resolve: impl FnMut(&FieldRef) -> Option<Protection>,
+    ) -> SafeReport {
         let mut counts = ReportCounts::default();
+        let decisions = RefCell::new(Decisions {
+            resolve,
+            known: HashMap::new(),
+        });
         let links = std::mem::take(&mut report.links);
-        // A range keeps its numbers; where its bounds were read is left
-        // behind here.
+        // A range keeps its numbers only when no bound around it was read
+        // from a protected field; where its bounds were read stays here.
         let mut report = report.map(
-            |raw| self.value(raw, &mut counts),
+            |raw| self.value(raw, &mut counts, &decisions),
             SafeText::from,
-            |gap| Some((gap.first, gap.last)),
+            |gap| {
+                let open = decisions.borrow_mut().verdict(&gap.reads) == Verdict::Open;
+                open.then_some((gap.first, gap.last))
+            },
         );
         for link in links {
-            match self.link_value(link.profile.as_str(), &link.value.text) {
+            let verdict = match &link.value.origin {
+                Origin::Field { reads, .. } => decisions.borrow_mut().verdict(reads),
+                _ => Verdict::Open,
+            };
+            // The target keeps a protected value only as a token of the
+            // same category; then its key format decides as for any value.
+            let target = self.links.get(link.profile.as_str());
+            let kept = match verdict {
+                Verdict::Open => true,
+                Verdict::Token(category) => {
+                    target.and_then(|t| t.category.as_deref()) == Some(category.as_str())
+                }
+                Verdict::Hidden => false,
+            };
+            let value = kept
+                .then(|| self.link_value(link.profile.as_str(), &link.value.text))
+                .flatten();
+            match value {
                 Some(value) => report.links.push(Link {
                     profile: SafeText::from(link.profile),
                     value,
@@ -173,7 +259,12 @@ impl Sanitizer<'_> {
         })
     }
 
-    fn value(&self, raw: Raw, counts: &mut ReportCounts) -> SafeValue {
+    fn value<R: FnMut(&FieldRef) -> Option<Protection>>(
+        &self,
+        raw: Raw,
+        counts: &mut ReportCounts,
+        decisions: &RefCell<Decisions<R>>,
+    ) -> SafeValue {
         let Raw { text, origin } = raw;
         match origin {
             Origin::Key => SafeValue::Key,
@@ -183,29 +274,56 @@ impl Sanitizer<'_> {
                 cut: false,
             },
             Origin::Service => self.scanned(&text, counts),
-            // Where a value was read does not change its output yet.
-            Origin::Group(group) | Origin::Field { group, .. } => match self.types.get(&group) {
-                None => SafeValue::Untyped,
-                Some(GroupType::Simple(SimpleType::Int)) => self.checked(&INT, &text, counts),
-                Some(GroupType::Simple(SimpleType::Decimal)) => {
-                    self.checked(&DECIMAL, &text, counts)
-                }
-                Some(GroupType::Simple(SimpleType::Text)) => match self.text {
-                    TextMode::RulesOnly => SafeValue::Omitted,
-                    TextMode::Full => self.capped(&text, counts),
-                },
-                Some(GroupType::Category(category)) => {
-                    let canonical = self.detectors.canonical_for(&category.category, &text);
-                    let is_key = self.key.as_ref().is_some_and(|key| {
-                        self.detectors.canonical_for(&category.category, key) == canonical
-                    });
-                    if is_key {
-                        SafeValue::Key
-                    } else {
-                        SafeValue::Token(self.tokens.token(&category.category, &canonical))
+            Origin::Group(group) => self.typed(&group, &text, counts),
+            // What protects the field narrows what the type would show, and
+            // never shows what the type would not.
+            Origin::Field { group, reads } => {
+                match self.types.get(&group) {
+                    None => return SafeValue::Untyped,
+                    Some(GroupType::Simple(SimpleType::Text))
+                        if self.text == TextMode::RulesOnly =>
+                    {
+                        return SafeValue::Omitted;
                     }
+                    Some(_) => {}
                 }
+                match decisions.borrow_mut().verdict(&reads) {
+                    Verdict::Hidden => {
+                        counts.hidden += 1;
+                        SafeValue::Hidden
+                    }
+                    Verdict::Token(category) => self.token(&category, &text),
+                    Verdict::Open => self.typed(&group, &text, counts),
+                }
+            }
+        }
+    }
+
+    /// A group's value as its type shows it.
+    fn typed(&self, group: &str, text: &NormText, counts: &mut ReportCounts) -> SafeValue {
+        match self.types.get(group) {
+            None => SafeValue::Untyped,
+            Some(GroupType::Simple(SimpleType::Int)) => self.checked(&INT, text, counts),
+            Some(GroupType::Simple(SimpleType::Decimal)) => self.checked(&DECIMAL, text, counts),
+            Some(GroupType::Simple(SimpleType::Text)) => match self.text {
+                TextMode::RulesOnly => SafeValue::Omitted,
+                TextMode::Full => self.capped(text, counts),
             },
+            Some(GroupType::Category(category)) => self.token(&category.category, text),
+        }
+    }
+
+    /// A token of `category`, or `<key>` when the value is the key asked for.
+    fn token(&self, category: &str, text: &NormText) -> SafeValue {
+        let canonical = self.detectors.canonical_for(category, text);
+        let is_key = self
+            .key
+            .as_ref()
+            .is_some_and(|key| self.detectors.canonical_for(category, key) == canonical);
+        if is_key {
+            SafeValue::Key
+        } else {
+            SafeValue::Token(self.tokens.token(category, &canonical))
         }
     }
 
