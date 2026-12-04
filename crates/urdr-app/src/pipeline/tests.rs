@@ -1,0 +1,104 @@
+use urdr_config::catalog::Catalog;
+use urdr_config::http::QueryLanguage;
+
+use super::*;
+
+/// A Lucene source with one field searched as a field and one in the text.
+const SOURCE: &str = r#"
+[source.logs]
+type = "http"
+url = "https://logs.example"
+query = "lucene"
+map = ".hits[]"
+request = { path = "/search", params = { q = "{query}" } }
+
+[source.logs.fields]
+"app.name" = { read = "application", search = { field = "application" } }
+"k8s.pod.name" = { read = "kubernetes_pod_name", search = { text = true } }
+"#;
+
+/// A profile searching `field` for the key; `logical` names the source's
+/// fields.
+fn profile(field: &str, logical: bool) -> String {
+    let names = if logical {
+        "field_names = \"logical\"\n"
+    } else {
+        ""
+    };
+    format!(
+        "key = '^[a-z0-9-]+$'\nexample = \"order-api\"\n{names}\
+         search = [{{ field = \"{field}\", equals = \"{{key}}\" }}, {{ contains = \"{{key}}\" }}]\n"
+    )
+}
+
+fn catalog(profile: &str) -> Catalog {
+    Catalog::from_texts("", SOURCE, &[("p", profile)]).unwrap()
+}
+
+fn field(path: &str, value: &str) -> Term {
+    Term::Field {
+        path: path.into(),
+        value: value.into(),
+    }
+}
+
+#[test]
+fn a_profile_of_the_collectors_names_sends_what_it_checks() {
+    let catalog = catalog(&profile("application", false));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let asked = vec![field("application", "x"), Term::Contains("x".into())];
+    let prepared = terms.prepare(asked.clone());
+    assert_eq!(prepared.backend, asked);
+    assert_eq!(prepared.local, asked);
+    assert!(prepared.as_text.is_empty());
+    assert!(terms.notices(&prepared.as_text).is_empty());
+}
+
+#[test]
+fn logical_names_stay_for_the_check_and_the_backend_gets_its_own() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    // A field term renamed; a text search instead of a field, named once
+    // however many values ask for it, as an expansion batch does.
+    let asked = vec![
+        field("app.name", "order-api"),
+        field("k8s.pod.name", "pod-1"),
+        field("k8s.pod.name", "pod-2"),
+        Term::Contains("order-api".into()),
+    ];
+    let prepared = terms.prepare(asked.clone());
+    assert_eq!(
+        prepared.backend,
+        [
+            field("application", "order-api"),
+            Term::Contains("pod-1".into()),
+            Term::Contains("pod-2".into()),
+            Term::Contains("order-api".into()),
+        ]
+    );
+    assert_eq!(prepared.local, asked);
+    assert_eq!(prepared.as_text, ["k8s.pod.name"]);
+    assert_eq!(
+        terms.notices(&prepared.as_text),
+        [Notice::FieldAsText {
+            field: "k8s.pod.name".into(),
+            language: QueryLanguage::Lucene,
+        }]
+    );
+}
+
+#[test]
+fn a_pair_that_does_not_fit_is_refused_before_any_term() {
+    // The profile searches a name the source does not declare.
+    let catalog = catalog(&profile("application", true));
+    let refused = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]);
+    let Err(problems) = refused else {
+        panic!("a pair that does not fit");
+    };
+    assert_eq!(
+        problems,
+        [
+            "search 1: application is not a logical field of source logs; declare [fields.\"application\"] there"
+        ]
+    );
+}

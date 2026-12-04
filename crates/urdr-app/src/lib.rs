@@ -11,6 +11,7 @@ pub mod check;
 pub mod error;
 pub mod golden;
 mod listing;
+mod pipeline;
 mod row_links;
 pub mod secrets;
 mod service_values;

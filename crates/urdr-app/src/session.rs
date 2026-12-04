@@ -34,6 +34,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 use crate::audit::{Audit, Field};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
+use crate::pipeline::Terms;
 use crate::row_links::row_links;
 use crate::secrets::Secrets;
 use crate::service_values::service_values;
@@ -311,6 +312,8 @@ struct Place<'a> {
     client: Option<&'a Arc<HttpFetch>>,
     window: (Timestamp, Timestamp),
     budget: &'a Budget,
+    /// How the profile's terms go to this source.
+    terms: &'a Terms<'a>,
 }
 
 /// Where handle numbers come from: random in work, counted from 1 in
@@ -882,12 +885,20 @@ impl App {
             SourceConfig::Http(config) => Budget::new(config.max_requests()),
             SourceConfig::File(_) => Budget::unlimited(),
         };
+        // Before any request: the profile's fields as the source gives them.
+        let terms = Terms::new(profile, source_name.as_str(), source).map_err(|_| {
+            AppError::FieldsNotGiven {
+                profile: name.clone(),
+                source: source_name.clone(),
+            }
+        })?;
         let at = Place {
             name: source_name,
             source,
             client: client.as_ref(),
             window,
             budget: &budget,
+            terms: &terms,
         };
         let filters = &profile.row.filters;
         // The source is busy for the network part only: the analysis
@@ -1641,8 +1652,9 @@ fn level(text: &str) -> Result<Level, AppError> {
 /// The messages of the window that may concern the key, by the profile's
 /// search terms.
 async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetched, AppError> {
+    let prepared = at.terms.prepare(urdr_source::terms(search, key));
     let request = Request {
-        terms: urdr_source::terms(search, key),
+        terms: prepared.backend,
         key: key.to_string(),
         from: at.window.0,
         to: at.window.1,
@@ -1652,6 +1664,7 @@ async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetc
     let mut fetched = fetch_from(at, &request)
         .await
         .map_err(|e| source_error(at.name, e))?;
+    fetched.notices.extend(at.terms.notices(&prepared.as_text));
     // The backend's match is coarse; the file source's is the reference,
     // and the result is the intersection of the two. The source's filter
     // is checked the same way.
@@ -1664,7 +1677,7 @@ async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetc
             .push(Notice::FilterNotMatched { count: filtered });
     }
     let kept = fetched.messages.len();
-    fetched.messages.retain(|m| matches(m, &request.terms));
+    fetched.messages.retain(|m| matches(m, &prepared.local));
     let count = kept - fetched.messages.len();
     if count > 0 {
         fetched.notices.push(Notice::NotMatched { count });
@@ -1748,6 +1761,8 @@ async fn expand_fetch(
     let mut found = Vec::new();
     let mut notices = Vec::new();
     let mut text_search = false;
+    // Logical fields looked for in the text, named once for all batches.
+    let mut as_text: Vec<String> = Vec::new();
     let mut unmatched = 0;
     let mut filtered = 0;
     for batch in expansion.values.chunks(EXPAND_BATCH) {
@@ -1758,8 +1773,14 @@ async fn expand_fetch(
                 value: value.clone(),
             })
             .collect();
+        let prepared = at.terms.prepare(terms);
+        for field in &prepared.as_text {
+            if !as_text.contains(field) {
+                as_text.push(field.clone());
+            }
+        }
         let request = Request {
-            terms,
+            terms: prepared.backend,
             key: key.to_string(),
             from: at.window.0,
             to: at.window.1,
@@ -1793,7 +1814,7 @@ async fn expand_fetch(
         filtered += returned - passing.len();
         let kept = passing.len();
         let before = found.len();
-        found.extend(passing.into_iter().filter(|m| matches(m, &request.terms)));
+        found.extend(passing.into_iter().filter(|m| matches(m, &prepared.local)));
         unmatched += kept - (found.len() - before);
         // The limit counts both fetches, each message once.
         let count = first.messages.len() + new_of(found.clone()).len();
@@ -1805,6 +1826,7 @@ async fn expand_fetch(
             });
         }
     }
+    notices.extend(at.terms.notices(&as_text));
     if filtered > 0 {
         notices.push(Notice::FilterNotMatched { count: filtered });
     }

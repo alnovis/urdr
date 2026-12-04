@@ -45,6 +45,12 @@ pub enum AppError {
     LogicalNotApplied {
         profile: ConfigText,
     },
+    /// A profile naming logical fields the source does not give as it
+    /// needs them; refused before any request.
+    FieldsNotGiven {
+        profile: ConfigText,
+        source: ConfigText,
+    },
     /// A sensitive key on the command line, where it stays in the shell
     /// history and shows in `ps`.
     KeyOnCommandLine {
@@ -242,6 +248,14 @@ impl AppError {
                 SafeText::from(profile.clone()),
                 ": ",
                 SafeText::from(format.clone())
+            ),
+            AppError::FieldsNotGiven { profile, source } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " names fields source ",
+                SafeText::from(source.clone()),
+                " does not give as it needs them: run urd profile check --source ",
+                SafeText::from(source.clone())
             ),
             AppError::LogicalNotApplied { profile } => safe_format!(
                 "profile ",

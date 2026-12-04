@@ -13,7 +13,6 @@ use urdr_config::http::{
     Auth, FieldSearch, Filter, HttpSource, Method, Paging, QueryLanguage, TimeFormat, TimeUnit,
     TlsVerify, Transport, private,
 };
-use urdr_config::profile::Profile;
 use urdr_config::source::{
     FileFormat, FileSource as FileConfig, Origin, Source as SourceConfig, Span,
 };
@@ -24,6 +23,7 @@ use urdr_source::http::{Compiled, HttpError, HttpFetch, ca_certificates};
 use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, terms};
 
 use crate::error::AppError;
+use crate::pipeline::{Prepared, Terms};
 use crate::secrets::{Place, Secrets, taken};
 use crate::session::{random_id, source_error};
 
@@ -79,7 +79,7 @@ pub async fn sources(
                     profile: name.clone(),
                 });
             }
-            Some(profile)
+            Some((name, profile))
         }
         _ => None,
     };
@@ -92,16 +92,47 @@ pub async fn sources(
     };
     for (name, source) in chosen {
         let mut lines = Lines::default();
-        match source {
-            SourceConfig::Http(config) => {
-                http(name, config, &probe, profile, secrets, &mut lines).await;
+        // What a data probe sends and checks exactly, as a timeline would;
+        // a profile naming fields the source does not give as it needs
+        // them is refused before any request.
+        let asked = profile.map(|(profile_name, profile)| {
+            Terms::new(profile, name.as_str(), source)
+                .map(|plan| DataTerms {
+                    key: profile.example.to_string(),
+                    prepared: plan.prepare(terms(&profile.search, &profile.example)),
+                })
+                .map_err(|_| profile_name)
+        });
+        let (asked, refused) = match asked {
+            Some(Err(profile_name)) => {
+                lines.problem(format!(
+                    "{name}: profile {profile_name} names fields this source does not give as it needs them: run urd profile check --source {name}"
+                ));
+                (None, true)
             }
-            SourceConfig::File(config) => file(name, config, &probe, profile, &mut lines).await,
+            Some(Ok(asked)) => (Some(asked), false),
+            None => (None, false),
+        };
+        match source {
+            _ if refused => {}
+            SourceConfig::Http(config) => {
+                http(name, config, &probe, asked.as_ref(), secrets, &mut lines).await;
+            }
+            SourceConfig::File(config) => {
+                file(name, config, &probe, asked.as_ref(), &mut lines).await;
+            }
         }
         report.ok &= lines.ok;
         report.text.push_str(&lines.text);
     }
     Ok(report)
+}
+
+/// What a data probe asks a source for: the profile's example key, and
+/// the terms for the backend and for the exact check.
+struct DataTerms {
+    key: String,
+    prepared: Prepared,
 }
 
 /// `urd sources NAME --show`: the settings one source runs with, each with
@@ -418,7 +449,7 @@ async fn http(
     name: &ConfigText,
     config: &HttpSource,
     probe: &Probe<'_>,
-    profile: Option<&Profile>,
+    asked: Option<&DataTerms>,
     secrets: &Secrets,
     lines: &mut Lines,
 ) {
@@ -555,12 +586,12 @@ async fn http(
     let started = Instant::now();
     match probe {
         Probe::Data { .. } => {
-            let profile = profile.expect("a data probe names a profile");
-            let request = data_request(profile, config.max_messages);
+            let asked = asked.expect("a data probe names a profile");
+            let request = data_request(asked, config.max_messages);
             let fetched = fetch.first_page(&request).await;
             data(
                 name,
-                &request,
+                &asked.prepared.local,
                 config.filter.as_ref(),
                 fetched,
                 started,
@@ -591,7 +622,7 @@ async fn file(
     name: &ConfigText,
     config: &FileConfig,
     probe: &Probe<'_>,
-    profile: Option<&Profile>,
+    asked: Option<&DataTerms>,
     lines: &mut Lines,
 ) {
     lines.ok = true;
@@ -621,10 +652,10 @@ async fn file(
     let started = Instant::now();
     match probe {
         Probe::Data { .. } => {
-            let profile = profile.expect("a data probe names a profile");
-            let request = data_request(profile, config.max_messages);
+            let asked = asked.expect("a data probe names a profile");
+            let request = data_request(asked, config.max_messages);
             let fetched = source.fetch(&request).await;
-            data(name, &request, None, fetched, started, lines);
+            data(name, &asked.prepared.local, None, fetched, started, lines);
         }
         _ => {
             let whole = Request {
@@ -662,11 +693,11 @@ fn connection_request(max_messages: usize) -> Request {
 }
 
 /// The profile's example key and search over the last hour, one request.
-fn data_request(profile: &Profile, max_messages: usize) -> Request {
+fn data_request(asked: &DataTerms, max_messages: usize) -> Request {
     let now = Timestamp::now();
     Request {
-        terms: terms(&profile.search, &profile.example),
-        key: profile.example.to_string(),
+        terms: asked.prepared.backend.clone(),
+        key: asked.key.clone(),
         from: now - SignedDuration::from_hours(1),
         to: now,
         max_messages,
@@ -679,7 +710,7 @@ fn data_request(profile: &Profile, max_messages: usize) -> Request {
 /// terms, both checked exactly, as `session` does.
 fn data(
     name: &ConfigText,
-    request: &Request,
+    local: &[Term],
     filter: Option<&Filter>,
     fetched: Result<Fetched, FetchError>,
     started: Instant,
@@ -692,7 +723,7 @@ fn data(
     let messages: Vec<_> = fetched
         .messages
         .iter()
-        .filter(|m| passes(m, filter) && matches(m, &request.terms))
+        .filter(|m| passes(m, filter) && matches(m, local))
         .collect();
     let outside: usize = fetched
         .notices
