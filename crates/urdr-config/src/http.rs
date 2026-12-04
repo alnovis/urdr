@@ -68,6 +68,10 @@ pub struct HttpSource {
     /// How long the source keeps messages, as its administrator says.
     pub retention: Option<Span>,
     pub auth: Option<Auth>,
+    /// A set of credentials several sources share: its secrets go by
+    /// `URDR_CREDENTIALS_<SET>_*` instead of the source's own name; `auth`
+    /// still says which of them are needed and how they are sent.
+    pub credentials: Option<String>,
     /// A CA bundle (PEM) trusted in addition to the system roots, for a
     /// private CA or a self-signed server certificate.
     pub ca: Option<PathBuf>,
@@ -340,7 +344,8 @@ impl Auth {
     }
 }
 
-/// `URDR_SOURCE_` and the source name in upper case, `-` as `_`.
+/// `URDR_SOURCE_` and the source name in upper case, `-` as `_`: the
+/// prefix of a source's own secrets.
 pub fn env_prefix(source: &str) -> String {
     format!(
         "URDR_SOURCE_{}",
@@ -348,10 +353,35 @@ pub fn env_prefix(source: &str) -> String {
     )
 }
 
+/// `URDR_CREDENTIALS_` and the name of a set of credentials, as for a
+/// source.
+pub fn credentials_prefix(set: &str) -> String {
+    format!(
+        "URDR_CREDENTIALS_{}",
+        set.to_ascii_uppercase().replace('-', "_")
+    )
+}
+
 /// The environment variable of `what` (`TOKEN`, `USER`, `PASSWORD`) for a
-/// source: made of config text only, so errors may show it.
+/// source's own secrets: made of config text only, so errors may show it.
 pub fn env_name(source: &str, what: &str) -> ConfigText {
-    ConfigText::new(&format!("{}_{what}", env_prefix(source)))
+    secret_name(&env_prefix(source), what)
+}
+
+/// The variable of `what` under a prefix of secrets.
+pub fn secret_name(prefix: &str, what: &str) -> ConfigText {
+    ConfigText::new(&format!("{prefix}_{what}"))
+}
+
+impl HttpSource {
+    /// The prefix of the secrets this source reads: of its set of
+    /// credentials when it names one, else of its own name.
+    pub fn secret_prefix(&self, source: &str) -> String {
+        match &self.credentials {
+            Some(set) => credentials_prefix(set),
+            None => env_prefix(source),
+        }
+    }
 }
 
 /// A placeholder a template may hold.
@@ -432,6 +462,18 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
 impl HttpSource {
     pub(crate) fn check(&self, name: &str, problems: &mut Vec<String>) {
         let at = format!("source {name}");
+        if let Some(set) = &self.credentials {
+            if crate::catalog::name(set).is_none() {
+                problems.push(format!(
+                    "{at}: credentials '{set}': a name is a lower-case letter or digit, then up to 63 lower-case letters, digits, '_' or '-'"
+                ));
+            }
+            if self.auth.is_none() {
+                problems.push(format!(
+                    "{at}: credentials needs auth, which says what of them is sent"
+                ));
+            }
+        }
         // Checked on the merged source: a preset's filter and a source's
         // own request meet only here.
         if let Some(filter) = &self.filter {

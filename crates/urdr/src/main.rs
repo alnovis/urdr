@@ -107,11 +107,29 @@ enum SecretCommand {
     /// environment, or missing; and the master secret.
     List,
     /// Put a secret of a configured source in the key store, asked at the
-    /// terminal with echo off.
-    Set { source: String, what: SecretKind },
+    /// terminal with echo off; of its set of credentials when it names one.
+    Set {
+        /// A source, or with --credentials a set of credentials.
+        name: String,
+        what: SecretKind,
+        /// NAME is a set of credentials sources share.
+        #[arg(long)]
+        credentials: bool,
+    },
     /// Take a secret out of the key store; the source need not be
     /// configured any more.
-    Remove { source: String, what: SecretKind },
+    Remove {
+        /// A source, or with --credentials a set of credentials.
+        name: String,
+        what: SecretKind,
+        /// NAME is a set of credentials sources share.
+        #[arg(long, conflicts_with = "own")]
+        credentials: bool,
+        /// The source's own secret, even when it names a set of
+        /// credentials: what it read before it moved to one.
+        #[arg(long)]
+        own: bool,
+    },
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -286,19 +304,26 @@ fn main() -> ExitCode {
 /// `urd secret set`: the value asked at the terminal into the key store;
 /// the text to print, with the places it now shadows.
 fn secret_set(
-    catalog: &Catalog,
     secrets: &secrets::Secrets,
-    source: &str,
+    target: &secrets::Target,
     what: SecretKind,
 ) -> Result<String, String> {
-    let name = secrets::source_secret(catalog, source, what.as_str())?;
+    let name = &target.name;
     secrets.store_state().map_err(|e| {
         format!(
             "the key store is unavailable ({}); give {name} as a systemd credential or in the environment",
             e.reason()
         )
     })?;
-    let value = prompt_hidden(&format!("{} for source {source}: ", what.as_str()))
+    let whose = match &target.set {
+        Some(set) => format!("credentials {set}"),
+        None => format!("source {}", target.users.join(", ")),
+    };
+    // A shared set says first which sources the value reaches.
+    if let Some(shared) = target.shared() {
+        eprintln!("{name}: {shared}");
+    }
+    let value = prompt_hidden(&format!("{} for {whose}: ", what.as_str()))
         .ok_or_else(|| "urd secret set reads the value at a terminal; run it in one".to_string())?;
     if value.is_empty() {
         return Err(format!("nothing entered; {name} is unchanged"));
@@ -308,6 +333,9 @@ fn secret_set(
         .set(name.as_str(), &value)
         .map_err(|e| format!("the key store did not take {name} ({})", e.reason()))?;
     let mut text = format!("{name} is in the key store");
+    if let Some(shared) = target.shared() {
+        text.push_str(&format!(" ({shared})"));
+    }
     for place in secrets.find(name.as_str()).shadowed {
         text.push_str(&format!(
             "\nnote: {name} in the {} is now shadowed",
@@ -330,15 +358,40 @@ fn secret(dir: Option<&Path>, command: &SecretCommand) -> ExitCode {
                 print!("{}", secrets::list(&catalog, &secrets, &dir));
                 return Ok(());
             }
-            SecretCommand::Set { source, what } => (
-                ("set", secrets::any_source_secret(source, what.as_str())),
-                secret_set(&catalog, &secrets, source, *what),
-            ),
-            SecretCommand::Remove { source, what } => {
-                let name = secrets::any_source_secret(source, what.as_str());
+            SecretCommand::Set {
+                name,
+                what,
+                credentials,
+            } => {
+                let address = if *credentials {
+                    secrets::Address::Credentials(name)
+                } else {
+                    secrets::Address::Source(name)
+                };
+                let target = secrets::remove_target(&catalog, address, what.as_str());
+                let done = secrets::set_target(&catalog, address, what.as_str())
+                    .and_then(|target| secret_set(&secrets, &target, *what));
+                (("set", target.name), done)
+            }
+            SecretCommand::Remove {
+                name,
+                what,
+                credentials,
+                own,
+            } => {
+                let address = match (*credentials, *own) {
+                    (true, _) => secrets::Address::Credentials(name),
+                    (_, true) => secrets::Address::Own(name),
+                    _ => secrets::Address::Source(name),
+                };
+                let target = secrets::remove_target(&catalog, address, what.as_str());
+                let name = target.name.clone();
+                let shared = target
+                    .shared()
+                    .map_or(String::new(), |shared| format!(" ({shared})"));
                 let done = match secrets.store().delete(name.as_str()) {
-                    Ok(true) => Ok(format!("{name} is removed from the key store")),
-                    Ok(false) => Err(format!("the key store holds no {name}")),
+                    Ok(true) => Ok(format!("{name} is removed from the key store{shared}")),
+                    Ok(false) => Err(format!("the key store holds no {name}{shared}")),
                     Err(e) => Err(format!(
                         "the key store did not remove {name} ({})",
                         e.reason()

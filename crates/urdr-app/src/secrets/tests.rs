@@ -201,3 +201,90 @@ fn processes_starting_together_agree_on_one_master() {
         assert!(masters.windows(2).all(|pair| pair[0] == pair[1]));
     }
 }
+
+/// Sources `qa` and `dev` on one set of credentials `team`, a source named
+/// `team` on its own secrets, and `old`, which takes a token of its own.
+fn shared() -> Catalog {
+    let http = |extra: &str| {
+        format!(
+            "type = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\nmap = \".hits[]\"\n\
+             request = {{ path = \"/search\", params = {{ q = \"{{query}}\" }} }}\n{extra}"
+        )
+    };
+    let sources = format!(
+        "[source.qa]\n{}\n[source.dev]\n{}\n[source.team]\n{}\n[source.old]\n{}",
+        http("auth = { kind = \"basic\" }\ncredentials = \"team\""),
+        http("auth = { kind = \"bearer\" }\ncredentials = \"team\""),
+        http("auth = { kind = \"basic\" }"),
+        http("auth = { kind = \"bearer\" }"),
+    );
+    Catalog::from_texts("", &sources, &[]).unwrap()
+}
+
+#[test]
+fn a_source_on_a_set_addresses_the_set_and_own_its_old_name() {
+    let catalog = shared();
+    let qa = set_target(&catalog, Address::Source("qa"), "user").unwrap();
+    assert_eq!(qa.name.as_str(), "URDR_CREDENTIALS_TEAM_USER");
+    assert_eq!(qa.users, ["dev", "qa"]);
+    assert_eq!(
+        qa.shared().as_deref(),
+        Some("credentials team, used by dev, qa")
+    );
+    // The set by name: what any of its sources takes.
+    let token = set_target(&catalog, Address::Credentials("team"), "token").unwrap();
+    assert_eq!(token.name.as_str(), "URDR_CREDENTIALS_TEAM_TOKEN");
+    // A source named like the set keeps its own secrets.
+    let team = set_target(&catalog, Address::Source("team"), "user").unwrap();
+    assert_eq!(team.name.as_str(), "URDR_SOURCE_TEAM_USER");
+    assert_eq!(team.shared(), None);
+    // What qa read before it moved to the set.
+    let own = remove_target(&catalog, Address::Own("qa"), "user");
+    assert_eq!(own.name.as_str(), "URDR_SOURCE_QA_USER");
+    // A source no longer configured still has a name to remove.
+    let gone = remove_target(&catalog, Address::Source("gone"), "token");
+    assert_eq!(gone.name.as_str(), "URDR_SOURCE_GONE_TOKEN");
+}
+
+#[test]
+fn a_set_takes_what_its_sources_take_and_must_be_named_by_one() {
+    let catalog = shared();
+    assert_eq!(
+        set_target(&catalog, Address::Credentials("nope"), "token").unwrap_err(),
+        "no source names credentials nope; sets: team"
+    );
+    assert_eq!(
+        set_target(&catalog, Address::Source("old"), "user").unwrap_err(),
+        "source old takes no user; it takes: token"
+    );
+    assert!(set_target(&catalog, Address::Credentials("team"), "password").is_ok());
+}
+
+#[test]
+fn the_list_shows_a_secret_of_a_set_once_with_its_sources() {
+    let catalog = shared();
+    let store = Memory::default();
+    store.set("URDR_CREDENTIALS_TEAM_USER", "u").unwrap();
+    let list = list(&catalog, &secrets(&store, None, &[]), &dir("list-shared"));
+    let lines: Vec<&str> = list.lines().collect();
+    let team: Vec<&&str> = lines
+        .iter()
+        .filter(|l| l.contains("URDR_CREDENTIALS_TEAM_"))
+        .collect();
+    assert_eq!(team.len(), 3, "{list}");
+    assert!(
+        team.iter()
+            .all(|l| l.starts_with("team (credentials: dev, qa)")),
+        "{list}"
+    );
+    assert!(
+        team.iter()
+            .any(|l| l.contains("URDR_CREDENTIALS_TEAM_USER") && l.ends_with("key store")),
+        "{list}"
+    );
+    assert!(list.contains("URDR_SOURCE_TEAM_USER"), "{list}");
+    assert!(
+        !list.contains("PLANTED") && !list.contains(" u\n"),
+        "{list}"
+    );
+}

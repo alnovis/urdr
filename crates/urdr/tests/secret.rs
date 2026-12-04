@@ -113,3 +113,59 @@ fn set_and_remove_refuse_without_a_store_and_name_the_other_places() {
         "error: the key store did not remove URDR_SOURCE_GONE_TOKEN (turned off by URDR_KEY_STORE=off)\n"
     );
 }
+
+#[test]
+fn a_set_of_credentials_is_addressed_by_its_sources_by_name_and_old_names_by_own() {
+    let dir = scratch().join("secret-shared");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    let source = |name: &str| {
+        format!(
+            "[source.{name}]\ntype = \"http\"\nurl = \"https://logs.example\"\nquery = \"lucene\"\n\
+             map = \".hits[]\"\nauth = {{ kind = \"basic\" }}\ncredentials = \"team\"\n\
+             request = {{ path = \"/search\", params = {{ q = \"{{query}}\" }} }}\n"
+        )
+    };
+    std::fs::write(
+        dir.join("sources/envs.toml"),
+        format!("{}{}", source("qa"), source("dev")),
+    )
+    .unwrap();
+    let refused = |args: &[&str]| {
+        let out = secret(&dir, args, &[]);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        text(&out.stderr)
+    };
+    let off = "(turned off by URDR_KEY_STORE=off)";
+    assert_eq!(
+        refused(&["remove", "qa", "user"]),
+        format!("error: the key store did not remove URDR_CREDENTIALS_TEAM_USER {off}\n")
+    );
+    assert_eq!(
+        refused(&["remove", "--credentials", "team", "password"]),
+        format!("error: the key store did not remove URDR_CREDENTIALS_TEAM_PASSWORD {off}\n")
+    );
+    assert_eq!(
+        refused(&["remove", "--own", "qa", "user"]),
+        format!("error: the key store did not remove URDR_SOURCE_QA_USER {off}\n")
+    );
+    assert_eq!(
+        refused(&["set", "--credentials", "nope", "user"]),
+        "error: no source names credentials nope; sets: team\n"
+    );
+    assert!(refused(&["set", "dev", "user"]).contains("URDR_CREDENTIALS_TEAM_USER"));
+    let both = secret(
+        &dir,
+        &["remove", "--credentials", "--own", "qa", "user"],
+        &[],
+    );
+    assert_eq!(both.status.code(), Some(2));
+    // The list shows each secret of the set once.
+    let list = text(&secret(&dir, &["list"], &[]).stdout);
+    assert_eq!(
+        list.matches("URDR_CREDENTIALS_TEAM_USER").count(),
+        1,
+        "{list}"
+    );
+    assert!(list.contains("team (credentials: dev, qa)"), "{list}");
+}

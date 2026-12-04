@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 
 use urdr_config::http::{
-    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, TlsVerify, Transport, env_name,
-    private, template,
+    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, TlsVerify, Transport, private,
+    secret_name, template,
 };
 use urdr_config::text::ConfigText;
 use urdr_model::id::{InternalId, identify};
@@ -162,8 +162,9 @@ impl HttpClient {
         lookup: Lookup,
     ) -> Result<Self, HttpError> {
         // Every missing variable is named at once; an empty one is missing.
+        let prefix = config.secret_prefix(source);
         if let Some(auth) = &config.auth {
-            let names: Vec<ConfigText> = secrets(source, auth)
+            let names: Vec<ConfigText> = secrets(&prefix, auth)
                 .into_iter()
                 .filter(|name| env(name).is_none_or(|value| value.is_empty()))
                 .collect();
@@ -172,7 +173,7 @@ impl HttpClient {
             }
         }
         let var = |what: &str| {
-            let name = env_name(source, what);
+            let name = secret_name(&prefix, what);
             env(&name).ok_or(HttpError::Variables { names: vec![name] })
         };
         let auth = match &config.auth {
@@ -607,13 +608,14 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     Some(Duration::from_secs(seconds).min(MAX_RETRY_AFTER))
 }
 
-/// The environment variables a source's auth reads.
-pub fn secrets(source: &str, auth: &Auth) -> Vec<ConfigText> {
+/// The environment variables an auth reads under a prefix of secrets
+/// (`HttpSource::secret_prefix`).
+pub fn secrets(prefix: &str, auth: &Auth) -> Vec<ConfigText> {
     let parts: &[&str] = match auth {
         Auth::Basic => &["USER", "PASSWORD"],
         Auth::Bearer | Auth::Header { .. } | Auth::Cookie { .. } => &["TOKEN"],
     };
-    parts.iter().map(|what| env_name(source, what)).collect()
+    parts.iter().map(|what| secret_name(prefix, what)).collect()
 }
 
 /// The certificates of a CA file, as `ca` names it.

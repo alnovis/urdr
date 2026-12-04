@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::http::{HttpSource, env_prefix};
+use crate::http::{HttpSource, credentials_prefix, env_prefix};
 use crate::pattern;
 use crate::preset::{self, Presets};
 use crate::text::ConfigText;
@@ -175,8 +175,11 @@ pub fn sources_with_origins(
         }
     }
     // Credentials of one environment must never reach another: two sources
-    // whose names give the same environment variables are refused.
+    // whose names give the same environment variables are refused, and so
+    // are two sets of credentials; one set named by several sources is the
+    // point of a set.
     let mut prefixes: BTreeMap<String, &str> = BTreeMap::new();
+    let mut sets: BTreeMap<String, &str> = BTreeMap::new();
     for (name, (source, _)) in &sources {
         match source {
             Source::File(file_source) => file_source.check(name, &mut problems),
@@ -187,6 +190,18 @@ pub fn sources_with_origins(
                         "sources {other} and {name} read the same environment variables {}_*; rename one",
                         env_prefix(name)
                     ));
+                }
+                if let Some(set) = &http.credentials {
+                    let prefix = credentials_prefix(set);
+                    match sets.get(&prefix) {
+                        Some(other) if *other != set => problems.push(format!(
+                            "credentials {other} and {set} read the same environment variables {prefix}_*; rename one"
+                        )),
+                        Some(_) => {}
+                        None => {
+                            sets.insert(prefix, set);
+                        }
+                    }
                 }
             }
         }
@@ -471,6 +486,48 @@ mod tests {
             origins
                 .keys_under(&["request", "body", "filter"])
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn sources_share_a_set_and_sets_that_meet_by_name_are_refused() {
+        let http = |name: &str, extra: &str| {
+            format!(
+                "[source.{name}]\ntype = \"http\"\nurl = \"https://x\"\nquery = \"lucene\"\nmap = \".x\"\n\
+                 request = {{ path = \"/s\", params = {{ q = \"{{query}}\" }} }}\n{extra}\n"
+            )
+        };
+        let basic = "auth = { kind = \"basic\" }\n";
+        let shared = format!(
+            "{}{}",
+            http("qa", &format!("{basic}credentials = \"team-logs\"")),
+            http("dev", &format!("{basic}credentials = \"team-logs\""))
+        );
+        assert!(problems(&shared).is_empty(), "{:?}", problems(&shared));
+        let clash = format!(
+            "{}{}",
+            http("qa", &format!("{basic}credentials = \"team-logs\"")),
+            http("dev", &format!("{basic}credentials = \"team_logs\""))
+        );
+        assert_eq!(
+            problems(&clash),
+            // Sources in name order: dev's set first.
+            [
+                "credentials team_logs and team-logs read the same environment variables URDR_CREDENTIALS_TEAM_LOGS_*; rename one"
+            ]
+        );
+        assert_eq!(
+            problems(&http(
+                "qa",
+                "credentials = \"Team\"\nauth = { kind = \"bearer\" }"
+            )),
+            [
+                "source qa: credentials 'Team': a name is a lower-case letter or digit, then up to 63 lower-case letters, digits, '_' or '-'"
+            ]
+        );
+        assert_eq!(
+            problems(&http("qa", "credentials = \"team\"")),
+            ["source qa: credentials needs auth, which says what of them is sent"]
         );
     }
 

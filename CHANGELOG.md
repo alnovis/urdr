@@ -32,6 +32,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   service, level and text, each the first that holds a value, and what
   to drop from `fields`. A `map` of a source's own still wins over a
   preset that reads by records.
+- `credentials = "<set>"` on an HTTP source or its preset: sources on one
+  account share `URDR_CREDENTIALS_<SET>_*` instead of a copy each.
+  `urd secret set` and `remove` take `--credentials <set>`, `remove`
+  takes `--own` for a source's own secret after it moved to a set, and
+  `urd secret list` shows a secret of a set once with its sources. A
+  source without `credentials` reads its own secrets as before.
 
 ### Changed
 

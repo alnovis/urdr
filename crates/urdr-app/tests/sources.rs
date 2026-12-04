@@ -561,6 +561,21 @@ fn show_names_the_way_a_source_reads_its_answer() {
 }
 
 #[test]
+fn show_names_a_set_of_credentials_and_its_secrets() {
+    let catalog = catalog_of(&http_source(
+        8080,
+        "auth = { kind = \"basic\" }\ncredentials = \"team\"",
+    ));
+    let shown = show(&catalog, "remote").unwrap();
+    assert!(
+        shown.contains(
+            "  auth basic (source), credentials team (source): secrets URDR_CREDENTIALS_TEAM_USER, URDR_CREDENTIALS_TEAM_PASSWORD\n"
+        ),
+        "{shown}"
+    );
+}
+
+#[test]
 fn show_prints_no_value_of_the_request() {
     let catalog = catalog_of(
         r#"

@@ -5,12 +5,13 @@
 //! credential, else from a file of mode 0600, made once under a lock; a
 //! store that is there but refuses keeps it from being made anew.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use urdr_config::catalog::Catalog;
-use urdr_config::http::{Auth, env_name};
+use urdr_config::http::{Auth, env_name, env_prefix, secret_name};
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_source::http::secrets;
@@ -307,35 +308,142 @@ impl Secrets {
 /// Secrets a source takes, by what `urd secret` calls them.
 const KINDS: [&str; 3] = ["user", "password", "token"];
 
-/// The variable of secret `what` of `source` for `urd secret set`: the
-/// source must be configured and take it.
-pub fn source_secret(catalog: &Catalog, source: &str, what: &str) -> Result<ConfigText, String> {
-    let Some(config) = catalog.sources.get(source) else {
-        let known: Vec<&str> = catalog.sources.keys().map(ConfigText::as_str).collect();
-        return Err(format!(
-            "unknown source {source}; sources: {}",
-            known.join(", ")
-        ));
-    };
-    let taken = taken(source, auth(config));
-    if taken.is_empty() {
-        return Err(format!("source {source} takes no secrets"));
-    }
-    let name = env_name(source, &what.to_ascii_uppercase());
-    if !taken.iter().any(|(_, n)| *n == name) {
-        let kinds: Vec<&str> = taken.iter().map(|(kind, _)| *kind).collect();
-        return Err(format!(
-            "source {source} takes no {what}; it takes: {}",
-            kinds.join(", ")
-        ));
-    }
-    Ok(name)
+/// Whose secret `urd secret set` or `remove` means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Address<'a> {
+    /// A source: the set of credentials it names, else its own secrets.
+    Source(&'a str),
+    /// A set of credentials by name.
+    Credentials(&'a str),
+    /// A source's own secrets even when it names a set: what it read
+    /// before it moved to one.
+    Own(&'a str),
 }
 
-/// The variable of secret `what` of `source` for `urd secret remove`: a
-/// source no longer configured may still have one in the store.
-pub fn any_source_secret(source: &str, what: &str) -> ConfigText {
-    env_name(source, &what.to_ascii_uppercase())
+/// The variable a command addresses, the set it belongs to, and the
+/// sources that read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub name: ConfigText,
+    pub set: Option<String>,
+    pub users: Vec<String>,
+}
+
+impl Target {
+    /// `credentials qa-logs, used by dev, qa`, or nothing for a source's own.
+    pub fn shared(&self) -> Option<String> {
+        self.set.as_ref().map(|set| {
+            let users = if self.users.is_empty() {
+                "no source".to_string()
+            } else {
+                self.users.join(", ")
+            };
+            format!("credentials {set}, used by {users}")
+        })
+    }
+}
+
+/// For `urd secret set`: the source or set must be configured and take
+/// `what`.
+pub fn set_target(catalog: &Catalog, address: Address<'_>, what: &str) -> Result<Target, String> {
+    match address {
+        Address::Source(source) | Address::Own(source) => {
+            let Some(config) = catalog.sources.get(source) else {
+                return Err(format!(
+                    "unknown source {source}; sources: {}",
+                    names(catalog.sources.keys().map(ConfigText::as_str))
+                ));
+            };
+            let taken = taken(&prefix(source, config), auth(config));
+            if taken.is_empty() {
+                return Err(format!("source {source} takes no secrets"));
+            }
+            let target = remove_target(catalog, address, what);
+            if !taken.iter().any(|(_, n)| *n == target.name) {
+                let kinds: Vec<&str> = taken.iter().map(|(kind, _)| *kind).collect();
+                return Err(format!(
+                    "source {source} takes no {what}; it takes: {}",
+                    kinds.join(", ")
+                ));
+            }
+            Ok(target)
+        }
+        Address::Credentials(set) => {
+            let target = remove_target(catalog, address, what);
+            if target.users.is_empty() {
+                let sets: BTreeSet<&str> = catalog
+                    .sources
+                    .values()
+                    .filter_map(|config| credentials(config))
+                    .collect();
+                return Err(format!(
+                    "no source names credentials {set}; sets: {}",
+                    names(sets.into_iter())
+                ));
+            }
+            let kinds: BTreeSet<&str> = target
+                .users
+                .iter()
+                .filter_map(|user| catalog.sources.get(user.as_str()))
+                .flat_map(|config| taken(&prefix_of_set(set), auth(config)))
+                .map(|(kind, _)| kind)
+                .collect();
+            if !kinds.contains(what) {
+                return Err(format!(
+                    "credentials {set} take no {what}; they take: {}",
+                    names(kinds.into_iter())
+                ));
+            }
+            Ok(target)
+        }
+    }
+}
+
+/// For `urd secret remove`: a source or set no longer configured may still
+/// have a secret in the store, so any name is taken.
+pub fn remove_target(catalog: &Catalog, address: Address<'_>, what: &str) -> Target {
+    let what = what.to_ascii_uppercase();
+    let set = match address {
+        Address::Source(source) => catalog
+            .sources
+            .get(source)
+            .and_then(credentials)
+            .map(str::to_string),
+        Address::Credentials(set) => Some(set.to_string()),
+        Address::Own(_) => None,
+    };
+    match (set, address) {
+        (Some(set), _) => Target {
+            name: secret_name(&prefix_of_set(&set), &what),
+            users: users(catalog, &set),
+            set: Some(set),
+        },
+        (None, Address::Source(source) | Address::Own(source)) => Target {
+            name: env_name(source, &what),
+            set: None,
+            users: vec![source.to_string()],
+        },
+        (None, Address::Credentials(_)) => unreachable!("a set address names its set"),
+    }
+}
+
+/// The sources that name `set`, in name order.
+fn users(catalog: &Catalog, set: &str) -> Vec<String> {
+    catalog
+        .sources
+        .iter()
+        .filter(|(_, config)| credentials(config) == Some(set))
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+fn names<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    let names: Vec<&str> = names.collect();
+    if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    }
 }
 
 fn auth(config: &SourceConfig) -> Option<&Auth> {
@@ -345,15 +453,34 @@ fn auth(config: &SourceConfig) -> Option<&Auth> {
     }
 }
 
-/// The secrets a source takes, as (kind, variable).
-pub(crate) fn taken(source: &str, auth: Option<&Auth>) -> Vec<(&'static str, ConfigText)> {
+fn credentials(config: &SourceConfig) -> Option<&str> {
+    match config {
+        SourceConfig::Http(http) => http.credentials.as_deref(),
+        SourceConfig::File(_) => None,
+    }
+}
+
+/// The prefix of the secrets a source reads.
+pub(crate) fn prefix(source: &str, config: &SourceConfig) -> String {
+    match config {
+        SourceConfig::Http(http) => http.secret_prefix(source),
+        SourceConfig::File(_) => env_prefix(source),
+    }
+}
+
+fn prefix_of_set(set: &str) -> String {
+    urdr_config::http::credentials_prefix(set)
+}
+
+/// The secrets read under `prefix` by an auth, as (kind, variable).
+pub(crate) fn taken(prefix: &str, auth: Option<&Auth>) -> Vec<(&'static str, ConfigText)> {
     let Some(auth) = auth else {
         return Vec::new();
     };
-    let names = secrets(source, auth);
+    let names = secrets(prefix, auth);
     KINDS
         .into_iter()
-        .map(|kind| (kind, env_name(source, &kind.to_ascii_uppercase())))
+        .map(|kind| (kind, secret_name(prefix, &kind.to_ascii_uppercase())))
         .filter(|(_, name)| names.contains(name))
         .collect()
 }
@@ -365,17 +492,29 @@ pub fn list(catalog: &Catalog, secrets: &Secrets, dir: &Path) -> String {
         Ok(()) => "key store: available\n".to_string(),
         Err(e) => format!("key store: unavailable ({})\n", e.reason()),
     };
-    let mut rows: Vec<[String; 4]> = Vec::new();
+    // A secret of a set shows once, with the sources that read it; the
+    // order is that of sources and kinds.
+    let mut held: Vec<(ConfigText, (String, &'static str))> = Vec::new();
     for (source, config) in &catalog.sources {
-        for (kind, name) in taken(source, auth(config)) {
-            let found = secrets.find(name.as_str());
-            let mut from = found.from.map_or("missing", Place::text).to_string();
-            if !found.shadowed.is_empty() {
-                let shadowed: Vec<&str> = found.shadowed.iter().map(|p| p.text()).collect();
-                from.push_str(&format!(", shadows {}", shadowed.join(", ")));
+        let owner = match credentials(config) {
+            Some(set) => format!("{set} (credentials: {})", users(catalog, set).join(", ")),
+            None => source.to_string(),
+        };
+        for (kind, name) in taken(&prefix(source, config), auth(config)) {
+            if !held.iter().any(|(known, _)| *known == name) {
+                held.push((name, (owner.clone(), kind)));
             }
-            rows.push([source.to_string(), kind.to_string(), name.to_string(), from]);
         }
+    }
+    let mut rows: Vec<[String; 4]> = Vec::new();
+    for (name, (owner, kind)) in held {
+        let found = secrets.find(name.as_str());
+        let mut from = found.from.map_or("missing", Place::text).to_string();
+        if !found.shadowed.is_empty() {
+            let shadowed: Vec<&str> = found.shadowed.iter().map(|p| p.text()).collect();
+            from.push_str(&format!(", shadows {}", shadowed.join(", ")));
+        }
+        rows.push([owner, kind.to_string(), name.to_string(), from]);
     }
     let master = match secrets.master_place(dir) {
         Ok(Some(MasterSource::Store)) => Place::Store.text().to_string(),

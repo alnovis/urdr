@@ -288,6 +288,24 @@ fn a_missing_secret_names_its_variable() {
         error.to_string(),
         "URDR_SOURCE_QA_USER not set, URDR_SOURCE_QA_PASSWORD not set"
     );
+    // A source on a set of credentials reads the set's, not its own.
+    let mut on_set = source("https://graylog.example", "");
+    on_set.credentials = Some("team-logs".into());
+    let error = HttpClient::new("qa", &on_set, |name| {
+        (name == "URDR_SOURCE_QA_TOKEN").then(|| "own".to_string())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(
+        error.to_string(),
+        "URDR_CREDENTIALS_TEAM_LOGS_TOKEN not set"
+    );
+    assert!(
+        HttpClient::new("qa", &on_set, |name| {
+            (name == "URDR_CREDENTIALS_TEAM_LOGS_TOKEN").then(|| "shared".to_string())
+        })
+        .is_ok()
+    );
 }
 
 /// A Loki-like source on `port`: LogQL, nanosecond times, a page size.

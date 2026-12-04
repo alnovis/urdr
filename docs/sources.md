@@ -253,6 +253,41 @@ A value in the environment that the store shadows stays unused, so
 changing it changes nothing; `urd sources --check` warns of it, and of a
 secret taken from the environment while a store is there to hold it.
 
+##### Sets of credentials
+
+Sources that log in with one account, such as environments of one
+backend, can share their secrets: `credentials = "team-graylog"` on each
+of them, or once in their preset, names a set, and the secrets go by
+`URDR_CREDENTIALS_TEAM_GRAYLOG_USER` and so on instead of the source's
+own name. `auth` still says which of them a source needs and how they are
+sent. A source without `credentials` keeps `URDR_SOURCE_<NAME>_*`, so
+nothing changes for a config that does not use sets. Two sets whose names
+give the same variables (`team-graylog` and `team_graylog`) are refused,
+as two sources are.
+
+The store still holds one item per secret: a set with a user and a
+password is two items, and a keychain may ask for each once. What a set
+saves is the copies: three environments read the same two items instead
+of three of each, and a new password goes in once.
+
+`urd secret set qa user` on a source of a set puts the set's secret, and
+says first which sources it reaches (`URDR_CREDENTIALS_TEAM_GRAYLOG_USER:
+credentials team-graylog, used by dev, preprod, qa`); `--credentials
+team-graylog` addresses the set by name. `urd secret remove` takes the
+same two forms, and `--own` addresses a source's own secret
+(`URDR_SOURCE_QA_USER`) even when the source names a set: what it read
+before it moved to one. `urd secret list` shows a secret of a set once,
+with the sources that read it.
+
+Moving sources to a set, without a moment of missing credentials:
+
+1. `urd secret set --credentials team-graylog user` (and the password),
+   after adding `credentials = "team-graylog"` to one source or the
+   preset, since a set is known by the sources that name it;
+2. name the set on the other sources;
+3. `urd sources --check` each of them;
+4. `urd secret remove --own qa user` and so on for every old secret.
+
 A key store that cannot be opened -- no Secret Service session on a headless
 host, or `URDR_KEY_STORE=off` -- is skipped, and `urd sources` and `urd
 secret list` say why: `key store: unavailable (no Secret Service session)`.

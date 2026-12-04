@@ -156,12 +156,15 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
             match &config.auth {
                 None => lines.line(format!("  auth none ({})", at("auth"))),
                 Some(auth) => {
-                    let names: Vec<String> = taken(name, Some(auth))
+                    let names: Vec<String> = taken(&config.secret_prefix(name), Some(auth))
                         .into_iter()
                         .map(|(_, variable)| variable.to_string())
                         .collect();
+                    let set = config.credentials.as_ref().map_or(String::new(), |set| {
+                        format!(", credentials {set} ({})", at("credentials"))
+                    });
                     lines.line(format!(
-                        "  auth {} ({}): secrets {}",
+                        "  auth {} ({}){set}: secrets {}",
                         auth_kind(auth),
                         at("auth"),
                         names.join(", ")
@@ -435,7 +438,7 @@ async fn http(
         Some(auth) => {
             let mut missing = false;
             let mut states = Vec::new();
-            for (kind, variable) in taken(name, Some(auth)) {
+            for (kind, variable) in taken(&config.secret_prefix(name), Some(auth)) {
                 let found = secrets.find(variable.as_str());
                 missing |= found.from.is_none();
                 states.push(format!(
@@ -448,12 +451,20 @@ async fn http(
                         found.from.map_or("missing", Place::text)
                     ));
                 } else if found.from == Some(Place::Environment) && secrets.store_state().is_ok() {
+                    let set = match &config.credentials {
+                        Some(set) => format!("--credentials {set}"),
+                        None => name.to_string(),
+                    };
                     warnings.push(format!(
-                        "  warning: {variable} comes from the environment; put it in the key store: urd secret set {name} {kind}"
+                        "  warning: {variable} comes from the environment; put it in the key store: urd secret set {set} {kind}"
                     ));
                 }
             }
-            let text = format!("  auth {}: {}", auth_kind(auth), states.join(", "));
+            let set = config
+                .credentials
+                .as_ref()
+                .map_or(String::new(), |set| format!(", credentials {set}"));
+            let text = format!("  auth {}{set}: {}", auth_kind(auth), states.join(", "));
             if missing {
                 lines.problem(text);
             } else {
