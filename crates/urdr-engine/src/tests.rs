@@ -596,6 +596,18 @@ fields.card = { field = "payment.card" }
 }
 
 #[test]
+fn reads_keep_the_order_they_first_come_in() {
+    let read = |path: &str| FieldRef {
+        message: identify(vec![message("01", "s", "t")])[0].0,
+        path: path.into(),
+        in_text: false,
+    };
+    let (a, b, c) = (read("a"), read("b"), read("c"));
+    let input = [&b, &a, &b, &c, &a];
+    assert_eq!(unique_reads(input.into_iter()), [b, a, c]);
+}
+
+#[test]
 fn input_order_does_not_change_the_report() {
     let profile = origin_profile();
     let engine = Engine::new(&profile, "1042").unwrap();

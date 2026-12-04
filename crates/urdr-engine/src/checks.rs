@@ -9,12 +9,12 @@ use urdr_config::profile::{Check, GroupType, Profile};
 use urdr_config::text::ConfigText;
 use urdr_model::id::ExternalId;
 use urdr_model::message::{Level, Message};
-use urdr_model::raw::{FieldRef, Gap, Raw};
+use urdr_model::raw::{Gap, Raw};
 use urdr_model::report::{Event, EventRef, Finding, Link, Outcome};
 
 use crate::identity::canonical;
 use crate::trace::first_time;
-use crate::{RowState, gathered};
+use crate::{RowState, gathered, unique_reads};
 
 pub(crate) fn findings(
     profile: &Profile,
@@ -176,19 +176,6 @@ fn gaps(
         members.push(i);
         numbers.entry(n).or_default().push(i);
     }
-    // The fields the value was read from in `of`, each once.
-    let reads = |of: &[usize]| -> Vec<FieldRef> {
-        let mut reads: Vec<FieldRef> = Vec::new();
-        for read in of
-            .iter()
-            .filter_map(|&i| rows[i].values.get(value)?.field.clone())
-        {
-            if !reads.contains(&read) {
-                reads.push(read);
-            }
-        }
-        reads
-    };
     let mut found: Vec<(usize, Finding<Raw, ConfigText, Gap>)> = per_group
         .into_values()
         .filter_map(|(members, numbers)| {
@@ -197,14 +184,16 @@ fn gaps(
             let missing: Vec<Gap> = numbers
                 .windows(2)
                 .filter(|w| w[1].0 - w[0].0 > 1)
-                .map(|w| {
-                    let mut around = w[0].1.clone();
-                    around.extend(&w[1].1);
-                    Gap {
-                        first: w[0].0 + 1,
-                        last: w[1].0 - 1,
-                        reads: reads(&around),
-                    }
+                .map(|w| Gap {
+                    first: w[0].0 + 1,
+                    last: w[1].0 - 1,
+                    // Where the value was read in the rows of both numbers.
+                    reads: unique_reads(
+                        w[0].1
+                            .iter()
+                            .chain(&w[1].1)
+                            .filter_map(|&i| rows[i].values.get(value)?.field.as_ref()),
+                    ),
                 })
                 .collect();
             (!missing.is_empty()).then(|| {

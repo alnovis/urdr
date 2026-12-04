@@ -14,7 +14,7 @@ mod trace;
 
 use input::Input;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use jiff::Timestamp;
 use urdr_config::pattern;
@@ -60,14 +60,12 @@ pub(crate) fn gathered<'a>(
 ) -> Option<Raw> {
     let mut values = values.into_iter();
     let first = values.next()?;
-    let mut reads: Vec<FieldRef> = first.field.iter().cloned().collect();
-    for value in values {
-        if let Some(read) = &value.field
-            && !reads.contains(read)
-        {
-            reads.push(read.clone());
-        }
-    }
+    let reads = unique_reads(
+        first
+            .field
+            .iter()
+            .chain(values.filter_map(|value| value.field.as_ref())),
+    );
     let group = group.to_string();
     let origin = if reads.is_empty() {
         Origin::Group(group)
@@ -84,6 +82,19 @@ impl AsRef<str> for Value {
     fn as_ref(&self) -> &str {
         &self.text
     }
+}
+
+/// Each read once, in the order it first comes; a large group of records
+/// stays linear.
+pub(crate) fn unique_reads<'a>(reads: impl Iterator<Item = &'a FieldRef>) -> Vec<FieldRef> {
+    let mut seen: HashSet<&FieldRef> = HashSet::new();
+    let mut unique = Vec::new();
+    for read in reads {
+        if seen.insert(read) {
+            unique.push(read.clone());
+        }
+    }
+    unique
 }
 
 type Groups = BTreeMap<String, Value>;

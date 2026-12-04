@@ -37,7 +37,7 @@ pub struct Gap {
 }
 
 /// A field of one message a value was read from.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FieldRef {
     /// The record the message was made of, by its content: it stays the
     /// same through sorting, and never goes out.
