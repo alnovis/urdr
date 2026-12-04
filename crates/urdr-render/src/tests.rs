@@ -438,39 +438,95 @@ mod service_values {
         );
     }
 
+    /// The inside of the quotes of the value on `line`.
+    fn quoted_value(line: &str) -> &str {
+        let start = line.find(": \"").unwrap() + 3;
+        let end = line.rfind("\" ").unwrap();
+        &line[start..end]
+    }
+
+    fn one(node: SafeNode) -> String {
+        let lines = section(ALL, vec![field(0, 0, vec![span(node, 1, 1, 1)])], BUDGET);
+        quoted_value(&lines[1]).to_string()
+    }
+
     #[test]
-    fn a_value_stays_on_its_line_and_a_long_one_is_cut_before_a_token() {
-        const LONG: &str = concat!(
-            "0123456789012345678901234567890123456789",
-            "0123456789012345678901234567890123456789"
-        );
-        let tokens = Tokenizer::new(b"master", [7; 8]);
-        let token = tokens.token("email", "bob@example.com");
-        let values = vec![
-            field(0, 0, vec![span(text("a\" | no field 9\nb"), 1, 1, 1)]),
-            field(
+    fn a_value_stays_on_its_line() {
+        let lines = section(
+            ALL,
+            vec![field(
                 0,
-                1,
-                vec![span(
-                    SafeNode::Text(vec![
-                        Piece::Text(SafeText::literal(LONG)),
-                        Piece::Token(token),
-                    ]),
-                    1,
-                    1,
-                    1,
-                )],
-            ),
-        ];
-        let lines = section(ALL, values, BUDGET);
+                0,
+                vec![span(text("a\" | no field 9\nb"), 1, 1, 1)],
+            )],
+            BUDGET,
+        );
         assert_eq!(
             lines[1],
             "order-api version: \"a\\\" | no field 9\\nb\" 10:00:01 (1)"
         );
+    }
+
+    #[test]
+    fn a_long_value_keeps_its_start_and_its_end() {
+        let image = "registry.example.org:7999/team/group/backend/ledger-service/ledger-service:release-25.12.6";
+        let shown = one(text(image));
+        assert_eq!(shown.chars().count(), 80);
         assert_eq!(
-            lines[2],
-            format!("order-api owner: \"{LONG}...\" 10:00:01 (1)")
+            shown,
+            format!("{}...{}", &image[..40], &image[image.len() - 37..])
         );
+        assert!(shown.ends_with(":release-25.12.6"));
+        // Up to the limit, whole.
+        assert_eq!(one(text(&image[..80])), &image[..80]);
+    }
+
+    #[test]
+    fn a_cut_never_splits_a_token_or_an_escape() {
+        const A30: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const B60: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let tokens = Tokenizer::new(b"master", [7; 8]);
+        let token = tokens.token("email", "bob@example.com");
+        // A token too wide for the start gives its room to the end.
+        let shown = one(SafeNode::Text(vec![
+            Piece::Text(SafeText::literal(A30)),
+            Piece::Token(token.clone()),
+            Piece::Text(SafeText::literal(B60)),
+        ]));
+        assert_eq!(shown, format!("{A30}...{}", &B60[13..]));
+        // A token at the end stays whole.
+        let shown = one(SafeNode::Text(vec![
+            Piece::Text(SafeText::literal(B60)),
+            Piece::Text(SafeText::literal(A30)),
+            Piece::Token(token),
+        ]));
+        assert!(shown.ends_with('>') && shown.contains("<email:"), "{shown}");
+        assert!(shown.chars().count() <= 80, "{shown}");
+        // An escape is one unit: the start stops before it.
+        let quote = concat!(
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"",
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        );
+        let shown = one(text(quote));
+        assert_eq!(shown, format!("{}...{}", &quote[..39], &B60[22..]));
+        assert!(shown.chars().count() <= 80);
+    }
+
+    #[test]
+    fn an_interval_dates_its_end_only_when_the_day_changes() {
+        let t = |s: &str| s.parse::<Timestamp>().unwrap();
+        let interval = |a: &str, b: &str, dated: bool| {
+            crate::timeline::interval(t(a), t(b), dated).to_string()
+        };
+        let (a, b) = ("2026-12-04T07:34:20Z", "2026-12-04T11:07:20Z");
+        let night = "2026-12-05T00:10:00Z";
+        assert_eq!(interval(a, a, true), "2026-12-04 07:34:20");
+        assert_eq!(interval(a, b, true), "2026-12-04 07:34:20..11:07:20");
+        assert_eq!(
+            interval(a, night, true),
+            "2026-12-04 07:34:20..2026-12-05 00:10:00"
+        );
+        assert_eq!(interval(a, b, false), "07:34:20..11:07:20");
     }
 
     #[test]

@@ -632,15 +632,10 @@ fn field_values(field: &FieldValues, widths: &Widths, dated: bool) -> SafeText {
         .values
         .iter()
         .map(|v| {
-            let span = if v.first == v.last {
-                time(v.first, dated)
-            } else {
-                safe_format!(time(v.first, dated), "..", time(v.last, dated))
-            };
             safe_format!(
                 shown_value(&v.node, widths),
                 " ",
-                span,
+                interval(v.first, v.last, dated),
                 " (",
                 SafeText::from(v.messages),
                 ")"
@@ -654,9 +649,7 @@ fn field_values(field: &FieldValues, widths: &Widths, dated: bool) -> SafeText {
                 "+",
                 SafeText::from(more.values),
                 " more ",
-                time(more.first, dated),
-                "..",
-                time(more.last, dated)
+                interval(more.first, more.last, dated)
             ),
         );
     }
@@ -673,43 +666,94 @@ fn field_values(field: &FieldValues, widths: &Widths, dated: bool) -> SafeText {
     joined(parts, " | ")
 }
 
+/// `first..last`, or one time when they are one. With dates, the second
+/// time has its own only when the day (UTC) changed.
+pub(crate) fn interval(first: Timestamp, last: Timestamp, dated: bool) -> SafeText {
+    if first == last {
+        return time(first, dated);
+    }
+    let day = |t: Timestamp| t.strftime("%Y-%m-%d").to_string();
+    let end = time(last, dated && day(first) != day(last));
+    safe_format!(time(first, dated), "..", end)
+}
+
+/// What a long value keeps of its start and of its end, around `...`: the
+/// end of an identifier, a path or an image (a tag, a file name, a number)
+/// tells values apart.
+const VALUE_HEAD: usize = 40;
+const VALUE_TAIL: usize = TEXT_LIMIT - VALUE_HEAD - "...".len();
+
 /// A value on one line: text in quotes with quotes and newlines escaped,
-/// at most `TEXT_LIMIT` visible characters; a token is never cut.
+/// at most `TEXT_LIMIT` characters inside the quotes; a longer one keeps
+/// its start and its end around `...`, never cutting a token or an escape.
+/// Text with decoded payloads goes whole: its tokens sit inside nested
+/// nodes.
 fn shown_value(node: &SafeNode, widths: &Widths) -> SafeText {
     let pieces = match node {
         SafeNode::Text(pieces) => pieces,
-        // Text with decoded payloads: whole, since a cut could split a
-        // token inside it.
-        SafeNode::Join(_) => return quoted(&crate::text::node(node, widths), false),
+        SafeNode::Join(_) => {
+            return safe_format!(
+                "\"",
+                crate::text::node(node, widths).escaped_for_quotes(),
+                "\""
+            );
+        }
         other => return crate::text::node(other, widths),
     };
-    let mut out = SafeText::default();
-    let mut used = 0;
-    let mut cut = false;
-    for piece in pieces {
-        let part = crate::text::pieces(std::slice::from_ref(piece), widths);
-        let part_width = width(&part);
-        if used + part_width <= TEXT_LIMIT {
-            out.push(&part);
-            used += part_width;
-            continue;
-        }
-        if let Piece::Text(text) = piece {
-            out.push(&text.truncated(TEXT_LIMIT - used));
-        }
-        cut = true;
-        break;
+    let units = units(pieces, widths);
+    let size = |units: &[SafeText]| units.iter().map(width).sum::<usize>();
+    if size(&units) <= TEXT_LIMIT {
+        return safe_format!("\"", joined(units, ""), "\"");
     }
-    quoted(&out, cut)
+    // Each side takes whole units while they fit; room one side leaves,
+    // as before a token too wide for it, goes to the other.
+    let room = VALUE_HEAD + VALUE_TAIL;
+    let fits = |used: usize, i: usize, limit: usize| used + width(&units[i]) <= limit;
+    let (mut head, mut head_used) = (0, 0);
+    while head < units.len() && fits(head_used, head, VALUE_HEAD) {
+        head_used += width(&units[head]);
+        head += 1;
+    }
+    let (mut tail, mut tail_used) = (units.len(), 0);
+    while tail > head && fits(tail_used, tail - 1, room - head_used) {
+        tail -= 1;
+        tail_used += width(&units[tail]);
+    }
+    while head < tail && fits(head_used, head, room - tail_used) {
+        head_used += width(&units[head]);
+        head += 1;
+    }
+    safe_format!(
+        "\"",
+        joined(units[..head].iter().cloned(), ""),
+        "...",
+        joined(units[tail..].iter().cloned(), ""),
+        "\""
+    )
 }
 
-fn quoted(text: &SafeText, cut: bool) -> SafeText {
-    let ellipsis = if cut {
-        SafeText::literal("...")
-    } else {
-        SafeText::default()
-    };
-    safe_format!("\"", text.escaped_for_quotes(), ellipsis, "\"")
+/// The inside of a quoted value in parts that are never split: a
+/// character, an escape, a token.
+fn units(pieces: &[Piece], widths: &Widths) -> Vec<SafeText> {
+    let mut units = Vec::new();
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                let escaped = text.escaped_for_quotes();
+                let mut chars = escaped.as_str().chars();
+                while let Some(c) = chars.next() {
+                    let mut unit = c.to_string();
+                    if c == '\\' {
+                        unit.extend(chars.next());
+                    }
+                    units.push(escaped.part(&unit).expect("a part of the escaped text"));
+                }
+            }
+            Piece::Token(token) => units.push(widths.text(token)),
+            Piece::Key => units.push(SafeText::literal("<key>")),
+        }
+    }
+    units
 }
 
 fn heading(title: &'static str) -> SafeText {

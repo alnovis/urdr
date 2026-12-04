@@ -249,9 +249,16 @@ worker version: no field 12
   deeper.
 - Values are what `message` shows for the same field, after every
   detector: a token stays a token, text is quoted with quotes and new
-  lines escaped and cut to 80 characters, never inside a token. Two values
-  that differ only after the cut look alike and keep their own times and
-  counts.
+  lines escaped. Inside the quotes a value takes at most 80 characters: a
+  longer one keeps its first 40 and its last 37 around `...`, since the
+  end of an identifier, a path or an image (a tag, a file name) tells
+  values apart, and a token or an escape is never split; room a token
+  too wide for one side leaves goes to the other. Text with decoded
+  payloads inside it goes whole. Two values that differ only in the part
+  left out look alike and keep their own times and counts.
+- When the times of the response carry dates, an interval writes the
+  date at its start and again at its end only when the day changed:
+  `2026-12-04 07:34:20..11:07:20`.
 - More than eleven values keep the first three and the last seven, with
   `+K more <from>..<to>` between them, so the newest values stay in view.
   There is no next page: the values are in the handle's messages.
