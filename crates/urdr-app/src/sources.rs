@@ -115,7 +115,9 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                 known: catalog.sources.keys().cloned().collect(),
             })?;
     let origins = catalog.origins.get(name).cloned().unwrap_or_default();
-    let at = |key: &str| origin(&origins.of(key));
+    // A top-level setting, and a node by its path of keys.
+    let at = |key: &str| origin(&origins.of(&[key]));
+    let under = |path: &[&str]| origin(&origins.of(path));
     let mut lines = Lines::default();
     let defined = origin(&Origin::Source(origins.file.clone()));
     match source {
@@ -168,10 +170,10 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
             };
             lines.line(format!(
                 "  request {method} ({}), path set ({})",
-                at("request.method"),
-                at("request.path")
+                under(&["request", "method"]),
+                under(&["request", "path"])
             ));
-            let keys = |table: &str| {
+            let keys = |table: &[&str]| {
                 let found: Vec<String> = origins
                     .keys_under(table)
                     .into_iter()
@@ -183,12 +185,12 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                     found.join(", ")
                 }
             };
-            lines.line(format!("    params: {}", keys("request.params")));
-            lines.line(format!("    headers: {}", keys("request.headers")));
+            lines.line(format!("    params: {}", keys(&["request", "params"])));
+            lines.line(format!("    headers: {}", keys(&["request", "headers"])));
             let body = match config.request.body_kind() {
                 "none" => "none".to_string(),
-                "object" => format!("object: {}", keys("request.body")),
-                kind => format!("{kind} ({})", at("request.body")),
+                "object" => format!("object: {}", keys(&["request", "body"])),
+                kind => format!("{kind} ({})", under(&["request", "body"])),
             };
             lines.line(format!("    body: {body}"));
             lines.line(format!(
@@ -233,7 +235,7 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                 config.page_size.map_or("none".into(), |n| n.to_string()),
                 at("page_size")
             ));
-            let requests = match origins.of("max_requests") {
+            let requests = match origins.of(&["max_requests"]) {
                 Origin::Default => "derived from page_size".to_string(),
                 other => origin(&other),
             };

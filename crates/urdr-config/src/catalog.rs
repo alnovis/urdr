@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::config::{Config, ConfigError};
 use crate::preset::Presets;
 use crate::profile::{Profile, ProfileError};
-use crate::source::{Origins, Source, origins, sources_with_presets};
+use crate::source::{Origins, Source, sources_with_origins};
 use crate::text::ConfigText;
 
 #[derive(Debug, Clone, Default)]
@@ -66,13 +66,11 @@ impl Catalog {
             config,
             ..Catalog::default()
         };
-        let mut found_origins = origins(sources, presets);
-        match sources_with_presets(sources, presets) {
+        match sources_with_origins(sources, presets) {
             Ok(found) => {
-                for (key, source) in found {
+                for (key, (source, origin)) in found {
                     match name(&key) {
                         Some(name) => {
-                            let origin = found_origins.remove(&key).unwrap_or_default();
                             catalog.origins.insert(name.clone(), origin);
                             catalog.sources.insert(name, source);
                         }

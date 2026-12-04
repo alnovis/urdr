@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::source::{Kind, Origins};
+
 /// Presets by name, as TOML tables.
 #[derive(Debug, Clone, Default)]
 pub struct Presets(BTreeMap<String, toml::Table>);
@@ -32,14 +34,16 @@ impl Presets {
 }
 
 /// A source's table with its preset applied, or the source's table as it
-/// is when it names none.
+/// is when it names none, with where each node of the result came from.
 pub(crate) fn apply(
     source: &str,
     mut table: toml::Table,
     presets: &Presets,
-) -> Result<toml::Table, Vec<String>> {
+) -> Result<(toml::Table, Origins), Vec<String>> {
     let Some(named) = table.remove("preset") else {
-        return Ok(table);
+        let mut origins = Origins::default();
+        mark(&mut Vec::new(), &table, Kind::Source, &mut origins.nodes);
+        return Ok((table, origins));
     };
     let at = format!("source {source}");
     let Some(name) = named.as_str() else {
@@ -59,8 +63,20 @@ pub(crate) fn apply(
     };
     let mut problems = Vec::new();
     let mut values = BTreeMap::new();
+    let mut origins = Origins {
+        preset: Some(name.to_string()),
+        ..Origins::default()
+    };
     for (parameter, spec) in &declared {
         let given = table.remove(parameter);
+        origins.parameters.push((
+            parameter.clone(),
+            if given.is_some() {
+                Kind::Source
+            } else {
+                Kind::Preset
+            },
+        ));
         let value = match given {
             Some(toml::Value::String(value)) => Some(value),
             Some(_) => {
@@ -87,7 +103,8 @@ pub(crate) fn apply(
     if !problems.is_empty() {
         return Err(problems);
     }
-    merge(&mut base, table);
+    mark(&mut Vec::new(), &base, Kind::Preset, &mut origins.nodes);
+    merge(&mut base, table, &mut Vec::new(), &mut origins.nodes);
     fill(&mut base, &values);
     let mut left = Vec::new();
     strings(&toml::Value::Table(base.clone()), &mut |text| {
@@ -102,18 +119,51 @@ pub(crate) fn apply(
             "{at}: preset {name} declares no parameter for {unknown}"
         )]);
     }
-    Ok(base)
+    Ok((base, origins))
 }
 
-/// `over` merged into `base`: tables by key, anything else replaced.
-fn merge(base: &mut toml::Table, over: toml::Table) {
+/// Every node of `table` under `path`, marked `kind`.
+fn mark(
+    path: &mut Vec<String>,
+    table: &toml::Table,
+    kind: Kind,
+    nodes: &mut BTreeMap<Vec<String>, Kind>,
+) {
+    for (key, value) in table {
+        path.push(key.clone());
+        nodes.insert(path.clone(), kind);
+        if let toml::Value::Table(inner) = value {
+            mark(path, inner, kind, nodes);
+        }
+        path.pop();
+    }
+}
+
+/// `over` merged into `base`: tables by key, anything else replaced. A
+/// node the source sets is the source's; a node it replaces takes what was
+/// under it along.
+fn merge(
+    base: &mut toml::Table,
+    over: toml::Table,
+    path: &mut Vec<String>,
+    nodes: &mut BTreeMap<Vec<String>, Kind>,
+) {
     for (key, value) in over {
+        path.push(key.clone());
+        nodes.insert(path.clone(), Kind::Source);
         match (base.get_mut(&key), value) {
-            (Some(toml::Value::Table(inner)), toml::Value::Table(value)) => merge(inner, value),
+            (Some(toml::Value::Table(inner)), toml::Value::Table(value)) => {
+                merge(inner, value, path, nodes);
+            }
             (_, value) => {
+                nodes.retain(|node, _| node.len() <= path.len() || !node.starts_with(path));
+                if let toml::Value::Table(inner) = &value {
+                    mark(path, inner, Kind::Source, nodes);
+                }
                 base.insert(key, value);
             }
         }
+        path.pop();
     }
 }
 

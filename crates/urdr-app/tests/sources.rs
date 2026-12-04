@@ -477,7 +477,7 @@ fn show_prints_no_value_of_the_request() {
         [source.raw.request]
         method = "POST"
         path = "/api/PLANTED-PATH/search"
-        params = { tenant = "PLANTED-PARAM" }
+        params = { tenant = "PLANTED-PARAM", "api.version" = "PLANTED-VERSION" }
         headers = { "X-Team" = "PLANTED-HEADER" }
         body = { q = "{query}", token = "PLANTED-BODY" }
         "#,
@@ -488,7 +488,11 @@ fn show_prints_no_value_of_the_request() {
         shown.contains("  connection https://logs.example, base path set (source)\n"),
         "{shown}"
     );
-    assert!(shown.contains("    params: tenant (source)\n"), "{shown}");
+    // A key with a dot is one key.
+    assert!(
+        shown.contains("    params: api.version (source), tenant (source)\n"),
+        "{shown}"
+    );
     assert!(shown.contains("    headers: X-Team (source)\n"), "{shown}");
     assert!(
         shown.contains("    body: object: q (source), token (source)\n"),
