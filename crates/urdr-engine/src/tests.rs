@@ -125,11 +125,11 @@ fn order(time: &str, till: Option<&str>, seq: &str) -> Message {
     )
 }
 
-fn run(profile: &Profile, messages: Vec<Message>) -> Report<Raw, ConfigText> {
+fn run(profile: &Profile, messages: Vec<Message>) -> Report<Raw, ConfigText, Gap> {
     Engine::new(profile, "1042").unwrap().run(messages)
 }
 
-fn values(report: &Report<Raw, ConfigText>) -> Vec<BTreeMap<&str, &str>> {
+fn values(report: &Report<Raw, ConfigText, Gap>) -> Vec<BTreeMap<&str, &str>> {
     report
         .rows
         .iter()
@@ -160,7 +160,7 @@ fn describe(event: &Event<Raw, ConfigText>) -> String {
     format!("{} {outcome} {label}{ambiguous}", event.message)
 }
 
-fn events(report: &Report<Raw, ConfigText>) -> Vec<Vec<String>> {
+fn events(report: &Report<Raw, ConfigText, Gap>) -> Vec<Vec<String>> {
     report
         .rows
         .iter()
@@ -455,34 +455,33 @@ label = "code {code}"
         .insert("payment".into(), serde_json::json!({"card": "4242"}));
     let mut codes = message("02", "order-api", "Codes 11,12");
     codes.fields.insert("codes".into(), serde_json::json!("99"));
-    let report = run(&profile, vec![stored, codes]);
-    let read = |message: usize, path: &str, in_text: bool| FieldRef {
-        message: ExternalId::from_position(message),
+    // The ids the engine gives them, in the same order whatever the input.
+    let id = identify(vec![stored.clone(), codes.clone()])[0].0;
+    let report = run(&profile, vec![codes, stored]);
+    let read = |path: &str, in_text: bool| FieldRef {
+        message: id,
         path: path.into(),
         in_text,
     };
-    let field = |group: &str, field: FieldRef| Origin::Field {
+    let field = |group: &str, read: FieldRef| Origin::Field {
         group: group.into(),
-        field,
+        reads: vec![read],
     };
     let row = &report.rows[0].values;
     // Into the JSON of the text, under the rule's root.
     assert_eq!(
         row["seq"].origin,
-        field("seq", read(0, "body.order.receipt", true))
+        field("seq", read("body.order.receipt", true))
     );
     // Cut by match: the part keeps the field it was cut from.
     assert_eq!(row["till"].text.as_str(), "7");
-    assert_eq!(
-        row["till"].origin,
-        field("till", read(0, "terminal", false))
-    );
+    assert_eq!(row["till"].origin, field("till", read("terminal", false)));
     // A group of the match has no field.
     assert_eq!(row["kind"].origin, Origin::Group("kind".into()));
     // A link carries it too.
     assert_eq!(
         report.links[0].value.origin,
-        field("card", read(0, "payment.card", false))
+        field("card", read("payment.card", false))
     );
     // An item of each comes from the value each parsed, a group of the
     // text: it replaces the group read from a field, and its field too.
@@ -498,6 +497,102 @@ label = "code {code}"
         })
     };
     assert_eq!(labels, [&code("11"), &code("12")]);
+}
+
+#[test]
+fn a_value_standing_for_several_rows_names_every_field_they_read() {
+    let profile = Profile::from_toml(
+        r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+links = [{ group = "card", profile = "cards" }]
+
+[row]
+identity = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+card = "text"
+
+[[check]]
+kind = "duplicate"
+value = "card"
+
+[[check]]
+kind = "gaps"
+value = "seq"
+
+[[rule]]
+service = "pay"
+match = '^Paid (?P<seq>\d+) card (?P<card>\d+)'
+role = "origin"
+
+[[rule]]
+service = "pay"
+match = '^Charged'
+role = "origin"
+fields.seq = { field = "order.seq" }
+fields.card = { field = "payment.card" }
+"#,
+    )
+    .unwrap();
+    let charged = |time: &str| {
+        let mut m = message(time, "pay", "Charged");
+        m.fields
+            .insert("order".into(), serde_json::json!({"seq": 6}));
+        m.fields
+            .insert("payment".into(), serde_json::json!({"card": "4242"}));
+        m
+    };
+    // The same card and the same number from the text of one row and a
+    // field of another, the field's row first or last.
+    for (text_at, field_at) in [("01", "02"), ("02", "01")] {
+        let paid = message(text_at, "pay", "Paid 1 card 4242");
+        let charged = charged(field_at);
+        let middle = message("03", "pay", "Paid 3 card 5555");
+        let other = message("04", "pay", "Paid 6 card 6666");
+        let id = identify(vec![charged.clone()])[0].0;
+        let read = |path: &str| FieldRef {
+            message: id,
+            path: path.into(),
+            in_text: false,
+        };
+        let report = run(&profile, vec![paid, charged, middle, other]);
+        let link = report
+            .links
+            .iter()
+            .find(|link| link.value.text.as_str() == "4242")
+            .unwrap();
+        let card = Origin::Field {
+            group: "card".into(),
+            reads: vec![read("payment.card")],
+        };
+        assert_eq!(link.value.origin, card, "text row at {text_at}");
+        assert_eq!(link.rows.len(), 2);
+        let Some(Finding::Duplicate { value, .. }) = report
+            .findings
+            .iter()
+            .find(|f| matches!(f, Finding::Duplicate { .. }))
+        else {
+            panic!("a duplicate");
+        };
+        assert_eq!((value.text.as_str(), &value.origin), ("4242", &card));
+        // Each range names only the two numbers around it: 1 and 3 come
+        // from the text; 6 from a field of one row and the text of another.
+        let Some(Finding::Gaps { missing, .. }) = report
+            .findings
+            .iter()
+            .find(|f| matches!(f, Finding::Gaps { .. }))
+        else {
+            panic!("gaps");
+        };
+        let gap = |first, last, reads| Gap { first, last, reads };
+        assert_eq!(
+            missing,
+            &[gap(2, 2, Vec::new()), gap(4, 5, vec![read("order.seq")])]
+        );
+    }
 }
 
 #[test]
@@ -701,7 +796,11 @@ fn duplicates_gaps_missing_and_latency() {
             Finding::Gaps {
                 check: 1,
                 group: Some(raw("7", "till")),
-                missing: vec![(419, 420)],
+                missing: vec![Gap {
+                    first: 419,
+                    last: 420,
+                    reads: Vec::new(),
+                }],
             },
             Finding::Missing {
                 check: 3,
@@ -1077,12 +1176,13 @@ fn expanded_messages_only_join_as_expand_events() {
     let from_expansion = [other.clone(), payment.clone()];
     let sorted = identify(vec![first, other, payment]);
     let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+    let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
     let expanded: Vec<bool> = messages
         .iter()
         .map(|m| from_expansion.contains(m))
         .collect();
     let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
-    let report = engine.analyze(messages, inputs, &expanded);
+    let report = engine.analyze(messages, &ids, inputs, &expanded);
     assert_eq!(values(&report).len(), 1, "no row from an expanded message");
     assert_eq!(events(&report), [vec!["m3 passed charged".to_string()]]);
     assert_eq!(report.rows[0].messages.len(), 2);

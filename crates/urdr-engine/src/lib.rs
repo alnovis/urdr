@@ -1,5 +1,6 @@
 //! The profile engine: rules, rows and their messages, binding, expansion
-//! values, trace, checks, follow-up links. Produces `Report<Raw, ConfigText>`.
+//! values, trace, checks, follow-up links. Produces
+//! `Report<Raw, ConfigText, Gap>`.
 //!
 //! Depends on `urdr-model`, `urdr-config` and `urdr-decode`. Must not depend
 //! on `urdr-sanitize`, `urdr-source`, `urdr-render` or any network crate.
@@ -20,10 +21,10 @@ use urdr_config::pattern;
 use urdr_config::profile::{self, Bind, Create, Profile};
 use urdr_config::template;
 use urdr_config::text::ConfigText;
-use urdr_model::id::{ExternalId, identify};
+use urdr_model::id::{ExternalId, InternalId, identify};
 use urdr_model::message::Message;
 use urdr_model::norm::NormText;
-use urdr_model::raw::{FieldRef, Origin, Raw};
+use urdr_model::raw::{FieldRef, Gap, Origin, Raw};
 use urdr_model::report::{Event, Header, Outcome, Part, Report, Row, ServiceCount};
 use urdr_model::tree::Tree;
 
@@ -46,18 +47,37 @@ impl Value {
 
     /// The value as the report carries it, with the group it fills.
     pub(crate) fn raw(&self, group: &str) -> Raw {
-        let origin = match &self.field {
-            Some(field) => Origin::Field {
-                group: group.to_string(),
-                field: field.clone(),
-            },
-            None => Origin::Group(group.to_string()),
-        };
-        Raw {
-            text: self.text.as_str().into(),
-            origin,
+        gathered(group, [self]).expect("one value")
+    }
+}
+
+/// One value standing for several, as a link or a check shows it: the text
+/// of the first, and every field any of them was read from, so the order
+/// of rows never decides how it is protected.
+pub(crate) fn gathered<'a>(
+    group: &str,
+    values: impl IntoIterator<Item = &'a Value>,
+) -> Option<Raw> {
+    let mut values = values.into_iter();
+    let first = values.next()?;
+    let mut reads: Vec<FieldRef> = first.field.iter().cloned().collect();
+    for value in values {
+        if let Some(read) = &value.field
+            && !reads.contains(read)
+        {
+            reads.push(read.clone());
         }
     }
+    let group = group.to_string();
+    let origin = if reads.is_empty() {
+        Origin::Group(group)
+    } else {
+        Origin::Field { group, reads }
+    };
+    Some(Raw {
+        text: first.text.as_str().into(),
+        origin,
+    })
 }
 
 impl AsRef<str> for Value {
@@ -201,8 +221,9 @@ impl<'p> Engine<'p> {
         };
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+        let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
-        let built = self.build(&messages, &inputs, &vec![false; messages.len()]);
+        let built = self.build(&messages, &ids, &inputs, &vec![false; messages.len()]);
         let mut values = std::collections::BTreeSet::new();
         let mut skipped = std::collections::BTreeSet::new();
         for row in &built.rows {
@@ -242,41 +263,48 @@ impl<'p> Engine<'p> {
     /// rows, so an event logged before its row (clock skew) still finds it,
     /// and the events bound by expansion value, once the rows hold all
     /// their messages.
-    pub fn run(&self, messages: Vec<Message>) -> Report<Raw, ConfigText> {
+    pub fn run(&self, messages: Vec<Message>) -> Report<Raw, ConfigText, Gap> {
         let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+        let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
         let expanded = vec![false; messages.len()];
-        self.analyze(messages, inputs, &expanded)
+        self.analyze(messages, &ids, inputs, &expanded)
     }
 
-    /// Messages already in the order of `identify`, each with its decoded
-    /// text and fields: the trees the app built once for both lanes.
-    /// `expanded` marks the messages of an expansion fetch: they only join
-    /// rows as `bind = "expand"` events, never create a row or a mention.
+    /// Messages as `identify` gave them, in its order and with their ids,
+    /// each with its decoded text and fields: the trees the app built once
+    /// for both lanes. `expanded` marks the messages of an expansion fetch:
+    /// they only join rows as `bind = "expand"` events, never create a row
+    /// or a mention.
     pub fn run_sorted(
         &self,
-        messages: &[&Message],
+        sorted: &[(InternalId, Message)],
         texts: Vec<Tree<NormText>>,
         fields: Vec<Tree<NormText>>,
         expanded: &[bool],
-    ) -> Report<Raw, ConfigText> {
+    ) -> Report<Raw, ConfigText, Gap> {
+        let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+        let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages
             .iter()
             .zip(texts.into_iter().zip(fields))
             .map(|(m, trees)| Input::new(m, Some(trees)))
             .collect();
-        self.analyze(messages.to_vec(), inputs, expanded)
+        self.analyze(messages, &ids, inputs, expanded)
     }
 
+    /// `ids[i]` is the id of `messages[i]`: fields read from a message are
+    /// named by it.
     fn analyze(
         &self,
         messages: Vec<&Message>,
+        ids: &[InternalId],
         inputs: Vec<Input>,
         expanded: &[bool],
-    ) -> Report<Raw, ConfigText> {
+    ) -> Report<Raw, ConfigText, Gap> {
         let cut = inputs.iter().filter(|i| i.cut()).count();
-        let Built { rows, unattached } = self.build(&messages, &inputs, expanded);
+        let Built { rows, unattached } = self.build(&messages, ids, &inputs, expanded);
         let columns = trace::columns(&rows, &self.profile.stages, &messages);
         Report {
             header: Header {
@@ -307,11 +335,17 @@ impl<'p> Engine<'p> {
         }
     }
 
-    fn build(&self, messages: &[&Message], inputs: &[Input], expanded: &[bool]) -> Built {
+    fn build(
+        &self,
+        messages: &[&Message],
+        ids: &[InternalId],
+        inputs: &[Input],
+        expanded: &[bool],
+    ) -> Built {
         let matched: Vec<Option<(usize, Groups)>> = inputs
             .iter()
-            .enumerate()
-            .map(|(index, input)| self.first_rule(input, ExternalId::from_position(index)))
+            .zip(ids)
+            .map(|(input, id)| self.first_rule(input, *id))
             .collect();
         let mentions: Vec<Vec<Groups>> = inputs
             .iter()
@@ -525,7 +559,7 @@ impl<'p> Engine<'p> {
     }
 
     /// The first rule that applies decides what the message is.
-    fn first_rule(&self, input: &Input, message: ExternalId) -> Option<(usize, Groups)> {
+    fn first_rule(&self, input: &Input, message: InternalId) -> Option<(usize, Groups)> {
         self.rules
             .iter()
             .enumerate()

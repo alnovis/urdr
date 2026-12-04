@@ -18,7 +18,7 @@ use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::{ExternalId, identify};
 use urdr_model::message::Message;
-use urdr_model::raw::Raw;
+use urdr_model::raw::{Gap, Raw};
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Report, Row};
 use urdr_source::record::read;
 use urdr_source::time::parse_time;
@@ -536,7 +536,7 @@ pub fn parity_json(profile: &Profile, key: &str, messages: Vec<Message>) -> Resu
     Ok(to_json(profile, &report, &sorted))
 }
 
-fn to_json(profile: &Profile, report: &Report<Raw, ConfigText>, sorted: &[Message]) -> Value {
+fn to_json(profile: &Profile, report: &Report<Raw, ConfigText, Gap>, sorted: &[Message]) -> Value {
     let service_of = |id: ExternalId| sorted[id.position()].service.as_str();
     let built: Vec<Value> = report
         .rows
@@ -661,7 +661,7 @@ fn event_json<'a>(
 
 fn finding_json(
     profile: &Profile,
-    finding: &Finding<Raw, ConfigText>,
+    finding: &Finding<Raw, ConfigText, Gap>,
     new_index: &BTreeMap<usize, usize>,
 ) -> Value {
     let row = |i: &usize| new_index[i];
@@ -697,7 +697,10 @@ fn finding_json(
         Finding::Gaps { group, missing, .. } => json!({
             "kind": "gaps",
             "group": group.as_ref().map(|g| g.text.as_str()),
-            "missing": missing.iter().map(|(a, b)| [*a as i64, *b as i64]).collect::<Vec<_>>(),
+            "missing": missing
+                .iter()
+                .map(|gap| [gap.first as i64, gap.last as i64])
+                .collect::<Vec<_>>(),
         }),
         Finding::Category { check, events } => {
             let Check::Category { category, .. } = &profile.checks[*check] else {

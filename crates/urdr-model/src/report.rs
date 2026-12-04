@@ -1,9 +1,10 @@
 //! The result of a timeline, generic over its two text types: `T` for
-//! values that came from logs, `C` for strings written in the profile. The
-//! engine builds `Report<Raw, ConfigText>`, the sanitizer maps it to safe
-//! output types. Every `map` destructures without `..`, so a new field does
-//! not compile until it is mapped. Rows are referred to by index, checks by
-//! their index in the profile.
+//! values that came from logs, `C` for strings written in the profile; and
+//! over `G`, a range a gaps check found missing. The engine builds
+//! `Report<Raw, ConfigText, Gap>`, the sanitizer maps it to safe output
+//! types, where a range is two numbers. Every `map` destructures without
+//! `..`, so a new field does not compile until it is mapped. Rows are
+//! referred to by index, checks by their index in the profile.
 
 use std::collections::BTreeMap;
 
@@ -12,7 +13,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::id::ExternalId;
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct Report<T, C> {
+pub struct Report<T, C, G = (i128, i128)> {
     pub header: Header,
     /// Trace columns: the profile's stages in order, then other stages of
     /// the rows by median delay, only those with a trace point in some row.
@@ -21,7 +22,7 @@ pub struct Report<T, C> {
     pub rows: Vec<Row<T, C>>,
     /// Events whose binding found no row; never dropped silently.
     pub unattached: Vec<Event<T, C>>,
-    pub findings: Vec<Finding<T, C>>,
+    pub findings: Vec<Finding<T, C, G>>,
     pub links: Vec<Link<T, C>>,
     pub services: Vec<ServiceCount<T>>,
 }
@@ -94,7 +95,7 @@ pub enum EventRef {
 
 /// What a check found; `check` is the index of the check in the profile.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Finding<T, C> {
+pub enum Finding<T, C, G = (i128, i128)> {
     Duplicate {
         check: usize,
         group: Option<T>,
@@ -106,7 +107,7 @@ pub enum Finding<T, C> {
     Gaps {
         check: usize,
         group: Option<T>,
-        missing: Vec<(i128, i128)>,
+        missing: Vec<G>,
     },
     Category {
         check: usize,
@@ -146,9 +147,16 @@ pub struct ServiceCount<T> {
     pub messages: usize,
 }
 
-impl<T, C> Report<T, C> {
-    /// `f` maps values from logs, `g` strings of the profile.
-    pub fn map<U, D>(self, mut f: impl FnMut(T) -> U, mut g: impl FnMut(C) -> D) -> Report<U, D> {
+impl<T, C, G> Report<T, C, G> {
+    /// `f` maps values from logs, `g` strings of the profile, `h` the
+    /// missing ranges of gaps: a range it gives none for is left out, and a
+    /// gaps finding left without ranges with it.
+    pub fn map<U, D, H>(
+        self,
+        mut f: impl FnMut(T) -> U,
+        mut g: impl FnMut(C) -> D,
+        mut h: impl FnMut(G) -> Option<H>,
+    ) -> Report<U, D, H> {
         let Report {
             header,
             columns,
@@ -171,7 +179,7 @@ impl<T, C> Report<T, C> {
                 .collect(),
             findings: findings
                 .into_iter()
-                .map(|x| x.map(&mut f, &mut g))
+                .filter_map(|x| x.map(&mut f, &mut g, &mut h))
                 .collect(),
             links: links.into_iter().map(|l| l.map(&mut f, &mut g)).collect(),
             services: services.into_iter().map(|s| s.map(&mut f)).collect(),
@@ -226,9 +234,15 @@ impl<T, C> Event<T, C> {
     }
 }
 
-impl<T, C> Finding<T, C> {
-    fn map<U, D>(self, f: &mut impl FnMut(T) -> U, g: &mut impl FnMut(C) -> D) -> Finding<U, D> {
-        match self {
+impl<T, C, G> Finding<T, C, G> {
+    /// None for gaps whose every range `h` left out.
+    fn map<U, D, H>(
+        self,
+        f: &mut impl FnMut(T) -> U,
+        g: &mut impl FnMut(C) -> D,
+        h: &mut impl FnMut(G) -> Option<H>,
+    ) -> Option<Finding<U, D, H>> {
+        Some(match self {
             Finding::Duplicate {
                 check,
                 group,
@@ -246,17 +260,23 @@ impl<T, C> Finding<T, C> {
                 check,
                 group,
                 missing,
-            } => Finding::Gaps {
-                check,
-                group: group.map(f),
-                missing,
-            },
+            } => {
+                let missing: Vec<H> = missing.into_iter().filter_map(h).collect();
+                if missing.is_empty() {
+                    return None;
+                }
+                Finding::Gaps {
+                    check,
+                    group: group.map(&mut *f),
+                    missing,
+                }
+            }
             Finding::Category { check, events } => Finding::Category { check, events },
             Finding::Missing { check, rows } => Finding::Missing { check, rows },
             Finding::Latency { check, row, delay } => Finding::Latency { check, row, delay },
             Finding::Rejected { events } => Finding::Rejected { events },
             Finding::Levels { errors, warnings } => Finding::Levels { errors, warnings },
-        }
+        })
     }
 }
 
@@ -331,7 +351,7 @@ mod tests {
                 Finding::Gaps {
                     check: 1,
                     group: None,
-                    missing: vec![(3, 4)],
+                    missing: vec![(3, 4), (7, 9)],
                 },
             ],
             links: vec![Link {
@@ -344,7 +364,26 @@ mod tests {
                 messages: 3,
             }],
         };
-        let mapped = report.map(|s| s.to_uppercase(), |c| format!("[{c}]"));
+        // A range `h` gives nothing for is left out; gaps without ranges go.
+        let none = report.clone().map(
+            |s| s.to_string(),
+            |c| c.to_string(),
+            |_: (i128, i128)| None::<(i128, i128)>,
+        );
+        assert_eq!(none.findings.len(), 1);
+        let mapped = report.map(
+            |s| s.to_uppercase(),
+            |c| format!("[{c}]"),
+            |(a, b)| (a > 5).then_some((a, b)),
+        );
+        assert_eq!(
+            mapped.findings[1],
+            Finding::Gaps {
+                check: 1,
+                group: None,
+                missing: vec![(7, 9)],
+            }
+        );
         assert_eq!(mapped.header.cut, 1);
         assert_eq!(mapped.columns, ["ORDER-API", "IRKKT-SENDER"]);
         let row = &mapped.rows[0];

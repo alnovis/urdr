@@ -4,7 +4,7 @@ use regex::Regex;
 use urdr_config::path::Path;
 use urdr_config::pattern;
 use urdr_config::profile::{self, FieldValue, Role};
-use urdr_model::id::ExternalId;
+use urdr_model::id::InternalId;
 use urdr_model::raw::FieldRef;
 
 use crate::input::{Input, into_text};
@@ -95,7 +95,7 @@ impl Rule {
     /// The named groups of the match and the first match of every field
     /// regex, or `None` when the rule does not apply. A value read from a
     /// field of `message`, or cut from one, says so.
-    pub(crate) fn groups(&self, input: &Input, message: ExternalId) -> Option<Groups> {
+    pub(crate) fn groups(&self, input: &Input, message: InternalId) -> Option<Groups> {
         if self.service.as_ref().is_some_and(|s| s != input.service()) {
             return None;
         }

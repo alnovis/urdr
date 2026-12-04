@@ -9,19 +9,19 @@ use urdr_config::profile::{Check, GroupType, Profile};
 use urdr_config::text::ConfigText;
 use urdr_model::id::ExternalId;
 use urdr_model::message::{Level, Message};
-use urdr_model::raw::Raw;
+use urdr_model::raw::{FieldRef, Gap, Raw};
 use urdr_model::report::{Event, EventRef, Finding, Link, Outcome};
 
-use crate::RowState;
 use crate::identity::canonical;
 use crate::trace::first_time;
+use crate::{RowState, gathered};
 
 pub(crate) fn findings(
     profile: &Profile,
     rows: &[RowState],
     messages: &[&Message],
     unattached: &[Event<Raw, ConfigText>],
-) -> Vec<Finding<Raw, ConfigText>> {
+) -> Vec<Finding<Raw, ConfigText, Gap>> {
     let types = &profile.types;
     let mut found = Vec::new();
     for (check, config) in profile.checks.iter().enumerate() {
@@ -107,7 +107,7 @@ fn duplicates(
     group_by: Option<&str>,
     compare: &[ConfigText],
     types: &BTreeMap<String, GroupType>,
-) -> Vec<Finding<Raw, ConfigText>> {
+) -> Vec<Finding<Raw, ConfigText, Gap>> {
     let mut by_value: BTreeMap<(Option<String>, String), Vec<usize>> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(v) = row.values.get(value) else {
@@ -133,11 +133,17 @@ fn duplicates(
                 })
                 .cloned()
                 .collect();
-            let first = &rows[same[0]];
+            // Each shown value stands for every row of the repeat.
+            let gather = |group: &str| {
+                gathered(
+                    group,
+                    same.iter().filter_map(|&i| rows[i].values.get(group)),
+                )
+            };
             Finding::Duplicate {
                 check,
-                group: group_by.and_then(|g| raw(first, g)),
-                value: raw(first, value).expect("rows were grouped by this value"),
+                group: group_by.and_then(gather),
+                value: gather(value).expect("rows were grouped by this value"),
                 rows: same,
                 differ,
             }
@@ -152,8 +158,11 @@ fn gaps(
     value: &str,
     group_by: Option<&str>,
     types: &BTreeMap<String, GroupType>,
-) -> Vec<Finding<Raw, ConfigText>> {
-    let mut per_group: BTreeMap<Option<String>, (usize, BTreeSet<i128>)> = BTreeMap::new();
+) -> Vec<Finding<Raw, ConfigText, Gap>> {
+    // Per group value: its rows, and the rows holding each number, all of
+    // them, since every one of them is a bound a range reveals.
+    type Numbers = BTreeMap<i128, Vec<usize>>;
+    let mut per_group: BTreeMap<Option<String>, (Vec<usize>, Numbers)> = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
         let Some(n) = row
             .values
@@ -163,28 +172,51 @@ fn gaps(
             continue;
         };
         let group = group_by.and_then(|g| key(row, g, types));
-        per_group
-            .entry(group)
-            .or_insert((i, BTreeSet::new()))
-            .1
-            .insert(n);
+        let (members, numbers) = per_group.entry(group).or_default();
+        members.push(i);
+        numbers.entry(n).or_default().push(i);
     }
-    let mut found: Vec<(usize, Finding<Raw, ConfigText>)> = per_group
+    // The fields the value was read from in `of`, each once.
+    let reads = |of: &[usize]| -> Vec<FieldRef> {
+        let mut reads: Vec<FieldRef> = Vec::new();
+        for read in of
+            .iter()
+            .filter_map(|&i| rows[i].values.get(value)?.field.clone())
+        {
+            if !reads.contains(&read) {
+                reads.push(read);
+            }
+        }
+        reads
+    };
+    let mut found: Vec<(usize, Finding<Raw, ConfigText, Gap>)> = per_group
         .into_values()
-        .filter_map(|(first, numbers)| {
-            let numbers: Vec<i128> = numbers.into_iter().collect();
-            let missing: Vec<(i128, i128)> = numbers
+        .filter_map(|(members, numbers)| {
+            let numbers: Vec<(i128, Vec<usize>)> = numbers.into_iter().collect();
+            // A range reveals only the two numbers around it.
+            let missing: Vec<Gap> = numbers
                 .windows(2)
-                .filter(|w| w[1] - w[0] > 1)
-                .map(|w| (w[0] + 1, w[1] - 1))
+                .filter(|w| w[1].0 - w[0].0 > 1)
+                .map(|w| {
+                    let mut around = w[0].1.clone();
+                    around.extend(&w[1].1);
+                    Gap {
+                        first: w[0].0 + 1,
+                        last: w[1].0 - 1,
+                        reads: reads(&around),
+                    }
+                })
                 .collect();
             (!missing.is_empty()).then(|| {
+                let values = members
+                    .iter()
+                    .filter_map(|&i| group_by.and_then(|g| rows[i].values.get(g)));
                 let finding = Finding::Gaps {
                     check,
-                    group: group_by.and_then(|g| raw(&rows[first], g)),
+                    group: group_by.and_then(|g| gathered(g, values)),
                     missing,
                 };
-                (first, finding)
+                (members[0], finding)
             })
         })
         .collect();
@@ -196,24 +228,25 @@ fn gaps(
 pub(crate) fn links(profile: &Profile, rows: &[RowState]) -> Vec<Link<Raw, ConfigText>> {
     let mut found = Vec::new();
     for link in &profile.links {
-        let mut by_value: Vec<(String, Link<Raw, ConfigText>)> = Vec::new();
+        let mut by_value: Vec<(String, Vec<usize>)> = Vec::new();
         for (i, row) in rows.iter().enumerate() {
             let Some(value) = key(row, &link.group, &profile.types) else {
                 continue;
             };
             match by_value.iter_mut().find(|(v, _)| *v == value) {
-                Some((_, existing)) => existing.rows.push(i),
-                None => by_value.push((
-                    value,
-                    Link {
-                        profile: link.profile.clone(),
-                        value: raw(row, &link.group).expect("the row has the group"),
-                        rows: vec![i],
-                    },
-                )),
+                Some((_, existing)) => existing.push(i),
+                None => by_value.push((value, vec![i])),
             }
         }
-        found.extend(by_value.into_iter().map(|(_, link)| link));
+        // The value stands for every row that holds it.
+        found.extend(by_value.into_iter().map(|(_, of)| {
+            let values = of.iter().filter_map(|&i| rows[i].values.get(&link.group));
+            Link {
+                profile: link.profile.clone(),
+                value: gathered(&link.group, values).expect("the rows have the group"),
+                rows: of,
+            }
+        }));
     }
     found
 }
@@ -244,9 +277,4 @@ fn key(row: &RowState, group: &str, types: &BTreeMap<String, GroupType>) -> Opti
     row.values
         .get(group)
         .map(|v| canonical(&v.text, types.get(group)).into_owned())
-}
-
-/// A group of a row as the report carries it, with where it was read.
-fn raw(row: &RowState, group: &str) -> Option<Raw> {
-    row.values.get(group).map(|value| value.raw(group))
 }

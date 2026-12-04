@@ -9,7 +9,7 @@ use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::ExternalId;
 use urdr_model::message::Message;
-use urdr_model::raw::{Origin, Raw};
+use urdr_model::raw::{Gap, Origin, Raw};
 use urdr_model::report::{Cell, Event, Finding, Header, Link, Part, Report, Row, ServiceCount};
 
 fn read(path: &str) -> String {
@@ -29,7 +29,7 @@ fn fixture() -> Vec<Message> {
         .collect()
 }
 
-fn report(messages: Vec<Message>) -> Report<Raw, ConfigText> {
+fn report(messages: Vec<Message>) -> Report<Raw, ConfigText, Gap> {
     let profile = profile();
     Engine::new(&profile, "1042").unwrap().run(messages)
 }
@@ -53,7 +53,7 @@ fn store_report() {
 
 /// Every field of the report, one line per item. Destructured without `..`:
 /// a new field does not compile until it shows up here.
-fn describe(report: &Report<Raw, ConfigText>) -> String {
+fn describe(report: &Report<Raw, ConfigText, Gap>) -> String {
     let Report {
         header,
         columns,
@@ -156,7 +156,7 @@ fn event(event: &Event<Raw, ConfigText>) -> String {
     format!("{message} {outcome:?} {label:?}{category}{ambiguous}")
 }
 
-fn finding(finding: &Finding<Raw, ConfigText>) -> String {
+fn finding(finding: &Finding<Raw, ConfigText, Gap>) -> String {
     match finding {
         Finding::Duplicate {
             check,
@@ -173,10 +173,23 @@ fn finding(finding: &Finding<Raw, ConfigText>) -> String {
             check,
             group,
             missing,
-        } => format!(
-            "check {check} gaps in {} missing {missing:?}",
-            group.as_ref().map(raw_text).unwrap_or_default()
-        ),
+        } => {
+            // The fields the bounds were read from are another test's.
+            let missing: Vec<(i128, i128)> = missing
+                .iter()
+                .map(
+                    |Gap {
+                         first,
+                         last,
+                         reads: _,
+                     }| (*first, *last),
+                )
+                .collect();
+            format!(
+                "check {check} gaps in {} missing {missing:?}",
+                group.as_ref().map(raw_text).unwrap_or_default()
+            )
+        }
         Finding::Category { check, events } => format!("check {check} category {events:?}"),
         Finding::Missing { check, rows } => format!("check {check} missing rows {rows:?}"),
         Finding::Latency { check, row, delay } => {

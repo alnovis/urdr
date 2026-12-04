@@ -41,7 +41,7 @@ const CONFIG: &str = "[[category]]\nname = \"name\"\ncanonical = \"lower\"\n";
 fn report(
     values: Vec<(&str, Raw)>,
     events: Vec<Event<Raw, ConfigText>>,
-) -> Report<Raw, ConfigText> {
+) -> Report<Raw, ConfigText, urdr_model::raw::Gap> {
     Report {
         header: Header {
             messages: 1,

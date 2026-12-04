@@ -11,7 +11,7 @@ use urdr_config::config::TextMode;
 use urdr_config::profile::{GroupType, SimpleType};
 use urdr_config::text::ConfigText;
 use urdr_model::norm::NormText;
-use urdr_model::raw::{Origin, Raw};
+use urdr_model::raw::{Gap, Origin, Raw};
 use urdr_model::report::{Link, Report};
 
 use crate::detect::Piece;
@@ -130,10 +130,16 @@ static INT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[+-]?[0-9]+$").unwr
 static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^-?[0-9]+(?:\.[0-9]+)?$").unwrap());
 
 impl Sanitizer<'_> {
-    pub fn report(&self, mut report: Report<Raw, ConfigText>) -> SafeReport {
+    pub fn report(&self, mut report: Report<Raw, ConfigText, Gap>) -> SafeReport {
         let mut counts = ReportCounts::default();
         let links = std::mem::take(&mut report.links);
-        let mut report = report.map(|raw| self.value(raw, &mut counts), SafeText::from);
+        // A range keeps its numbers; where its bounds were read is left
+        // behind here.
+        let mut report = report.map(
+            |raw| self.value(raw, &mut counts),
+            SafeText::from,
+            |gap| Some((gap.first, gap.last)),
+        );
         for link in links {
             match self.link_value(link.profile.as_str(), &link.value.text) {
                 Some(value) => report.links.push(Link {

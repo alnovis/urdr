@@ -1012,7 +1012,7 @@ impl App {
             engine(profile, &key, filter.as_ref()).map_err(|_| AppError::ProfileConfig {
                 profile: name.clone(),
             })?;
-        let report = engine.run_sorted(&messages, texts.clone(), fields.clone(), &expanded);
+        let report = engine.run_sorted(&sorted, texts.clone(), fields.clone(), &expanded);
         let without_group = filter.as_ref().map_or(0, |f| {
             report
                 .rows
