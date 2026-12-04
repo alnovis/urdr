@@ -55,6 +55,9 @@ pub struct Profile {
     /// Categories of fields, added to those of config.toml.
     #[serde(default)]
     pub categories: BTreeMap<Path, String>,
+    /// Fields whose values the services section shows per service.
+    #[serde(default)]
+    pub service_values: Vec<Path>,
     /// The text mode; config.toml can make it stricter.
     pub text: Option<TextMode>,
     /// Names of JSON inside the text of a service's messages, for paths.
@@ -635,6 +638,29 @@ impl Profile {
                 ));
             }
         }
+        // Values come from what output shows, and a key a `*` takes comes
+        // out as a token: a path must be one that output prints by name.
+        for path in &self.service_values {
+            let literal = path
+                .parts()
+                .iter()
+                .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
+            if !literal {
+                problems.push(format!(
+                    "service_values: '{path}' names one value: no '*' or '[]'"
+                ));
+            } else if !self
+                .allow
+                .iter()
+                .chain(self.categories.keys())
+                .any(|p| p == path)
+            {
+                problems.push(format!(
+                    "service_values: '{path}' is not written as it is in allow or [categories]; \
+                     output would never show it by this name"
+                ));
+            }
+        }
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
                 problems.push(format!("{place}: {problem}"));
@@ -659,6 +685,11 @@ impl Profile {
             .map(|s| ("stages".to_string(), s.as_str()))
             .collect();
         printed.push(("key".to_string(), self.key.as_str()));
+        printed.extend(
+            self.service_values
+                .iter()
+                .map(|p| ("service_values".to_string(), p.as_str())),
+        );
         if let Some(description) = &self.description {
             printed.push(("description".to_string(), description.as_str()));
         }
@@ -882,6 +913,32 @@ mod tests {
                 1,
             );
         assert!(problems(&named).is_empty(), "{:?}", problems(&named));
+    }
+
+    #[test]
+    fn service_values_name_paths_output_prints_by_name() {
+        let profile = |values: &str| {
+            format!(
+                "key = '^[0-9]+$'\nexample = \"1\"\n\
+                 allow = [\"version\", \"limits.*.used\", \"items[].sku\"]\n\
+                 service_values = [{values}]\n\
+                 [categories]\n\"region\" = \"opaque\"\n"
+            )
+        };
+        assert!(problems(&profile("\"version\", \"region\"")).is_empty());
+        assert_eq!(
+            problems(&profile(
+                "\"limits.*.used\", \"items[].sku\", \"limits.cpu.used\", \"host\""
+            )),
+            [
+                "service_values: 'limits.*.used' names one value: no '*' or '[]'",
+                "service_values: 'items[].sku' names one value: no '*' or '[]'",
+                "service_values: 'limits.cpu.used' is not written as it is in allow or \
+                 [categories]; output would never show it by this name",
+                "service_values: 'host' is not written as it is in allow or [categories]; \
+                 output would never show it by this name",
+            ]
+        );
     }
 
     #[test]

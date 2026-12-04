@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 
 use urdr_config::config::{Class, Config, MARKS, TextMode};
 use urdr_config::pattern;
-use urdr_config::profile::{Bind, Profile};
+use urdr_config::profile::{Bind, Profile, Section};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
 use urdr_sanitize::token::Tokenizer;
@@ -73,6 +73,19 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
         checked
             .warnings
             .push("text: \"full\" has no effect: config.toml sets \"rules-only\"".into());
+    }
+    if !profile.service_values.is_empty() {
+        if !profile.layout.is_empty() && !profile.layout.contains(&Section::Services) {
+            checked
+                .warnings
+                .push("service_values has no effect: layout has no services".into());
+        }
+        if config.text_for(profile) == TextMode::RulesOnly {
+            checked.warnings.push(
+                "service_values has no effect: text is \"rules-only\", so no field reaches output"
+                    .into(),
+            );
+        }
     }
     if profile.description.is_none() {
         checked

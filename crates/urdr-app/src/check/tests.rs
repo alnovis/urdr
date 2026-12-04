@@ -217,6 +217,34 @@ fn a_checksum_over_an_unbounded_regex_is_a_warning() {
 }
 
 #[test]
+fn service_values_without_services_or_fields_have_no_effect() {
+    let head = |extra: &str| {
+        format!(
+            "key = '^[0-9]+$'\nexample = \"1042\"\nallow = [\"version\"]\nservice_values = [\"version\"]\n{extra}"
+        )
+    };
+    assert_eq!(run("", &head("")), Checked::default());
+    assert_eq!(
+        run("", &head("layout = [\"services\"]")),
+        Checked::default()
+    );
+    assert_eq!(
+        run("", &head("layout = [\"trace\"]")).warnings,
+        ["service_values has no effect: layout has no services"]
+    );
+    let rules_only =
+        "service_values has no effect: text is \"rules-only\", so no field reaches output";
+    assert_eq!(
+        run("", &head("text = \"rules-only\"")).warnings,
+        [rules_only]
+    );
+    assert_eq!(
+        run("text = \"rules-only\"", &head("")).warnings,
+        [rules_only]
+    );
+}
+
+#[test]
 fn config_and_profile_together() {
     let checked = run(
         "disable = [\"iban\", \"ip\"]\ntext = \"rules-only\"",
