@@ -1,13 +1,13 @@
 use super::*;
 
-fn mapping(strip: Option<&str>) -> Mapping {
-    Mapping {
-        time: "timestamp".into(),
-        service: vec!["service_name".into(), "source".into()],
-        text: vec!["full_message".into(), "message".into()],
-        level: "level".into(),
-        strip_prefix: strip.map(str::to_string),
-    }
+/// A `[mapping]` of the settings, read with its first rule: the fields
+/// read leave `fields`.
+fn mapping(strip: Option<&str>) -> Reading {
+    Reading::from(MappingSettings {
+        service: Some(Names::Many(vec!["service_name".into(), "source".into()])),
+        strip_service_prefix: strip.map(str::to_string),
+        ..MappingSettings::default()
+    })
 }
 
 #[test]
@@ -34,7 +34,7 @@ fn conversion_errors_carry_no_values() {
         {"timestamp": "PLANTED-TIME", "service_name": "a", "message": "PLANTED-TEXT"},
     ]});
     let error = convert(&document, &mapping(None)).unwrap_err();
-    assert_eq!(error, "message 1: timestamp not recognized");
+    assert_eq!(error, "message 1: time is not a timestamp");
     let error = convert(&json!({"format": 2}), &mapping(None)).unwrap_err();
     assert_eq!(error, "not a format-1 --save-raw file");
 }
@@ -126,15 +126,105 @@ fn settings_parse_with_defaults() {
          [mapping]\nlevel = \"severity\"\n[columns]\n\"pay-api\" = \"pay-api response\"\n",
     )
     .unwrap();
-    let mapping = Mapping::from(settings.mapping);
-    assert_eq!(mapping.level, "severity");
+    assert_eq!(settings.columns["pay-api"], "pay-api response");
+    let mapping = Reading::from(settings.mapping.unwrap()).mapping;
+    assert_eq!(mapping.level, ["severity"]);
     assert_eq!(mapping.service, ["source"]);
     assert_eq!(mapping.text, ["full_message", "message"]);
-    assert_eq!(settings.columns["pay-api"], "pay-api response");
+    assert_eq!(
+        mapping.drop,
+        ["timestamp", "source", "full_message", "message", "severity"]
+    );
     assert!(
         toml::from_str::<Settings>("profile = \"p\"\nfixtures = \"f\"\ndumps = \"d\"\nextra = 1\n")
             .is_err()
     );
+}
+
+/// Settings over a config directory of the test with three sources.
+fn source_settings(extra: &str) -> (Settings, PathBuf) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../target/xtask-parity")
+        .join(std::process::id().to_string());
+    std::fs::create_dir_all(dir.join("urdr/sources")).unwrap();
+    std::fs::write(
+        dir.join("urdr/sources/all.toml"),
+        r#"
+[source.qa]
+type = "http"
+url = "https://logs.example"
+query = "lucene"
+time_unit = "ms"
+tz = "Europe/Berlin"
+records = ".hits[]"
+request = { path = "/search", params = { q = "{query}" } }
+[source.qa.mapping]
+time = "t"
+service = ["app", "source"]
+level = ["app_level", "log_level"]
+text = "msg"
+drop = ["t", "msg"]
+
+[source.jq]
+type = "http"
+url = "https://logs.example"
+query = "lucene"
+map = ".hits[]"
+request = { path = "/search", params = { q = "{query}" } }
+
+[source.file]
+type = "file"
+path = "a.jsonl"
+format = "jsonl"
+"#,
+    )
+    .unwrap();
+    // A broken profile does not stop a run that reads only sources.
+    std::fs::create_dir_all(dir.join("urdr/profiles")).unwrap();
+    std::fs::write(dir.join("urdr/profiles/broken.toml"), "key = 1\n").unwrap();
+    let text =
+        format!("profile = \"p\"\nfixtures = \"f\"\ndumps = \"d\"\nconfig_dir = \"urdr\"\n{extra}");
+    (toml::from_str(&text).unwrap(), dir)
+}
+
+#[test]
+fn a_source_gives_its_mapping_and_its_time_settings() {
+    let (mut settings, base) = source_settings("source = \"qa\"\n");
+    let reading = settings.reading(&base).unwrap();
+    assert_eq!(reading.mapping.service, ["app", "source"]);
+    assert_eq!(reading.mapping.drop, ["t", "msg"]);
+    assert_eq!(reading.unit, Some(TimeUnit::Ms));
+    assert_eq!(reading.tz, TimeZone::get("Europe/Berlin").unwrap());
+    // The record reader of the live fetch, read fields kept but dropped.
+    let document = json!({"format": 1, "key": "1042", "messages": [
+        {"t": 1_796_000_000_000_i64, "app": "", "source": "orders", "app_level": "",
+         "log_level": "WARN", "msg": "placed", "till": 7},
+    ]});
+    let messages = convert(&document, &reading).unwrap();
+    assert_eq!(messages[0].service.as_str(), "orders");
+    assert_eq!(messages[0].level, urdr_model::message::Level::Warn);
+    assert_eq!(messages[0].time.as_millisecond(), 1_796_000_000_000);
+    let keys: Vec<&str> = messages[0].fields.keys().map(String::as_str).collect();
+    assert_eq!(keys, ["app", "app_level", "log_level", "source", "till"]);
+}
+
+#[test]
+fn a_source_that_cannot_give_a_mapping_is_named() {
+    let error = |extra: &str| {
+        let (mut settings, base) = source_settings(extra);
+        settings.reading(&base).err().unwrap()
+    };
+    assert_eq!(
+        error("source = \"qa\"\n[mapping]\nlevel = \"x\"\n"),
+        "source and [mapping] exclude each other: name one"
+    );
+    assert!(
+        error("source = \"jq\"\n").starts_with("source jq reads its answer by map;"),
+        "{}",
+        error("source = \"jq\"\n")
+    );
+    assert!(error("source = \"file\"\n").starts_with("source file is a file source;"));
+    assert!(error("source = \"nope\"\n").starts_with("source nope is not configured in "));
 }
 
 #[test]

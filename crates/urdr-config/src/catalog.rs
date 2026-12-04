@@ -106,15 +106,57 @@ impl Catalog {
     /// added to the built-in `presets`, every `sources/*.toml` and every
     /// `profiles/<name>.toml`.
     pub fn load(dir: &Path, presets: &Presets) -> Result<Self, Vec<String>> {
-        let read = |path: &Path| {
-            std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
-        };
         let config_path = dir.join("config.toml");
         let config = if config_path.exists() {
             read(&config_path)?
         } else {
             String::new()
         };
+        let found = SourceFiles::read(dir, presets)?;
+        let mut profiles = Vec::new();
+        for path in toml_files(&dir.join("profiles")).map_err(|e| vec![e])? {
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            profiles.push((stem, read(&path)?));
+        }
+        let profiles: Vec<(&str, &str)> = profiles
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect();
+        let mut catalog = Self::with_presets(&config, &found.text, &profiles, &found.presets)?;
+        found.name_files(&mut catalog);
+        Ok(catalog)
+    }
+
+    /// The sources of a directory alone, with `presets/` and by the same
+    /// merge and checks as `load`: for a tool that reads no profile, so a
+    /// broken profile does not stop it. `config` is the default.
+    pub fn load_sources(dir: &Path, presets: &Presets) -> Result<Self, Vec<String>> {
+        let found = SourceFiles::read(dir, presets)?;
+        let mut catalog = Self::with_presets("", &found.text, &[], &found.presets)?;
+        found.name_files(&mut catalog);
+        Ok(catalog)
+    }
+}
+
+fn read(path: &Path) -> Result<String, Vec<String>> {
+    std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])
+}
+
+/// `presets/` and `sources/` of a config directory: the presets with those
+/// of the directory added, the sources' text joined for parsing, and the
+/// file that defines each source.
+struct SourceFiles {
+    presets: Presets,
+    text: String,
+    files: BTreeMap<String, String>,
+}
+
+impl SourceFiles {
+    fn read(dir: &Path, presets: &Presets) -> Result<Self, Vec<String>> {
         let mut user = Vec::new();
         for path in toml_files(&dir.join("presets")).map_err(|e| vec![e])? {
             let stem = path
@@ -132,44 +174,36 @@ impl Catalog {
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect();
         let presets = presets.clone().with_user(&user)?;
-        let presets = &presets;
-        let mut sources = String::new();
+        let mut text = String::new();
         let mut files: BTreeMap<String, String> = BTreeMap::new();
         for path in toml_files(&dir.join("sources")).map_err(|e| vec![e])? {
-            let text = read(&path)?;
+            let file = read(&path)?;
             let shown = format!(
                 "sources/{}",
                 path.file_name().unwrap_or_default().to_string_lossy()
             );
             // A file that does not parse is reported by the whole load.
-            if let Ok(table) = toml::from_str::<toml::Table>(&text)
+            if let Ok(table) = toml::from_str::<toml::Table>(&file)
                 && let Some(toml::Value::Table(defined)) = table.get("source")
             {
                 for name in defined.keys() {
                     files.insert(name.clone(), shown.clone());
                 }
             }
-            sources.push_str(&text);
-            sources.push('\n');
+            text.push_str(&file);
+            text.push('\n');
         }
-        let mut profiles = Vec::new();
-        for path in toml_files(&dir.join("profiles")).map_err(|e| vec![e])? {
-            let stem = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-                .to_string();
-            profiles.push((stem, read(&path)?));
-        }
-        let profiles: Vec<(&str, &str)> = profiles
-            .iter()
-            .map(|(name, text)| (name.as_str(), text.as_str()))
-            .collect();
-        let mut catalog = Self::with_presets(&config, &sources, &profiles, presets)?;
+        Ok(Self {
+            presets,
+            text,
+            files,
+        })
+    }
+
+    fn name_files(&self, catalog: &mut Catalog) {
         for (name, origins) in &mut catalog.origins {
-            origins.file = files.get(name.as_str()).cloned();
+            origins.file = self.files.get(name.as_str()).cloned();
         }
-        Ok(catalog)
     }
 }
 

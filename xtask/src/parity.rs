@@ -9,14 +9,17 @@ use std::process::ExitCode;
 use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use urdr_config::catalog::Catalog;
+use urdr_config::http::{Mapping, TimeUnit};
 use urdr_config::profile::{Check, Profile};
+use urdr_config::source::Source;
 use urdr_config::text::ConfigText;
 use urdr_engine::Engine;
 use urdr_model::id::{ExternalId, identify};
-use urdr_model::message::{Level, Message};
+use urdr_model::message::Message;
 use urdr_model::raw::Raw;
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Report, Row};
-use urdr_source::time::parse_time;
+use urdr_source::record::read;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -38,44 +41,132 @@ struct Settings {
     /// Where `<name>.proto.json` is read and `<name>.urdr.json` written.
     dumps: PathBuf,
     divergences: Option<PathBuf>,
-    #[serde(default)]
-    mapping: MappingSettings,
+    /// How saved records are read: the `[mapping]` of a configured source,
+    /// or one written here; not both.
+    source: Option<String>,
+    /// The config directory `source` is looked up in; by default urdr's.
+    config_dir: Option<PathBuf>,
+    mapping: Option<MappingSettings>,
     /// Prototype column -> urdr column.
     #[serde(default)]
     columns: BTreeMap<String, String>,
 }
 
+/// A `[mapping]` written in the settings, with the defaults of saved
+/// Graylog records; a part takes one field or a list.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MappingSettings {
     time: Option<String>,
-    service: Option<Vec<String>>,
-    text: Option<Vec<String>>,
-    level: Option<String>,
+    service: Option<Names>,
+    text: Option<Names>,
+    level: Option<Names>,
     strip_service_prefix: Option<String>,
 }
 
-/// How the fields of a saved message map to a normalized one.
-pub struct Mapping {
-    pub time: String,
-    pub service: Vec<String>,
-    pub text: Vec<String>,
-    pub level: String,
-    pub strip_prefix: Option<String>,
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum Names {
+    One(String),
+    Many(Vec<String>),
 }
 
-impl From<MappingSettings> for Mapping {
-    fn from(m: MappingSettings) -> Self {
-        let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
-        Self {
-            time: m.time.unwrap_or_else(|| "timestamp".into()),
-            service: m.service.unwrap_or_else(|| strings(&["source"])),
-            text: m
-                .text
-                .unwrap_or_else(|| strings(&["full_message", "message"])),
-            level: m.level.unwrap_or_else(|| "level".into()),
-            strip_prefix: m.strip_service_prefix,
+impl Names {
+    fn list(self) -> Vec<String> {
+        match self {
+            Names::One(name) => vec![name],
+            Names::Many(names) => names,
         }
+    }
+}
+
+/// How saved records become messages: a source's mapping and the time
+/// settings it reads with, the same reader as the live fetch.
+pub struct Reading {
+    pub mapping: Mapping,
+    pub unit: Option<TimeUnit>,
+    pub tz: TimeZone,
+}
+
+impl From<MappingSettings> for Reading {
+    /// A mapping of the settings keeps the rule of its first version: the
+    /// fields read leave `fields`.
+    fn from(m: MappingSettings) -> Self {
+        let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let time = m.time.unwrap_or_else(|| "timestamp".into());
+        let service = m.service.map_or_else(|| strings(&["source"]), Names::list);
+        let text = m
+            .text
+            .map_or_else(|| strings(&["full_message", "message"]), Names::list);
+        let level = m.level.map_or_else(|| strings(&["level"]), Names::list);
+        let drop = [time.clone()]
+            .into_iter()
+            .chain(service.iter().cloned())
+            .chain(text.iter().cloned())
+            .chain(level.iter().cloned())
+            .collect();
+        Self {
+            mapping: Mapping {
+                time,
+                service,
+                strip_service_prefix: m.strip_service_prefix,
+                level,
+                text,
+                drop,
+                drop_prefixes: Vec::new(),
+            },
+            unit: None,
+            tz: TimeZone::UTC,
+        }
+    }
+}
+
+impl Settings {
+    /// The reading the settings name: a configured source's, or their own
+    /// `[mapping]`, or its defaults.
+    fn reading(&mut self, base: &Path) -> Result<Reading, String> {
+        let Some(name) = self.source.take() else {
+            return Ok(Reading::from(self.mapping.take().unwrap_or_default()));
+        };
+        if self.mapping.is_some() {
+            return Err("source and [mapping] exclude each other: name one".into());
+        }
+        let dir = match &self.config_dir {
+            Some(dir) => base.join(dir),
+            None => default_config_dir()?,
+        };
+        let catalog = Catalog::load_sources(&dir, &urdr_source::presets::all())
+            .map_err(|problems| format!("{}: {}", dir.display(), problems.join("; ")))?;
+        match catalog.sources.get(name.as_str()) {
+            None => Err(format!(
+                "source {name} is not configured in {}",
+                dir.display()
+            )),
+            Some(Source::File(_)) => Err(format!(
+                "source {name} is a file source; parity reads saved records by an HTTP source's [mapping]"
+            )),
+            Some(Source::Http(http)) => match &http.mapping {
+                None => Err(format!(
+                    "source {name} reads its answer by map; parity reads saved records by records and [mapping]: give the source those, or write [mapping] here"
+                )),
+                Some(mapping) => Ok(Reading {
+                    mapping: mapping.clone(),
+                    unit: http.time_unit,
+                    tz: TimeZone::get(&http.tz)
+                        .map_err(|_| format!("source {name}: unknown time zone"))?,
+                }),
+            },
+        }
+    }
+}
+
+/// urdr's config directory, as `urd` finds it without `--config-dir`.
+fn default_config_dir() -> Result<PathBuf, String> {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) if !dir.is_empty() => Ok(PathBuf::from(dir).join("urdr")),
+        _ => std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join(".config/urdr"))
+            .ok_or_else(|| "no HOME: set config_dir".to_string()),
     }
 }
 
@@ -84,8 +175,12 @@ impl From<MappingSettings> for Mapping {
 pub fn run(args: &Args) -> Result<ExitCode, String> {
     let shown_config = args.config.display();
     let text = std::fs::read_to_string(&args.config).map_err(|e| format!("{shown_config}: {e}"))?;
-    let settings: Settings = toml::from_str(&text).map_err(|e| format!("{shown_config}: {e}"))?;
+    let mut settings: Settings =
+        toml::from_str(&text).map_err(|e| format!("{shown_config}: {e}"))?;
     let base = args.config.parent().unwrap_or(Path::new("."));
+    let reading = settings
+        .reading(base)
+        .map_err(|e| format!("{shown_config}: {e}"))?;
     let profile_path = base.join(&settings.profile);
     let profile = Profile::from_toml(
         &std::fs::read_to_string(&profile_path)
@@ -97,7 +192,6 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         None => Vec::new(),
     };
     let dumps = base.join(&settings.dumps);
-    let mapping = Mapping::from(settings.mapping);
     let mut fixtures: Vec<PathBuf> = std::fs::read_dir(base.join(&settings.fixtures))
         .map_err(|e| format!("{}: {e}", settings.fixtures.display()))?
         .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -115,7 +209,7 @@ pub fn run(args: &Args) -> Result<ExitCode, String> {
         } else {
             name.clone()
         };
-        let (messages, key) = load(fixture, &mapping)?;
+        let (messages, key) = load(fixture, &reading)?;
         let key = key.ok_or(format!("{shown}: the fixture names no key"))?;
         // The fixture is what the prototype's query fetched: urdr's search
         // terms must take all of it, or rows would go missing live.
@@ -201,7 +295,7 @@ fn file_name(path: &Path) -> String {
 /// Messages from a `--save-raw` file (format 1), with the key it was saved
 /// for, or from normalized JSONL. Errors name positions and field names,
 /// never values.
-pub fn load(path: &Path, mapping: &Mapping) -> Result<(Vec<Message>, Option<String>), String> {
+pub fn load(path: &Path, reading: &Reading) -> Result<(Vec<Message>, Option<String>), String> {
     let shown = path.display();
     let text = std::fs::read_to_string(path).map_err(|e| format!("{shown}: {e}"))?;
     if path.extension().is_some_and(|e| e == "jsonl") {
@@ -217,7 +311,7 @@ pub fn load(path: &Path, mapping: &Mapping) -> Result<(Vec<Message>, Option<Stri
         return Ok((messages, None));
     }
     let document: Value = serde_json::from_str(&text).map_err(|_| format!("{shown}: not JSON"))?;
-    let messages = convert(&document, mapping).map_err(|e| format!("{shown}: {e}"))?;
+    let messages = convert(&document, reading).map_err(|e| format!("{shown}: {e}"))?;
     let key = document
         .get("key")
         .and_then(Value::as_str)
@@ -225,7 +319,9 @@ pub fn load(path: &Path, mapping: &Mapping) -> Result<(Vec<Message>, Option<Stri
     Ok((messages, key))
 }
 
-pub fn convert(document: &Value, mapping: &Mapping) -> Result<Vec<Message>, String> {
+/// Each record of a `--save-raw` file read as the live fetch reads one
+/// (`urdr_source::record`); a problem names the record's number.
+pub fn convert(document: &Value, reading: &Reading) -> Result<Vec<Message>, String> {
     if document.get("format") != Some(&json!(1)) {
         return Err("not a format-1 --save-raw file".into());
     }
@@ -236,67 +332,11 @@ pub fn convert(document: &Value, mapping: &Mapping) -> Result<Vec<Message>, Stri
     messages
         .iter()
         .enumerate()
-        .map(|(i, m)| message(i + 1, m, mapping))
+        .map(|(i, record)| {
+            read(record, &reading.mapping, reading.unit, &reading.tz)
+                .map_err(|problem| format!("message {}: {problem}", i + 1))
+        })
         .collect()
-}
-
-fn message(number: usize, raw: &Value, mapping: &Mapping) -> Result<Message, String> {
-    let object = raw
-        .as_object()
-        .ok_or(format!("message {number}: not an object"))?;
-    let string = |name: &str| {
-        object
-            .get(name)
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-    };
-    let time_text = match object.get(&mapping.time) {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => return Err(format!("message {number}: no {}", mapping.time)),
-    };
-    let time = parse_time(&time_text, &TimeZone::UTC)
-        .ok_or(format!("message {number}: {} not recognized", mapping.time))?;
-    let mut service = mapping
-        .service
-        .iter()
-        .find_map(|f| string(f))
-        .unwrap_or("unknown")
-        .to_string();
-    if let Some(rest) = mapping
-        .strip_prefix
-        .as_deref()
-        .and_then(|prefix| service.strip_prefix(prefix))
-    {
-        service = rest.to_string();
-    }
-    let text = mapping
-        .text
-        .iter()
-        .find_map(|f| string(f))
-        .unwrap_or("")
-        .to_string();
-    let message_level = match object.get(&mapping.level) {
-        Some(Value::String(s)) => Level::from_source(s),
-        Some(Value::Number(n)) => Level::from_source(&n.to_string()),
-        _ => Default::default(),
-    };
-    let mapped: BTreeSet<&str> = [mapping.time.as_str(), mapping.level.as_str()]
-        .into_iter()
-        .chain(mapping.service.iter().map(String::as_str))
-        .chain(mapping.text.iter().map(String::as_str))
-        .collect();
-    Ok(Message {
-        time,
-        service: service.into(),
-        level: message_level,
-        text: text.into(),
-        fields: object
-            .iter()
-            .filter(|(k, _)| !mapped.contains(k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect(),
-    })
 }
 
 /// The parity JSON of urdr's report: rows sorted
