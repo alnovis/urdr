@@ -95,14 +95,18 @@ pub async fn sources(
         // What a data probe sends and checks exactly, as a timeline would;
         // a profile naming fields the source does not give as it needs
         // them is refused before any request.
-        let asked = profile.map(|(profile_name, profile)| {
-            Terms::new(profile, name.as_str(), source)
-                .map(|plan| DataTerms {
+        let asked = profile.map(
+            |(profile_name, profile)| -> Result<DataTerms, &ConfigText> {
+                let plan = Terms::new(profile, name.as_str(), source).map_err(|_| profile_name)?;
+                let prepared = plan
+                    .prepare(terms(&profile.search, &profile.example))
+                    .map_err(|_| profile_name)?;
+                Ok(DataTerms {
                     key: profile.example.to_string(),
-                    prepared: plan.prepare(terms(&profile.search, &profile.example)),
+                    prepared,
                 })
-                .map_err(|_| profile_name)
-        });
+            },
+        );
         let (asked, refused) = match asked {
             Some(Err(profile_name)) => {
                 lines.problem(format!(

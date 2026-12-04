@@ -34,7 +34,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 use crate::audit::{Audit, Field};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
-use crate::pipeline::Terms;
+use crate::pipeline::{Prepared, Terms, join_notices};
 use crate::row_links::row_links;
 use crate::secrets::Secrets;
 use crate::service_values::service_values;
@@ -314,6 +314,21 @@ struct Place<'a> {
     budget: &'a Budget,
     /// How the profile's terms go to this source.
     terms: &'a Terms<'a>,
+    /// The profile, by name, for a refusal of its terms.
+    profile: &'a ConfigText,
+}
+
+impl Place<'_> {
+    /// The terms of one fetch, or the refusal of a field the source gives
+    /// no search for, before any request.
+    fn prepare(&self, terms: Vec<Term>) -> Result<Prepared, AppError> {
+        self.terms
+            .prepare(terms)
+            .map_err(|_| AppError::FieldsNotGiven {
+                profile: self.profile.clone(),
+                source: self.name.clone(),
+            })
+    }
 }
 
 /// Where handle numbers come from: random in work, counted from 1 in
@@ -899,6 +914,7 @@ impl App {
             window,
             budget: &budget,
             terms: &terms,
+            profile: name,
         };
         let filters = &profile.row.filters;
         // The source is busy for the network part only: the analysis
@@ -1652,7 +1668,7 @@ fn level(text: &str) -> Result<Level, AppError> {
 /// The messages of the window that may concern the key, by the profile's
 /// search terms.
 async fn fetch(at: &Place<'_>, search: &[Search], key: &NormText) -> Result<Fetched, AppError> {
-    let prepared = at.terms.prepare(urdr_source::terms(search, key));
+    let prepared = at.prepare(urdr_source::terms(search, key))?;
     let request = Request {
         terms: prepared.backend,
         key: key.to_string(),
@@ -1773,7 +1789,7 @@ async fn expand_fetch(
                 value: value.clone(),
             })
             .collect();
-        let prepared = at.terms.prepare(terms);
+        let prepared = at.prepare(terms)?;
         for field in &prepared.as_text {
             if !as_text.contains(field) {
                 as_text.push(field.clone());
@@ -1842,7 +1858,7 @@ async fn expand_fetch(
     };
     let mut merged = first;
     merged.messages.extend(new);
-    merged.notices.extend(notices);
+    join_notices(&mut merged.notices, notices);
     Ok((merged, Some(first_ids), done))
 }
 

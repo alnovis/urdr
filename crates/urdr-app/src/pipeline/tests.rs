@@ -47,7 +47,7 @@ fn a_profile_of_the_collectors_names_sends_what_it_checks() {
     let catalog = catalog(&profile("application", false));
     let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
     let asked = vec![field("application", "x"), Term::Contains("x".into())];
-    let prepared = terms.prepare(asked.clone());
+    let prepared = terms.prepare(asked.clone()).unwrap();
     assert_eq!(prepared.backend, asked);
     assert_eq!(prepared.local, asked);
     assert!(prepared.as_text.is_empty());
@@ -66,7 +66,7 @@ fn logical_names_stay_for_the_check_and_the_backend_gets_its_own() {
         field("k8s.pod.name", "pod-2"),
         Term::Contains("order-api".into()),
     ];
-    let prepared = terms.prepare(asked.clone());
+    let prepared = terms.prepare(asked.clone()).unwrap();
     assert_eq!(
         prepared.backend,
         [
@@ -99,6 +99,41 @@ fn a_pair_that_does_not_fit_is_refused_before_any_term() {
         problems,
         [
             "search 1: application is not a logical field of source logs; declare [fields.\"application\"] there"
+        ]
+    );
+}
+
+#[test]
+fn a_term_the_pair_check_did_not_see_is_refused_not_sent() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    // A field the profile never named, from some other way into a fetch.
+    let refused = terms.prepare(vec![field("app.name", "x"), field("trace.id", "7")]);
+    assert_eq!(refused, Err(NotSearched("trace.id".into())));
+}
+
+#[test]
+fn a_text_search_is_named_once_for_the_whole_call() {
+    let text = |field: &str| Notice::FieldAsText {
+        field: field.into(),
+        language: QueryLanguage::Lucene,
+    };
+    let mut first = vec![text("k8s.pod.name"), Notice::NotMatched { count: 2 }];
+    join_notices(
+        &mut first,
+        vec![
+            text("k8s.pod.name"),
+            text("app.name"),
+            Notice::NotMatched { count: 1 },
+        ],
+    );
+    assert_eq!(
+        first,
+        [
+            text("k8s.pod.name"),
+            Notice::NotMatched { count: 2 },
+            text("app.name"),
+            Notice::NotMatched { count: 1 },
         ]
     );
 }

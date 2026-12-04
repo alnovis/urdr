@@ -15,6 +15,22 @@ pub(crate) struct Terms<'a> {
     logical: Option<&'a HttpSource>,
 }
 
+/// A logical field a fetch would select by, which the source gives no
+/// search for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotSearched(pub String);
+
+/// The notices of a second fetch joined to the first's: a text search is
+/// named once for the whole call, whichever fetch made it.
+pub(crate) fn join_notices(notices: &mut Vec<Notice>, more: Vec<Notice>) {
+    for notice in more {
+        let repeated = matches!(notice, Notice::FieldAsText { .. }) && notices.contains(&notice);
+        if !repeated {
+            notices.push(notice);
+        }
+    }
+}
+
 /// The terms of one fetch.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Prepared {
@@ -47,48 +63,48 @@ impl<'a> Terms<'a> {
     }
 
     /// The backend's terms and the exact ones; a profile naming the
-    /// collector's fields sends what it checks.
-    pub(crate) fn prepare(&self, terms: Vec<Term>) -> Prepared {
+    /// collector's fields sends what it checks. A logical field without a
+    /// search the source declares is an error, never sent as it is: the
+    /// terms may come from anywhere, not only what the pair check saw.
+    pub(crate) fn prepare(&self, terms: Vec<Term>) -> Result<Prepared, NotSearched> {
         let Some(http) = self.logical else {
-            return Prepared {
+            return Ok(Prepared {
                 backend: terms.clone(),
                 local: terms,
                 as_text: Vec::new(),
-            };
+            });
         };
         let mut as_text: Vec<String> = Vec::new();
         let backend = terms
             .iter()
             .map(|term| {
                 let Term::Field { path, value } = term else {
-                    return term.clone();
+                    return Ok(term.clone());
                 };
                 match http
                     .fields
                     .get(path)
                     .and_then(|field| field.search.as_ref())
                 {
-                    Some(FieldSearch::Field(backend)) => Term::Field {
+                    Some(FieldSearch::Field(backend)) => Ok(Term::Field {
                         path: backend.clone(),
                         value: value.clone(),
-                    },
+                    }),
                     Some(FieldSearch::Text) => {
                         if !as_text.contains(path) {
                             as_text.push(path.clone());
                         }
-                        Term::Contains(value.clone())
+                        Ok(Term::Contains(value.clone()))
                     }
-                    // Refused by the pair check: a field a fetch selects
-                    // by has a search.
-                    None => term.clone(),
+                    None => Err(NotSearched(path.clone())),
                 }
             })
-            .collect();
-        Prepared {
+            .collect::<Result<_, _>>()?;
+        Ok(Prepared {
             backend,
             local: terms,
             as_text,
-        }
+        })
     }
 
     /// The notices of logical fields looked for in the text, `fields`
