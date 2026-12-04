@@ -5,10 +5,10 @@
 
 use std::cell::OnceCell;
 
-use urdr_config::path::{Part, Path};
+use urdr_config::path::{Part, Path, under_root, value_text};
 use urdr_model::message::Message;
 use urdr_model::norm::NormText;
-use urdr_model::tree::{Layer, Tree};
+use urdr_model::tree::Tree;
 
 use crate::MATCH_LIMIT;
 
@@ -63,13 +63,13 @@ impl<'m> Input<'m> {
             let text = self
                 .text
                 .get_or_init(|| urdr_decode::tree::text(&self.message.text).tree);
-            let named = Tree::Object(vec![(NormText::new(root?), first_json(text)?.clone())]);
-            return source(path.find(&named)?.node);
+            let named = under_root(NormText::new(root?), text)?;
+            return value_text(path.find(&named)?.node);
         }
         let fields = self
             .fields
             .get_or_init(|| urdr_decode::tree::fields(&self.message.fields).tree);
-        source(path.find(fields)?.node)
+        value_text(path.find(fields)?.node)
     }
 }
 
@@ -80,32 +80,6 @@ pub(crate) fn into_text(root: Option<&str>, path: &Path) -> bool {
         (root, path.parts().first()),
         (Some(root), Some(Part::Key { name, arrays: 0 })) if name == root
     )
-}
-
-/// The first JSON payload of a decoded text, through other layers.
-fn first_json(tree: &Tree<NormText>) -> Option<&Tree<NormText>> {
-    match tree {
-        Tree::Decoded {
-            layer: Layer::Json, ..
-        } => Some(tree),
-        Tree::Decoded { decoded, .. } => first_json(decoded),
-        Tree::Join(parts) => parts.iter().find_map(first_json),
-        _ => None,
-    }
-}
-
-/// A node as it was written, after the Unicode step.
-fn source(node: &Tree<NormText>) -> Option<String> {
-    match node {
-        Tree::Text(text) => Some(text.to_string()),
-        Tree::Number(n) => Some(n.to_string()),
-        Tree::Bool(b) => Some(b.to_string()),
-        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => {
-            Some(original.to_string())
-        }
-        Tree::Join(parts) => parts.iter().map(source).collect(),
-        Tree::Object(_) | Tree::Array(_) | Tree::Null => None,
-    }
 }
 
 /// The length of the text cut to `MATCH_LIMIT` bytes at a char boundary.

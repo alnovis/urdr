@@ -28,11 +28,23 @@ pub enum Part {
 }
 
 /// A node a path led to.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Found<'t, T> {
     pub node: &'t Tree<T>,
     /// A shorter key also existed at some level where a longer one was taken.
     pub ambiguous: bool,
+    /// The keys taken on the way, from the root: what a walk of the tree
+    /// under them meets.
+    pub steps: Vec<Step<'t, T>>,
+}
+
+/// One key a path took: the key, every key of the object it is in, and the
+/// node under it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step<'t, T> {
+    pub key: &'t str,
+    pub keys: Vec<&'t str>,
+    pub node: &'t Tree<T>,
 }
 
 impl Path {
@@ -93,19 +105,25 @@ impl Path {
         }
         let matcher = Matcher::new(std::slice::from_ref(self));
         let mut ambiguous = false;
-        let node = find(&matcher, root, &matcher.start(), &mut ambiguous)?;
-        Some(Found { node, ambiguous })
+        let (node, steps) = find(&matcher, root, &matcher.start(), &mut ambiguous)?;
+        Some(Found {
+            node,
+            ambiguous,
+            steps,
+        })
     }
 }
 
+/// The node and the steps to it; a branch that leads nowhere leaves no
+/// step behind.
 fn find<'t, T: AsRef<str>>(
     matcher: &Matcher,
     node: &'t Tree<T>,
     states: &[State],
     ambiguous: &mut bool,
-) -> Option<&'t Tree<T>> {
+) -> Option<(&'t Tree<T>, Vec<Step<'t, T>>)> {
     if states.iter().any(|s| matcher.complete(s)) {
-        return Some(node);
+        return Some((node, Vec::new()));
     }
     match node {
         Tree::Decoded { layer, decoded, .. } if enters(*layer) => {
@@ -119,10 +137,53 @@ fn find<'t, T: AsRef<str>>(
                     return None;
                 }
                 *ambiguous |= !entered.ambiguous.is_empty();
-                find(matcher, value, &entered.states, ambiguous)
+                let (found, mut steps) = find(matcher, value, &entered.states, ambiguous)?;
+                steps.insert(
+                    0,
+                    Step {
+                        key: key.as_ref(),
+                        keys: keys.clone(),
+                        node: value,
+                    },
+                );
+                Some((found, steps))
             })
         }
         _ => None,
+    }
+}
+
+/// The first JSON payload of a decoded text, through other layers: the
+/// JSON a rule's `root` names.
+pub fn first_json<T>(tree: &Tree<T>) -> Option<&Tree<T>> {
+    match tree {
+        Tree::Decoded {
+            layer: Layer::Json, ..
+        } => Some(tree),
+        Tree::Decoded { decoded, .. } => first_json(decoded),
+        Tree::Join(parts) => parts.iter().find_map(first_json),
+        _ => None,
+    }
+}
+
+/// The first JSON of a decoded text under the name `root`, the tree a path
+/// starting with a rule's root is found in.
+pub fn under_root<T: Clone>(root: T, text: &Tree<T>) -> Option<Tree<T>> {
+    Some(Tree::Object(vec![(root, first_json(text)?.clone())]))
+}
+
+/// A node as a rule's group reads it: as it was written, after the Unicode
+/// step; none for an object, an array or null.
+pub fn value_text<T: AsRef<str>>(node: &Tree<T>) -> Option<String> {
+    match node {
+        Tree::Text(text) => Some(text.as_ref().to_string()),
+        Tree::Number(n) => Some(n.to_string()),
+        Tree::Bool(b) => Some(b.to_string()),
+        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => {
+            Some(original.as_ref().to_string())
+        }
+        Tree::Join(parts) => parts.iter().map(value_text).collect(),
+        Tree::Object(_) | Tree::Array(_) | Tree::Null => None,
     }
 }
 

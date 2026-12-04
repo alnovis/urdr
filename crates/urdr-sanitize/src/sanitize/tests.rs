@@ -690,4 +690,209 @@ mod logical {
         assert_eq!(same, "{contact.primary: <email>}");
         assert_eq!(counts.refused, 0);
     }
+
+    #[test]
+    fn a_logical_field_is_protected_by_its_collectors_keys_for_a_group_too() {
+        let config = Config::from_toml("person_keys = [\"operator\"]\n").unwrap();
+        let profile = Profile::from_toml(&format!("{HEAD}{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, None).unwrap();
+        let declared: BTreeMap<String, LogicalField> = BTreeMap::from([(
+            "staff.on_duty".to_string(),
+            LogicalField {
+                read: "meta.operator".into(),
+                search: None,
+            },
+        )]);
+        let record = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: "x".into(),
+            fields: serde_json::from_value(json!({"meta": {"operator": "Ivan Petrov"}})).unwrap(),
+        };
+        let normalized = normalize(&declared, record);
+        let message = normalized.message;
+        let read = FieldRef {
+            message: urdr_model::id::identify(vec![message.clone()])[0].0,
+            path: "staff.on_duty".into(),
+            in_text: false,
+        };
+        let protection = |carried| {
+            sanitizer.field_protection(
+                &tree::fields(&message.fields).tree,
+                &tree::text(&message.text).tree,
+                &read,
+                carried,
+            )
+        };
+        assert_eq!(
+            protection(Some(&normalized.carried)),
+            Some(Protection::Person)
+        );
+        // Without where it was read, the neutral name asks for nothing.
+        assert_eq!(protection(None), Some(Protection::Open));
+    }
+}
+
+mod protection {
+    use urdr_model::id::identify;
+    use urdr_model::raw::FieldRef;
+
+    use super::*;
+
+    /// What protects the value read at `path` of a message with `fields`
+    /// and `text`, under `config` and a profile of `extra`.
+    fn protection(
+        config: &str,
+        extra: &str,
+        text: &str,
+        fields: Value,
+        path: &str,
+        in_text: bool,
+    ) -> Option<Protection> {
+        let config = Config::from_toml(config).unwrap();
+        let profile = Profile::from_toml(&format!("{HEAD}{extra}{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, None).unwrap();
+        let message = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: text.into(),
+            fields: serde_json::from_value(fields).unwrap(),
+        };
+        let read = FieldRef {
+            message: identify(vec![message.clone()])[0].0,
+            path: path.into(),
+            in_text,
+        };
+        sanitizer.field_protection(
+            &tree::fields(&message.fields).tree,
+            &tree::text(&message.text).tree,
+            &read,
+            None,
+        )
+    }
+
+    /// In the fields only.
+    fn field(config: &str, fields: Value, path: &str) -> Option<Protection> {
+        protection(config, "", "x", fields, path, false)
+    }
+
+    fn category(name: &str) -> Option<Protection> {
+        Some(Protection::Category(name.into()))
+    }
+
+    #[test]
+    fn a_category_on_the_path_or_through_a_star_protects_the_value() {
+        let record = json!({"order": {"ref": "R-1"}});
+        let exact = "[categories]\n\"order.ref\" = \"opaque\"\n";
+        assert_eq!(
+            field(exact, record.clone(), "order.ref"),
+            category("opaque")
+        );
+        let star = "[categories]\n\"*.ref\" = \"opaque\"\n";
+        assert_eq!(field(star, record.clone(), "order.ref"), category("opaque"));
+        // The card shows the same node as a token of that category.
+        let card = fields(&format!("allow = [\"order.ref\"]\n{star}"), record).0;
+        assert_eq!(card, "{order: {ref: <opaque>}}");
+    }
+
+    #[test]
+    fn a_flat_key_beside_a_nested_one_is_read_and_protected_alike() {
+        let record = json!({"a.b": {"c": "flat"}, "a": {"b": {"c": "nested"}}});
+        let config = "[categories]\n\"a.b.c\" = \"opaque\"\n";
+        // The engine takes the longest key, the flat one; so does the card.
+        assert_eq!(field(config, record.clone(), "a.b.c"), category("opaque"));
+        let card = fields(
+            "allow = [\"a\"]\n[categories]\n\"a.b.c\" = \"opaque\"\n",
+            record,
+        )
+        .0;
+        assert!(card.contains("a.b: {c: <opaque>}"), "{card}");
+    }
+
+    #[test]
+    fn key_names_protect_the_value_they_hold_or_hide_what_is_under_them() {
+        assert_eq!(
+            field("", json!({"api_token": "abc123"}), "api_token"),
+            Some(Protection::Secret)
+        );
+        // An unset value is shown as it is.
+        assert_eq!(
+            field("", json!({"api_token": ""}), "api_token"),
+            Some(Protection::Open)
+        );
+        // A secret key above keeps the whole subtree.
+        assert_eq!(
+            field("", json!({"token": {"kind": "bearer"}}), "token.kind"),
+            Some(Protection::Hidden)
+        );
+        let person = "person_keys = [\"operator\"]\n";
+        assert_eq!(
+            field(
+                person,
+                json!({"meta": {"operator": "Ivan"}}),
+                "meta.operator"
+            ),
+            Some(Protection::Person)
+        );
+        // A person key on an object protects no part of it.
+        assert_eq!(
+            field(person, json!({"operator": {"id": "7"}}), "operator.id"),
+            Some(Protection::Open)
+        );
+        // A category above keeps the whole subtree.
+        assert_eq!(
+            field(
+                "[categories]\n\"payment\" = \"opaque\"\n",
+                json!({"payment": {"last4": "4242"}}),
+                "payment.last4"
+            ),
+            Some(Protection::Hidden)
+        );
+    }
+
+    #[test]
+    fn json_is_followed_where_the_engine_follows_it() {
+        let config = "[categories]\n\"payload.card\" = \"opaque\"\n";
+        // JSON in a string field.
+        assert_eq!(
+            field(
+                config,
+                json!({"payload": "{\"card\":\"4242\"}"}),
+                "payload.card"
+            ),
+            category("opaque")
+        );
+        // JSON in the text, under a rule's root: the first JSON only.
+        let config = "[categories]\n\"body.order.id\" = \"opaque\"\n";
+        let in_text = |text| protection(config, "", text, json!({}), "body.order.id", true);
+        assert_eq!(
+            in_text(r#"stored {"order":{"id":"o-7"}}"#),
+            category("opaque")
+        );
+        assert_eq!(
+            in_text(r#"stored {"x":1} then {"order":{"id":"o-8"}}"#),
+            None
+        );
+        // Never into a JWT.
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MSJ9.c2lnbmF0dXJl";
+        assert_eq!(field("", json!({"auth": jwt}), "auth.payload.sub"), None);
+    }
+
+    #[test]
+    fn a_node_found_but_not_read_as_a_value_has_no_protection() {
+        let record = json!({"order": {"id": null, "ref": "R-1"}});
+        assert_eq!(field("", record.clone(), "order.id"), None);
+        assert_eq!(field("", record.clone(), "order"), None);
+        assert_eq!(
+            field("", record.clone(), "order.ref"),
+            Some(Protection::Open)
+        );
+        assert_eq!(field("", record, "order.missing"), None);
+    }
 }

@@ -9,10 +9,11 @@ use regex::Regex;
 use serde_json::Number;
 use urdr_config::config::{Config, TextMode};
 use urdr_config::logical;
-use urdr_config::path::{Entered, Matcher, Path, State, enters};
+use urdr_config::path::{Entered, Matcher, Part, Path, State, enters, under_root, value_text};
 use urdr_config::profile::{GroupType, Profile};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
+use urdr_model::raw::FieldRef;
 use urdr_model::tree::Tree;
 
 use crate::detect::{Detectors, Piece, is_secret_key, is_unset, node_token};
@@ -136,17 +137,18 @@ pub struct Counts {
     pub refused: usize,
 }
 
-/// What the collector's keys of a logical field asked for, as the walk of
-/// the record under those keys would have found it.
-#[derive(Debug, Clone, PartialEq)]
-enum Policy {
+/// What protects a field's value, whatever shows it: the categories of the
+/// paths reaching it, the names of the keys on the way, and for a logical
+/// field what its collector's keys asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Protection {
     Open,
     Category(String),
     Secret,
     Person,
-    /// A key above the value kept its whole subtree: the part cannot carry
-    /// that policy yet.
-    Refused,
+    /// Not shown: a key above the value keeps its whole subtree, or two
+    /// categories ask for one value.
+    Hidden,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -488,31 +490,115 @@ impl<'a> Sanitizer<'a> {
     /// The policy of a logical field's value from its collector's `keys`,
     /// one per level: the categories and key names a walk of the record
     /// under them would have met.
-    fn policy(&self, keys: &[String]) -> Policy {
+    fn policy(&self, keys: &[String]) -> Protection {
         let mut states = self.start();
         for (i, key) in keys.iter().enumerate() {
             // Each key as the walk of the record gets it, normalized.
             let key = NormText::new(key);
             let key = key.as_str();
             states = self.matcher().key(&states, &[key], key).states;
-            let category = states.iter().find_map(|s| match &self.targets[s.path()] {
-                Target::Category(c) if self.complete(s) => Some(c.clone()),
-                _ => None,
-            });
+            let chosen = self.choose(&states, key, None);
             if i + 1 < keys.len() {
                 // That walk would have kept the whole subtree here.
-                if category.is_some() || is_secret_key(key) {
-                    return Policy::Refused;
+                if matches!(chosen, Protection::Category(_) | Protection::Secret) {
+                    return Protection::Hidden;
                 }
-            } else if let Some(category) = category {
-                return Policy::Category(category);
-            } else if is_secret_key(key) {
-                return Policy::Secret;
-            } else if self.detectors.is_person_key(key) {
-                return Policy::Person;
+            } else {
+                return chosen;
             }
         }
-        Policy::Open
+        Protection::Open
+    }
+
+    /// What protects the value under `key`, reached by `states`: the
+    /// category of a path, then the key's name; a logical field's
+    /// `carried` protection comes first, and one value takes one category,
+    /// never the order of a walk. Whether the value itself takes it (a
+    /// person key only on a scalar, nothing on an unset value) is decided
+    /// where it is applied.
+    fn choose(&self, states: &[State], key: &str, carried: Option<&Protection>) -> Protection {
+        let category = states.iter().find_map(|s| match &self.targets[s.path()] {
+            Target::Category(c) if self.complete(s) => Some(c.as_str()),
+            _ => None,
+        });
+        match carried {
+            Some(Protection::Hidden) => return Protection::Hidden,
+            Some(Protection::Category(carried)) => {
+                return if category.is_some_and(|own| own != carried) {
+                    Protection::Hidden
+                } else {
+                    Protection::Category(carried.clone())
+                };
+            }
+            _ => {}
+        }
+        if let Some(category) = category {
+            return Protection::Category(category.to_string());
+        }
+        if is_secret_key(key) || carried == Some(&Protection::Secret) {
+            return Protection::Secret;
+        }
+        if self.detectors.is_person_key(key) || carried == Some(&Protection::Person) {
+            return Protection::Person;
+        }
+        Protection::Open
+    }
+
+    /// What protects the value a rule's group read at `read`, found the way
+    /// the engine finds it, on the keys it actually took; the protection of
+    /// its collector's keys too when the record is under logical names.
+    /// None when the engine reads no value there; Hidden when showing it
+    /// would show a part of a protected subtree. Whether a group is shown
+    /// at all is still the report's to decide.
+    pub fn field_protection(
+        &self,
+        fields: &Tree<NormText>,
+        text: &Tree<NormText>,
+        read: &FieldRef,
+        carried: Option<&logical::Carried>,
+    ) -> Option<Protection> {
+        let path = Path::parse(&read.path).ok()?;
+        let named: Tree<NormText>;
+        let tree = if read.in_text {
+            let Some(Part::Key { name, .. }) = path.parts().first() else {
+                return None;
+            };
+            named = under_root(NormText::new(name), text)?;
+            &named
+        } else {
+            fields
+        };
+        let found = path.find(tree)?;
+        value_text(found.node)?;
+        let mut states = self.start();
+        let last = found.steps.len().checked_sub(1)?;
+        for (i, step) in found.steps.iter().enumerate() {
+            states = self.matcher().key(&states, &step.keys, step.key).states;
+            // A logical field is a key of the record's fields.
+            let carried = match (i, read.in_text, carried) {
+                (0, false, Some(carried)) => carried.keys(step.key).map(|keys| self.policy(keys)),
+                _ => None,
+            };
+            let chosen = self.choose(&states, step.key, carried.as_ref());
+            if i < last {
+                // The walk of the record keeps the whole subtree here.
+                if matches!(
+                    chosen,
+                    Protection::Category(_) | Protection::Secret | Protection::Hidden
+                ) {
+                    return Some(Protection::Hidden);
+                }
+                continue;
+            }
+            let unset = matches!(step.node, Tree::Text(text) if is_unset(text));
+            let scalar = matches!(shape(step.node), Shape::Scalar);
+            return Some(match chosen {
+                Protection::Secret | Protection::Person if unset => Protection::Open,
+                Protection::Person if !scalar => Protection::Open,
+                chosen => chosen,
+            });
+        }
+        None
     }
 
     /// A value under a key, by the states that reached it; a logical
@@ -524,49 +610,33 @@ impl<'a> Sanitizer<'a> {
         states: &[State],
         counts: &mut Counts,
         projected: &mut Vec<Projected>,
-        policy: Option<Policy>,
+        policy: Option<Protection>,
     ) -> Option<SafeNode> {
         if !self.permits(states) {
             return None;
         }
-        let category = states.iter().find_map(|s| match &self.targets[s.path()] {
-            Target::Category(c) if self.complete(s) => Some(c.as_str()),
-            _ => None,
-        });
-        match &policy {
-            Some(Policy::Refused) => {
+        let unset = matches!(value, Tree::Text(text) if is_unset(text));
+        match self.choose(states, key, policy.as_ref()) {
+            Protection::Hidden => {
                 counts.refused += 1;
                 return None;
             }
-            // One value takes one category, never the order of a walk.
-            Some(Policy::Category(carried)) => {
-                if category.is_some_and(|own| own != carried) {
-                    counts.refused += 1;
-                    return None;
-                }
-                return Some(self.whole(value, carried));
+            Protection::Category(category) => return Some(self.whole(value, &category)),
+            Protection::Secret => {
+                return Some(if unset {
+                    self.scalar(value, counts)
+                } else {
+                    self.whole(value, "secret")
+                });
             }
-            _ => {}
-        }
-        if let Some(category) = category {
-            return Some(self.whole(value, category));
-        }
-        if is_secret_key(key) || policy == Some(Policy::Secret) {
-            let unset = matches!(value, Tree::Text(text) if is_unset(text));
-            return Some(if unset {
-                self.scalar(value, counts)
-            } else {
-                self.whole(value, "secret")
-            });
-        }
-        let person = self.detectors.is_person_key(key) || policy == Some(Policy::Person);
-        if person && matches!(shape(value), Shape::Scalar) {
-            let unset = matches!(value, Tree::Text(text) if is_unset(text));
-            return Some(if unset {
-                self.scalar(value, counts)
-            } else {
-                self.whole(value, "person")
-            });
+            Protection::Person if matches!(shape(value), Shape::Scalar) => {
+                return Some(if unset {
+                    self.scalar(value, counts)
+                } else {
+                    self.whole(value, "person")
+                });
+            }
+            Protection::Person | Protection::Open => {}
         }
         let allowed = states
             .iter()
