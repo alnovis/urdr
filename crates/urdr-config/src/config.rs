@@ -252,8 +252,8 @@ impl Config {
         }
     }
 
-    /// The class of a category by name: fixed for built-ins (email, phone
-    /// and IP address are contact data), declared by config categories.
+    /// The class of a category by name: fixed for built-ins (email, phone,
+    /// person and IP address are contact data), declared by config categories.
     pub fn class_of(&self, category: &str) -> Option<Class> {
         match category {
             "email" | "phone" | "ip" | "person" => Some(Class::Contact),

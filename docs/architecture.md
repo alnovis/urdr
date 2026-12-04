@@ -211,9 +211,8 @@ What the bans buy:
 
 Publishing: `cargo install urdr` needs every crate of the workspace on
 crates.io except `urdr-seed`, which only tests and xtask use, so all of
-them are published at the same version on each release
-(`release-plz` or `cargo release`). The first release claims the `urdr-*`
-names.
+them are published at the same version on each release (releasing.md,
+"Cutting a release"). The first release claims the `urdr-*` names.
 
 ## Repository layout
 
@@ -234,20 +233,24 @@ urdr/
     urdr/                 package `urdr`, binary `urd`
     urdr-seed/            not published: fixtures into log engines, for tests and xtask
   profiles/
-    astronomy-shop/       profile.toml, fixture.jsonl, expected.txt
+    store/                profile.toml, fixture.jsonl, expected.txt
+    astronomy-shop/       the same for the OpenTelemetry demo (phase 6, not yet)
   fixtures/
     canary/               planted values and planted.toml, the list the test checks
   clients/                deny rules for Claude Code (Cursor not checked yet)
+  deploy/
+    engines/              kustomize manifests of the engines for the preset tests
   fuzz/                   cargo-fuzz targets for urdr-decode and urdr-sanitize
   xtask/                  invariant checks, JSON Schema generation, parity runner
-  demo/                   docker compose for the OpenTelemetry demo
+  demo/                   docker compose for the OpenTelemetry demo (phase 6, not yet)
   docs/
+  CHANGELOG.md
   LICENSE-MIT
   LICENSE-APACHE
 ```
 
 The parity runner in `xtask` takes a local settings file naming the
-prototype's fixtures, its `--dump-json` output and the ported profile
+prototype's fixtures, its `--dump-json` output and the ported profile;
 nothing from the work repository is committed here.
 `xtask sample` runs the decoder (and with `--sanitize` the sanitizer) over a
 directory of JSONL samples and prints counts only. `xtask` itself depends on

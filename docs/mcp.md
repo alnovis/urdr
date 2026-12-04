@@ -21,12 +21,12 @@ Deny rules for the client are in `clients/` (threat-model.md).
 | `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?`; or `handle`, `offset` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle`. With `handle` and `offset`, the same report again from the cache, rows from `offset` |
 | `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
 | `message` | `handle`, `id` | One message in full: text and allowed fields |
+| `context` | `handle` | v2: metrics around the timeline |
 
 A message id is `m` and the position of the message in its handle, sorted by
 time; it is stable within the handle. The content hash urdr uses internally
 is never shown: it would let anyone check guesses for the values under the
 tokens (architecture.md, "Data model").
-| `context` | `handle` | v2: metrics around the timeline |
 
 All tools carry `readOnlyHint: true`; `timeline` also `openWorldHint: true`
 (it queries an external system). Clients use these hints to decide what may run

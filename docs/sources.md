@@ -1,7 +1,9 @@
 # Sources
 
 Goal: connect Graylog, Loki, OpenSearch/Elasticsearch, ClickHouse,
-VictoriaLogs, Grafana, files and others without recompiling.
+VictoriaLogs, Grafana, files and others without recompiling. VictoriaLogs
+is not reachable yet: it answers in JSON lines, while the HTTP source reads
+one JSON document, and its LogsQL is not among the query languages.
 
 ## Principle: the backend query is a coarse prefilter
 

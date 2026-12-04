@@ -749,7 +749,7 @@ class = "contact"
 - **Names.** A category name is a lower-case letter, then up to 31
   lower-case letters, digits or `_`: it is printed in tokens. The names of
   built-in categories (`email`, `phone`, `card`, `iban`, `jwt`, `bearer`,
-  `connection`, `secret`, `ip`, `opaque`) and the marks the output writes (`key`, `invalid`,
+  `connection`, `secret`, `person`, `ip`, `opaque`) and the marks the output writes (`key`, `invalid`,
   `start`, `omitted`) are reserved. The list of built-in names is part of the stability
   promise: a new built-in category arrives only in a minor version, with a
   note in the changelog, and a config whose category takes its name then
@@ -765,7 +765,7 @@ a category nobody declared is an error.
 the server asks a person for the key (mcp.md, "Sensitive keys"). `contact`
 is plain contact data, asked in a dialog; `credential` is a secret or a
 payment detail, asked only on a server page. Built-in classes are fixed:
-email, phone and IP address are `contact`; card number, IBAN, JWT, bearer
+email, phone, person and IP address are `contact`; card number, IBAN, JWT, bearer
 token, connection string and secret are `credential`. A config category is `credential` unless
 it says otherwise, so a doubt closes the cheaper path.
 

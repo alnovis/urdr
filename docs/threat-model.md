@@ -167,14 +167,14 @@ stops a determined agent.
   an absolute path or a script gets around it. A sandbox entry for
   `secret/` closes scripts and `grep -r` too, once the person turns
   Claude Code's sandbox on.
+- The local audit log is append-only by convention, but the agent runs as the
+  same user and can rewrite it. The boundary is the audit log on the team
+  server.
 
 Rejected: a local socket through which `urd token` registers a value with the
 running server. The TTY check lives in the CLI, so an agent writes to the
 socket directly and checks guesses with no person involved; and with several
 stdio servers running, the CLI would have to pick the right socket.
-- The local audit log is append-only by convention, but the agent runs as the
-  same user and can rewrite it. The boundary is the audit log on the team
-  server.
 
 ## Prompt injection through logs
 
