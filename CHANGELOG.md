@@ -8,6 +8,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Fixed
+
+- A field path of a rule (`fields.<group> = { field }`) no longer reads
+  inside a JWT or Basic credentials. The sanitizer never went there, so a
+  path could name a value for the engine that output never showed; both
+  now follow paths with one matcher.
+
 ## [0.2.0] - 2026-12-01
 
 The MCP server, HTTP sources, secrets and revealing.

@@ -8,11 +8,11 @@ use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Number;
 use urdr_config::config::{Config, TextMode};
-use urdr_config::path::{Part, Path};
+use urdr_config::path::{Entered, Matcher, Path, State, enters};
 use urdr_config::profile::{GroupType, Profile};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
-use urdr_model::tree::{Layer, Tree};
+use urdr_model::tree::Tree;
 
 use crate::detect::{Detectors, Piece, is_secret_key, is_unset, node_token};
 use crate::safe::SafeText;
@@ -119,20 +119,13 @@ enum Target {
     Category(String),
 }
 
-/// Where a path pattern has got to: the next part, and how many `[]` of
-/// the part just taken are still to come.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct State {
-    pattern: usize,
-    part: usize,
-    arrays: usize,
-}
-
 /// One profile's sanitizer over one tokenizer.
 pub struct Sanitizer<'a> {
     pub(crate) detectors: &'a Detectors,
     pub(crate) tokens: &'a Tokenizer,
-    patterns: Vec<(Path, Target)>,
+    /// Paths of categories and of `allow`, with what each one does.
+    paths: Vec<Path>,
+    targets: Vec<Target>,
     roots: BTreeMap<String, String>,
     pub(crate) named: BTreeSet<String>,
     pub(crate) types: BTreeMap<String, GroupType>,
@@ -159,11 +152,11 @@ impl<'a> Sanitizer<'a> {
         key: Option<&str>,
     ) -> Result<Self, Vec<String>> {
         let categories = config.categories_for(profile)?;
-        let patterns = categories
+        let (paths, targets) = categories
             .into_iter()
             .map(|(path, category)| (path, Target::Category(category)))
             .chain(profile.allow.iter().map(|p| (p.clone(), Target::Allow)))
-            .collect();
+            .unzip();
         let named = profile
             .stages
             .iter()
@@ -179,7 +172,8 @@ impl<'a> Sanitizer<'a> {
         Ok(Self {
             detectors,
             tokens,
-            patterns,
+            paths,
+            targets,
             roots: profile
                 .json_roots
                 .iter()
@@ -223,7 +217,7 @@ impl<'a> Sanitizer<'a> {
                 let root = rule_root
                     .or_else(|| self.roots.get(message.service.as_str()).map(String::as_str));
                 let states = match root {
-                    Some(root) => self.enter(&self.start(), &[root], root, &mut counts).0,
+                    Some(root) => self.enter(&self.start(), &[root], root, &mut counts).states,
                     None => Vec::new(),
                 };
                 let text = self.text_node(text, &states, &mut counts);
@@ -241,14 +235,12 @@ impl<'a> Sanitizer<'a> {
         }
     }
 
+    fn matcher(&self) -> Matcher<'_> {
+        Matcher::new(&self.paths)
+    }
+
     fn start(&self) -> Vec<State> {
-        (0..self.patterns.len())
-            .map(|pattern| State {
-                pattern,
-                part: 0,
-                arrays: 0,
-            })
-            .collect()
+        self.matcher().start()
     }
 
     fn scan(&self, text: &NormText, counts: &mut Counts) -> Vec<Piece> {
@@ -258,57 +250,14 @@ impl<'a> Sanitizer<'a> {
     }
 
     fn complete(&self, state: &State) -> bool {
-        state.arrays == 0 && state.part == self.patterns[state.pattern].0.parts().len()
+        self.matcher().complete(state)
     }
 
-    /// The states after taking `key` in an object holding `keys`, and
-    /// whether a literal part (not `*`) took it. At every level a pattern
-    /// takes only the longest existing key.
-    fn enter(
-        &self,
-        states: &[State],
-        keys: &[&str],
-        key: &str,
-        counts: &mut Counts,
-    ) -> (Vec<State>, bool) {
-        let mut next = Vec::new();
-        let mut literal = false;
-        for state in states.iter().filter(|s| s.arrays == 0) {
-            let parts = self.patterns[state.pattern].0.parts();
-            match parts.get(state.part) {
-                None => {}
-                Some(Part::Any) => next.push(State {
-                    pattern: state.pattern,
-                    part: state.part + 1,
-                    arrays: 0,
-                }),
-                Some(Part::Key { .. }) => {
-                    let existing: Vec<(usize, usize)> = (1..=parts.len() - state.part)
-                        .filter_map(|n| {
-                            let (joined, arrays) = join(&parts[state.part..state.part + n])?;
-                            keys.contains(&joined.as_str()).then_some((n, arrays))
-                        })
-                        .collect();
-                    let Some(&(longest, arrays)) = existing.last() else {
-                        continue;
-                    };
-                    let (joined, _) =
-                        join(&parts[state.part..state.part + longest]).expect("joined above");
-                    if joined == key {
-                        if existing.len() > 1 {
-                            counts.ambiguous += 1;
-                        }
-                        literal = true;
-                        next.push(State {
-                            pattern: state.pattern,
-                            part: state.part + longest,
-                            arrays,
-                        });
-                    }
-                }
-            }
-        }
-        (next, literal)
+    /// The states after taking `key` in an object holding `keys`.
+    fn enter(&self, states: &[State], keys: &[&str], key: &str, counts: &mut Counts) -> Entered {
+        let entered = self.matcher().key(states, keys, key);
+        counts.ambiguous += entered.ambiguous;
+        entered
     }
 
     /// The message text: text is written scanned, JSON inside it only
@@ -352,10 +301,10 @@ impl<'a> Sanitizer<'a> {
                 let mut kept = Vec::new();
                 let mut hidden = 0;
                 for (key, value) in entries {
-                    let (next, literal) = self.enter(states, &keys, key, counts);
-                    match self.entry(value, key, &next, counts) {
+                    let next = self.enter(states, &keys, key, counts);
+                    match self.entry(value, key, &next.states, counts) {
                         Some(safe) => {
-                            let key = if literal {
+                            let key = if next.literal {
                                 SafeKey::Name(SafeText::new(key.to_string()))
                             } else {
                                 self.key_token(key, counts)
@@ -372,14 +321,7 @@ impl<'a> Sanitizer<'a> {
                 })
             }
             Tree::Array(items) => {
-                let next: Vec<State> = states
-                    .iter()
-                    .filter(|s| s.arrays > 0)
-                    .map(|s| State {
-                        arrays: s.arrays - 1,
-                        ..*s
-                    })
-                    .collect();
+                let next = self.matcher().item(states);
                 if next.is_empty() {
                     counts.hidden += 1;
                     return None;
@@ -406,12 +348,10 @@ impl<'a> Sanitizer<'a> {
         if states.is_empty() {
             return None;
         }
-        let category = states
-            .iter()
-            .find_map(|s| match &self.patterns[s.pattern].1 {
-                Target::Category(c) if self.complete(s) => Some(c.as_str()),
-                _ => None,
-            });
+        let category = states.iter().find_map(|s| match &self.targets[s.path()] {
+            Target::Category(c) if self.complete(s) => Some(c.as_str()),
+            _ => None,
+        });
         if let Some(category) = category {
             return Some(self.whole(value, category));
         }
@@ -512,32 +452,9 @@ impl<'a> Sanitizer<'a> {
     }
 }
 
-/// The name a run of parts joins to, and the `[]` after its last part; none
-/// when a part before the last has `[]` or is `*`.
-fn join(parts: &[Part]) -> Option<(String, usize)> {
-    let mut names = Vec::new();
-    let mut arrays = 0;
-    for (i, part) in parts.iter().enumerate() {
-        match part {
-            Part::Key { name, arrays: a } if *a == 0 || i == parts.len() - 1 => {
-                names.push(name.as_str());
-                arrays = *a;
-            }
-            _ => return None,
-        }
-    }
-    Some((names.join("."), arrays))
-}
-
 /// A JWT or Basic node, replaced whole.
 fn atomic(node: &Tree<NormText>) -> bool {
-    matches!(
-        node,
-        Tree::Decoded {
-            layer: Layer::Jwt | Layer::Basic,
-            ..
-        }
-    )
+    matches!(node, Tree::Decoded { layer, .. } if !enters(*layer))
 }
 
 enum Shape {

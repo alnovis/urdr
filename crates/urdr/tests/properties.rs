@@ -14,14 +14,15 @@ use percent_encoding::utf8_percent_encode;
 use proptest::prelude::*;
 use serde_json::Value;
 use urdr_config::config::Config;
+use urdr_config::path::Path;
 use urdr_config::profile::Profile;
 use urdr_decode::tree;
 use urdr_model::id::ExternalId;
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::tree::{OpaqueReason, Tree};
-use urdr_sanitize::detect::Detectors;
-use urdr_sanitize::sanitize::Sanitizer;
+use urdr_sanitize::detect::{Detectors, Piece};
+use urdr_sanitize::sanitize::{SafeNode, Sanitizer};
 use urdr_sanitize::token::{LongTokens, Tokenizer};
 
 use common::forms::{COMPONENT, forms};
@@ -490,6 +491,113 @@ fn decodable() -> impl Strategy<Value = String> {
             }),
         any::<String>(),
     ]
+}
+
+/// What a path reached, as each reader can tell it.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Value(String),
+    /// A JWT or Basic node, a token as a whole.
+    Token,
+    /// An object, shown empty.
+    Object,
+}
+
+const WORDS: [&str; 4] = ["alpha", "beta", "gamma", "delta"];
+/// Keys with dots among them, so a path can take a flat or a nested key.
+const KEYS: [&str; 5] = ["a", "b", "c", "a.b", "b.c"];
+
+/// Objects of `KEYS` over words, some of them inside decoded layers.
+fn fields_tree() -> impl Strategy<Value = Tree<NormText>> {
+    let leaf = proptest::sample::select(&WORDS[..]).prop_map(|w| Tree::Text(NormText::new(w)));
+    let object = |values: BoxedStrategy<Tree<NormText>>| {
+        proptest::collection::btree_map(proptest::sample::select(&KEYS[..]), values, 1..=4)
+            .prop_map(|entries| {
+                Tree::Object(
+                    entries
+                        .into_iter()
+                        .map(|(k, v)| (NormText::new(k), v))
+                        .collect(),
+                )
+            })
+    };
+    let value = leaf.prop_recursive(3, 24, 4, move |inner| {
+        (object(inner), 0..4u8).prop_map(|(object, wrap)| {
+            use urdr_model::tree::Layer as TreeLayer;
+            let layer = match wrap {
+                1 => TreeLayer::Json,
+                2 => TreeLayer::Jwt,
+                3 => TreeLayer::Basic,
+                _ => return object,
+            };
+            Tree::Decoded {
+                layer,
+                original: NormText::new("..."),
+                decoded: Box::new(object),
+            }
+        })
+    });
+    object(value.boxed())
+}
+
+fn literal_path() -> impl Strategy<Value = String> {
+    proptest::collection::vec(proptest::sample::select(&["a", "b", "c"][..]), 1..=3)
+        .prop_map(|parts| parts.join("."))
+}
+
+/// What the engine reads at a node `Path::find` returned.
+fn engine_seen(node: &Tree<NormText>) -> Seen {
+    match node {
+        Tree::Text(text) => Seen::Value(text.to_string()),
+        Tree::Decoded { layer, .. } if !urdr_config::path::enters(*layer) => Seen::Token,
+        _ => Seen::Object,
+    }
+}
+
+/// The first node the sanitizer kept: with one allowed path, the one it
+/// reached.
+fn sanitizer_seen(node: &SafeNode) -> Option<Seen> {
+    match node {
+        SafeNode::Text(pieces) => Some(Seen::Value(
+            pieces
+                .iter()
+                .map(|p| match p {
+                    Piece::Text(text) => text.to_string(),
+                    other => format!("{other:?}"),
+                })
+                .collect(),
+        )),
+        SafeNode::Token(_) => Some(Seen::Token),
+        SafeNode::Object { entries, .. } => entries.iter().find_map(|(_, v)| sanitizer_seen(v)),
+        _ => None,
+    }
+}
+
+proptest! {
+    #[test]
+    fn a_path_names_the_same_node_for_the_engine_and_the_sanitizer(
+        fields in fields_tree(),
+        path in literal_path(),
+    ) {
+        let engine = Path::parse(&path).unwrap().find(&fields).map(|f| engine_seen(f.node));
+        let profile = Profile::from_toml(&format!(
+            "key = '^\\d+$'\nexample = \"1\"\nallow = [\"{path}\"]\n"
+        ))
+        .unwrap();
+        let sanitizer = Sanitizer::new(&CONFIG, &profile, &DETECTORS, &TOKENS, None).unwrap();
+        let message = Message {
+            time: "2026-11-25T09:00:00Z".parse().unwrap(),
+            service: "api".into(),
+            level: Level::Info,
+            text: NormText::default(),
+            fields: BTreeMap::new(),
+        };
+        let safe = sanitizer.message(&message, &Tree::Text(NormText::default()), &fields, None);
+        let seen = safe.fields.as_ref().and_then(sanitizer_seen).or(
+            (safe.counts.allow_on_object > 0).then_some(Seen::Object),
+        );
+        prop_assert_eq!(engine, seen, "path {} in {:?}", path, fields);
+    }
 }
 
 proptest! {

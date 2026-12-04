@@ -467,6 +467,61 @@ fields.till = { field = "terminal", match = '^till-(\d+)$' }
     );
 }
 
+#[test]
+fn a_field_path_does_not_reach_into_a_jwt() {
+    let profile = Profile::from_toml(
+        r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+
+[row]
+identity = ["seq"]
+create = "origin"
+
+[types]
+seq = "int"
+
+[[rule]]
+service = "order-api"
+match = '^Order stored'
+role = "origin"
+fields.seq = { field = "auth.payload.sub" }
+"#,
+    )
+    .unwrap();
+    let stored = |auth: serde_json::Value| {
+        let mut m = message("01", "order-api", "Order stored");
+        m.fields.insert("auth".into(), auth);
+        m
+    };
+    let plain = run(
+        &profile,
+        vec![stored(serde_json::json!({"payload": {"sub": "41"}}))],
+    );
+    assert_eq!(values(&plain), [BTreeMap::from([("seq", "41")])]);
+    let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MSJ9.c2lnbmF0dXJl";
+    fn has_jwt(tree: &urdr_model::tree::Tree<urdr_model::norm::NormText>) -> bool {
+        use urdr_model::tree::{Layer, Tree};
+        match tree {
+            Tree::Decoded {
+                layer: Layer::Jwt, ..
+            } => true,
+            Tree::Decoded { decoded, .. } => has_jwt(decoded),
+            Tree::Object(entries) => entries.iter().any(|(_, v)| has_jwt(v)),
+            Tree::Join(parts) | Tree::Array(parts) => parts.iter().any(has_jwt),
+            _ => false,
+        }
+    }
+    let fields = stored(serde_json::json!(jwt)).fields;
+    assert!(has_jwt(&urdr_decode::tree::fields(&fields).tree));
+    let report = run(&profile, vec![stored(serde_json::json!(jwt))]);
+    assert!(
+        values(&report).iter().all(|row| !row.contains_key("seq")),
+        "{:?}",
+        values(&report)
+    );
+}
+
 fn sale(time: &str, till: &str, seq: &str, extra: &str) -> Message {
     message(
         time,

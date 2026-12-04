@@ -52,9 +52,10 @@ impl<'m> Input<'m> {
     }
 
     /// A field of the message, or a value inside nested and decoded objects,
-    /// by the longest existing key at every level (`Path::find`, the same
-    /// lookup the sanitizer uses). A path that starts with `root` goes into
-    /// the first JSON inside the text instead. A string comes as written
+    /// by the longest existing key at every level (`Path::find`, on the
+    /// matcher the sanitizer uses). A path that starts with `root` goes into
+    /// the first JSON inside the text instead; the sanitizer takes every JSON
+    /// there. A string comes as written
     /// after the Unicode step, not decoded, like the text rules see; numbers
     /// and booleans as written; objects, arrays and null none.
     pub(crate) fn value(&self, root: Option<&str>, path: &Path) -> Option<String> {

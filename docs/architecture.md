@@ -165,7 +165,7 @@ its own. Everything else is a module.
 | Crate | Owns | Depends on | Must not depend on |
 |---|---|---|---|
 | `urdr-model` | Messages, trees, paths, `Report<T>`, ids; Unicode normalization (`NormText`) | -- | any other crate of the workspace, network crates |
-| `urdr-config` | TOML schema of config, sources, profiles, categories, schemas; loading, merging, validation; JSON Schema | model | source, network crates |
+| `urdr-config` | TOML schema of config, sources, profiles, categories, schemas; loading, merging, validation; JSON Schema; the path matcher the engine and the sanitizer share (`path.rs`) | model | source, network crates |
 | `urdr-decode` | URL, JSON escapes, base64, JSON in text, normalizing every layer; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
 | `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
 | `urdr-source` | `Source` trait; declarative HTTP (`reqwest`, `jaq`), paging, escaping, auth; file source; presets; search by field; expansion fetch | model, config | sanitize, engine, render |

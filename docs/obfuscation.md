@@ -538,8 +538,13 @@ OpenTelemetry record), and paths have no escaping. So at every level a path
 takes the longest existing key: `demo.order.id` is looked up as one key
 first, then as `demo.order` -> `id`, then as `demo` -> `order` -> `id`. When
 a shorter key also exists, the longest still wins and the header counts the
-ambiguity. The engine (`fields.<group> = { field }`) and the sanitizer use
-the same lookup, so a path names the same field for both. In the
+ambiguity. The engine (`fields.<group> = { field }`) and the sanitizer
+follow paths with one matcher (`urdr-config`, `path.rs`), so a path names
+the same field for both; neither goes into a JWT or Basic credentials,
+which are replaced whole. They differ only in what they take: the engine
+needs one value and takes the first JSON in the text, the sanitizer applies
+paths to every JSON in it. Fields named in `search` and `expand` are not
+paths: the backend reads them by its own rules. In the
 prototype's fixtures 27 top-level field names and the 16 keys of one JSON
 dictionary looked like values.
 

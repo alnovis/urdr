@@ -3,11 +3,15 @@
 //! part for the items of an array. A field name may hold dots itself, so
 //! parts are kept apart and joined only when matched: at every level a path
 //! takes the longest existing key.
+//!
+//! One matcher follows paths for every reader: the engine over the raw tree
+//! (`Path::find`) and the sanitizer over the tree it builds. Each walks its
+//! own tree and reports the steps, so a path names the same node for both.
 
 use std::fmt;
 
 use serde::{Deserialize, Deserializer};
-use urdr_model::tree::Tree;
+use urdr_model::tree::{Layer, Tree};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Path {
@@ -76,49 +80,182 @@ impl Path {
         &self.parts
     }
 
-    /// The node a path of plain keys leads to, through decoded layers; none
-    /// for a path with `*` or `[]`, which name many nodes.
+    /// The node a path of plain keys leads to, through decoded layers the
+    /// matcher enters; none for a path with `*` or `[]`, which name many
+    /// nodes.
     pub fn find<'t, T: AsRef<str>>(&self, root: &'t Tree<T>) -> Option<Found<'t, T>> {
-        let names: Vec<&str> = self
+        let plain = self
             .parts
             .iter()
-            .map(|part| match part {
-                Part::Key { name, arrays: 0 } => Some(name.as_str()),
-                _ => None,
-            })
-            .collect::<Option<_>>()?;
+            .all(|part| matches!(part, Part::Key { arrays: 0, .. }));
+        if !plain {
+            return None;
+        }
+        let matcher = Matcher::new(std::slice::from_ref(self));
         let mut ambiguous = false;
-        let node = find(root, &names, &mut ambiguous)?;
+        let node = find(&matcher, root, &matcher.start(), &mut ambiguous)?;
         Some(Found { node, ambiguous })
     }
 }
 
 fn find<'t, T: AsRef<str>>(
+    matcher: &Matcher,
     node: &'t Tree<T>,
-    names: &[&str],
+    states: &[State],
     ambiguous: &mut bool,
 ) -> Option<&'t Tree<T>> {
-    if names.is_empty() {
+    if states.iter().any(|s| matcher.complete(s)) {
         return Some(node);
     }
     match node {
-        Tree::Decoded { decoded, .. } => find(decoded, names, ambiguous),
+        Tree::Decoded { layer, decoded, .. } if enters(*layer) => {
+            find(matcher, decoded, states, ambiguous)
+        }
         Tree::Object(entries) => {
-            let child = |n: usize| {
-                let key = names[..n].join(".");
-                entries
-                    .iter()
-                    .find(|(k, _)| k.as_ref() == key)
-                    .map(|(_, v)| v)
-            };
-            let longest = (1..=names.len()).rev().find(|&n| child(n).is_some())?;
-            if (1..longest).any(|n| child(n).is_some()) {
-                *ambiguous = true;
-            }
-            find(child(longest)?, &names[longest..], ambiguous)
+            let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_ref()).collect();
+            entries.iter().find_map(|(key, value)| {
+                let entered = matcher.key(states, &keys, key.as_ref());
+                if entered.states.is_empty() {
+                    return None;
+                }
+                *ambiguous |= entered.ambiguous > 0;
+                find(matcher, value, &entered.states, ambiguous)
+            })
         }
         _ => None,
     }
+}
+
+/// Whether a walk goes into a decoded layer. A JWT and Basic credentials
+/// are replaced whole, so no path names a part of them.
+pub fn enters(layer: Layer) -> bool {
+    !matches!(layer, Layer::Jwt | Layer::Basic)
+}
+
+/// Paths followed along a walk of a tree. The walker starts with `start`,
+/// and at every object key or array item asks which states go on.
+#[derive(Debug, Clone, Copy)]
+pub struct Matcher<'p> {
+    paths: &'p [Path],
+}
+
+/// Where one path has got to: its next part, and how many `[]` of the part
+/// just taken are still to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    path: usize,
+    part: usize,
+    arrays: usize,
+}
+
+impl State {
+    /// The index of the path in the matcher's paths.
+    pub fn path(&self) -> usize {
+        self.path
+    }
+}
+
+/// The states after a key.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Entered {
+    pub states: Vec<State>,
+    /// A literal part (not `*`) took the key.
+    pub literal: bool,
+    /// How many paths took the longest of several existing keys.
+    pub ambiguous: usize,
+}
+
+impl<'p> Matcher<'p> {
+    pub fn new(paths: &'p [Path]) -> Self {
+        Self { paths }
+    }
+
+    pub fn start(&self) -> Vec<State> {
+        (0..self.paths.len())
+            .map(|path| State {
+                path,
+                part: 0,
+                arrays: 0,
+            })
+            .collect()
+    }
+
+    /// Whether the path of `state` has reached its end here.
+    pub fn complete(&self, state: &State) -> bool {
+        state.arrays == 0 && state.part == self.paths[state.path].parts.len()
+    }
+
+    /// The states after taking `key` in an object holding `keys`. At every
+    /// level a path takes only the longest existing key.
+    pub fn key(&self, states: &[State], keys: &[&str], key: &str) -> Entered {
+        let mut entered = Entered::default();
+        for state in states.iter().filter(|s| s.arrays == 0) {
+            let parts = &self.paths[state.path].parts;
+            match parts.get(state.part) {
+                None => {}
+                Some(Part::Any) => entered.states.push(State {
+                    path: state.path,
+                    part: state.part + 1,
+                    arrays: 0,
+                }),
+                Some(Part::Key { .. }) => {
+                    let existing: Vec<(usize, usize)> = (1..=parts.len() - state.part)
+                        .filter_map(|n| {
+                            let (joined, arrays) = join(&parts[state.part..state.part + n])?;
+                            keys.contains(&joined.as_str()).then_some((n, arrays))
+                        })
+                        .collect();
+                    let Some(&(longest, arrays)) = existing.last() else {
+                        continue;
+                    };
+                    let (joined, _) =
+                        join(&parts[state.part..state.part + longest]).expect("joined above");
+                    if joined == key {
+                        if existing.len() > 1 {
+                            entered.ambiguous += 1;
+                        }
+                        entered.literal = true;
+                        entered.states.push(State {
+                            path: state.path,
+                            part: state.part + longest,
+                            arrays,
+                        });
+                    }
+                }
+            }
+        }
+        entered
+    }
+
+    /// The states for the items of an array: those with a `[]` still to
+    /// come.
+    pub fn item(&self, states: &[State]) -> Vec<State> {
+        states
+            .iter()
+            .filter(|s| s.arrays > 0)
+            .map(|s| State {
+                arrays: s.arrays - 1,
+                ..*s
+            })
+            .collect()
+    }
+}
+
+/// The name a run of parts joins to, and the `[]` after its last part; none
+/// when a part before the last has `[]` or is `*`.
+fn join(parts: &[Part]) -> Option<(String, usize)> {
+    let mut names = Vec::new();
+    let mut arrays = 0;
+    for (i, part) in parts.iter().enumerate() {
+        match part {
+            Part::Key { name, arrays: a } if *a == 0 || i == parts.len() - 1 => {
+                names.push(name.as_str());
+                arrays = *a;
+            }
+            _ => return None,
+        }
+    }
+    Some((names.join("."), arrays))
 }
 
 impl fmt::Display for Path {
@@ -224,6 +361,25 @@ mod tests {
             .unwrap();
         assert_eq!(found.node, &t("200"));
         assert!(Path::parse("attrs.http").unwrap().find(&root).is_none());
+    }
+
+    #[test]
+    fn jwt_and_basic_layers_are_not_entered() {
+        use urdr_model::tree::Layer;
+        for layer in [Layer::Jwt, Layer::Basic] {
+            let root = object(vec![(
+                "auth",
+                Tree::Decoded {
+                    layer,
+                    original: "...".into(),
+                    decoded: Box::new(object(vec![("sub", t("u-1"))])),
+                },
+            )]);
+            assert!(
+                Path::parse("auth.sub").unwrap().find(&root).is_none(),
+                "{layer:?}"
+            );
+        }
     }
 
     #[test]
