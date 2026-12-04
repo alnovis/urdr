@@ -22,7 +22,7 @@ use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::tree::{OpaqueReason, Tree};
 use urdr_sanitize::detect::{Detectors, Piece};
-use urdr_sanitize::sanitize::{SafeNode, Sanitizer};
+use urdr_sanitize::sanitize::{SafeKey, SafeNode, Sanitizer};
 use urdr_sanitize::token::{LongTokens, Tokenizer};
 
 use common::forms::{COMPONENT, forms};
@@ -573,7 +573,62 @@ fn sanitizer_seen(node: &SafeNode) -> Option<Seen> {
     }
 }
 
+fn any_path() -> impl Strategy<Value = String> {
+    proptest::collection::vec(proptest::sample::select(&["a", "b", "c", "*"][..]), 1..=3)
+        .prop_map(|parts| parts.join("."))
+}
+
+/// The node under `keys` in a sanitized tree.
+fn at<'n>(node: &'n SafeNode, keys: &[SafeKey]) -> Option<&'n SafeNode> {
+    let Some((first, rest)) = keys.split_first() else {
+        return Some(node);
+    };
+    match node {
+        SafeNode::Object { entries, .. } => entries
+            .iter()
+            .find(|(key, _)| key == first)
+            .and_then(|(_, value)| at(value, rest)),
+        _ => None,
+    }
+}
+
 proptest! {
+    #[test]
+    fn projections_change_no_output_and_record_what_it_shows(
+        fields in fields_tree(),
+        allow in proptest::collection::vec(any_path(), 0..=3),
+        projections in proptest::collection::vec(any_path(), 1..=3),
+    ) {
+        let allow: Vec<String> = allow.iter().map(|p| format!("\"{p}\"")).collect();
+        let profile = Profile::from_toml(&format!(
+            "key = '^\\d+$'\nexample = \"1\"\nallow = [{}]\n",
+            allow.join(", ")
+        ))
+        .unwrap();
+        let paths: Vec<Path> = projections.iter().map(|p| Path::parse(p).unwrap()).collect();
+        let message = Message {
+            time: "2026-11-25T09:00:00Z".parse().unwrap(),
+            service: "api".into(),
+            level: Level::Info,
+            text: NormText::default(),
+            fields: BTreeMap::new(),
+        };
+        let text = Tree::Text(NormText::default());
+        let plain = Sanitizer::new(&CONFIG, &profile, &DETECTORS, &TOKENS, None)
+            .unwrap()
+            .message(&message, &text, &fields, None);
+        let projecting = Sanitizer::new(&CONFIG, &profile, &DETECTORS, &TOKENS, None)
+            .unwrap()
+            .with_projections(&paths)
+            .message(&message, &text, &fields, None);
+        prop_assert_eq!(&projecting.fields, &plain.fields);
+        prop_assert_eq!(projecting.counts, plain.counts);
+        let shown = plain.fields.as_ref().unwrap();
+        for found in &projecting.projected {
+            prop_assert_eq!(at(shown, &found.keys), Some(&found.node), "{:?}", found);
+        }
+    }
+
     #[test]
     fn a_path_names_the_same_node_for_the_engine_and_the_sanitizer(
         fields in fields_tree(),

@@ -98,6 +98,24 @@ pub struct SafeMessage {
     pub text: Option<SafeNode>,
     pub fields: Option<SafeNode>,
     pub counts: Counts,
+    /// Values of the projected paths (`Sanitizer::with_projections`), each
+    /// the node output shows; none in `rules-only` mode.
+    pub projected: Vec<Projected>,
+}
+
+/// A node a projected path reached, as kept in `text` or `fields`. A path
+/// that only projects allows nothing: a node is recorded only when `allow`
+/// or `[categories]` kept it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Projected {
+    /// The index of the path given to `with_projections`.
+    pub projection: usize,
+    /// The keys from the root to the node: names, or tokens of keys a `*`
+    /// took. JSON in the text starts with its root name; array items add
+    /// no key.
+    pub keys: Vec<SafeKey>,
+    /// An allowed object or array is shown empty, as in `fields`.
+    pub node: SafeNode,
 }
 
 /// What sanitizing hid or joined, for the header.
@@ -117,13 +135,16 @@ pub struct Counts {
 enum Target {
     Allow,
     Category(String),
+    /// Records what the others keep; decides nothing.
+    Project(usize),
 }
 
 /// One profile's sanitizer over one tokenizer.
 pub struct Sanitizer<'a> {
     pub(crate) detectors: &'a Detectors,
     pub(crate) tokens: &'a Tokenizer,
-    /// Paths of categories and of `allow`, with what each one does.
+    /// Paths of categories, of `allow` and of projections, with what each
+    /// one does.
     paths: Vec<Path>,
     targets: Vec<Target>,
     roots: BTreeMap<String, String>,
@@ -194,6 +215,15 @@ impl<'a> Sanitizer<'a> {
         self
     }
 
+    /// Paths whose values `SafeMessage::projected` records, by index.
+    pub fn with_projections(mut self, paths: &[Path]) -> Self {
+        for (i, path) in paths.iter().enumerate() {
+            self.paths.push(path.clone());
+            self.targets.push(Target::Project(i));
+        }
+        self
+    }
+
     /// `text` and `fields` are the decoded text and fields of `message`;
     /// `rule_root` names JSON inside the text when the matching rule does.
     pub fn message(
@@ -211,6 +241,7 @@ impl<'a> Sanitizer<'a> {
         } else {
             SafeNode::Text(self.scan(&message.service, &mut counts))
         };
+        let mut projected = Vec::new();
         let (text, fields) = match self.text {
             TextMode::RulesOnly => (None, None),
             TextMode::Full => {
@@ -220,8 +251,14 @@ impl<'a> Sanitizer<'a> {
                     Some(root) => self.enter(&self.start(), &[root], root, &mut counts).states,
                     None => Vec::new(),
                 };
-                let text = self.text_node(text, &states, &mut counts);
-                let fields = self.structure(fields, &self.start(), &mut counts);
+                let text = self.text_node(text, &states, &mut counts, &mut projected);
+                if let Some(root) = root {
+                    let name = SafeKey::Name(SafeText::new(root.to_string()));
+                    for found in &mut projected {
+                        found.keys.insert(0, name.clone());
+                    }
+                }
+                let fields = self.structure(fields, &self.start(), &mut counts, &mut projected);
                 (Some(text), fields)
             }
         };
@@ -232,6 +269,45 @@ impl<'a> Sanitizer<'a> {
             text,
             fields,
             counts,
+            projected,
+        }
+    }
+
+    /// Whether any of `states` can keep a node: projections decide nothing.
+    fn permits(&self, states: &[State]) -> bool {
+        states
+            .iter()
+            .any(|s| !matches!(self.targets[s.path()], Target::Project(_)))
+    }
+
+    fn projection(&self, path: usize) -> bool {
+        matches!(self.targets[path], Target::Project(_))
+    }
+
+    /// Records `node`, just kept under `key`, for the projections `states`
+    /// complete, and puts `key` in front of what was recorded below it
+    /// (from `mark` on).
+    fn record(
+        &self,
+        states: &[State],
+        key: Option<&SafeKey>,
+        node: &SafeNode,
+        projected: &mut Vec<Projected>,
+        mark: usize,
+    ) {
+        if let Some(key) = key {
+            for found in &mut projected[mark..] {
+                found.keys.insert(0, key.clone());
+            }
+        }
+        for state in states.iter().filter(|s| self.complete(s)) {
+            if let Target::Project(projection) = self.targets[state.path()] {
+                projected.push(Projected {
+                    projection,
+                    keys: key.into_iter().cloned().collect(),
+                    node: node.clone(),
+                });
+            }
         }
     }
 
@@ -256,31 +332,40 @@ impl<'a> Sanitizer<'a> {
     /// The states after taking `key` in an object holding `keys`.
     fn enter(&self, states: &[State], keys: &[&str], key: &str, counts: &mut Counts) -> Entered {
         let entered = self.matcher().key(states, keys, key);
-        counts.ambiguous += entered.ambiguous;
+        counts.ambiguous += entered
+            .ambiguous
+            .iter()
+            .filter(|&&p| !self.projection(p))
+            .count();
         entered
     }
 
     /// The message text: text is written scanned, JSON inside it only
     /// through paths under its root.
-    fn text_node(&self, node: &Tree<NormText>, states: &[State], counts: &mut Counts) -> SafeNode {
+    fn text_node(
+        &self,
+        node: &Tree<NormText>,
+        states: &[State],
+        counts: &mut Counts,
+        projected: &mut Vec<Projected>,
+    ) -> SafeNode {
         match node {
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
             Tree::Join(parts) => SafeNode::Join(
                 parts
                     .iter()
-                    .map(|p| self.text_node(p, states, counts))
+                    .map(|p| self.text_node(p, states, counts, projected))
                     .collect(),
             ),
             Tree::Decoded { decoded, .. } if !atomic(node) => {
-                self.text_node(decoded, states, counts)
+                self.text_node(decoded, states, counts, projected)
             }
-            Tree::Object(_) | Tree::Array(_) => {
-                self.structure(node, states, counts)
-                    .unwrap_or(SafeNode::Object {
-                        entries: Vec::new(),
-                        hidden: 1,
-                    })
-            }
+            Tree::Object(_) | Tree::Array(_) => self
+                .structure(node, states, counts, projected)
+                .unwrap_or(SafeNode::Object {
+                    entries: Vec::new(),
+                    hidden: 1,
+                }),
             _ => self.scalar(node, counts),
         }
     }
@@ -291,10 +376,11 @@ impl<'a> Sanitizer<'a> {
         node: &Tree<NormText>,
         states: &[State],
         counts: &mut Counts,
+        projected: &mut Vec<Projected>,
     ) -> Option<SafeNode> {
         match node {
             Tree::Decoded { decoded, .. } if !atomic(node) => {
-                self.structure(decoded, states, counts)
+                self.structure(decoded, states, counts, projected)
             }
             Tree::Object(entries) => {
                 let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
@@ -302,16 +388,22 @@ impl<'a> Sanitizer<'a> {
                 let mut hidden = 0;
                 for (key, value) in entries {
                     let next = self.enter(states, &keys, key, counts);
-                    match self.entry(value, key, &next.states, counts) {
+                    let mark = projected.len();
+                    match self.entry(value, key, &next.states, counts, projected) {
                         Some(safe) => {
-                            let key = if next.literal {
+                            let literal = next.literal.iter().any(|&p| !self.projection(p));
+                            let key = if literal {
                                 SafeKey::Name(SafeText::new(key.to_string()))
                             } else {
                                 self.key_token(key, counts)
                             };
+                            self.record(&next.states, Some(&key), &safe, projected, mark);
                             kept.push((key, safe));
                         }
-                        None => hidden += 1,
+                        None => {
+                            projected.truncate(mark);
+                            hidden += 1;
+                        }
                     }
                 }
                 counts.hidden += hidden;
@@ -322,16 +414,22 @@ impl<'a> Sanitizer<'a> {
             }
             Tree::Array(items) => {
                 let next = self.matcher().item(states);
-                if next.is_empty() {
+                if !self.permits(&next) {
                     counts.hidden += 1;
                     return None;
                 }
-                Some(SafeNode::Array(
-                    items
-                        .iter()
-                        .filter_map(|item| self.entry(item, "", &next, counts))
-                        .collect(),
-                ))
+                let mut kept = Vec::new();
+                for item in items {
+                    let mark = projected.len();
+                    match self.entry(item, "", &next, counts, projected) {
+                        Some(safe) => {
+                            self.record(&next, None, &safe, projected, mark);
+                            kept.push(safe);
+                        }
+                        None => projected.truncate(mark),
+                    }
+                }
+                Some(SafeNode::Array(kept))
             }
             _ => None,
         }
@@ -344,8 +442,9 @@ impl<'a> Sanitizer<'a> {
         key: &str,
         states: &[State],
         counts: &mut Counts,
+        projected: &mut Vec<Projected>,
     ) -> Option<SafeNode> {
-        if states.is_empty() {
+        if !self.permits(states) {
             return None;
         }
         let category = states.iter().find_map(|s| match &self.targets[s.path()] {
@@ -371,7 +470,9 @@ impl<'a> Sanitizer<'a> {
                 self.whole(value, "person")
             });
         }
-        let allowed = states.iter().any(|s| self.complete(s));
+        let allowed = states
+            .iter()
+            .any(|s| self.complete(s) && self.targets[s.path()] == Target::Allow);
         match (allowed, shape(value)) {
             (true, Shape::Scalar) => Some(self.scalar(value, counts)),
             (true, _) => {
@@ -382,7 +483,7 @@ impl<'a> Sanitizer<'a> {
                 })
             }
             (false, Shape::Scalar) => None,
-            (false, _) => self.structure(value, states, counts),
+            (false, _) => self.structure(value, states, counts, projected),
         }
     }
 

@@ -118,7 +118,7 @@ fn find<'t, T: AsRef<str>>(
                 if entered.states.is_empty() {
                     return None;
                 }
-                *ambiguous |= entered.ambiguous > 0;
+                *ambiguous |= !entered.ambiguous.is_empty();
                 find(matcher, value, &entered.states, ambiguous)
             })
         }
@@ -159,10 +159,10 @@ impl State {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Entered {
     pub states: Vec<State>,
-    /// A literal part (not `*`) took the key.
-    pub literal: bool,
-    /// How many paths took the longest of several existing keys.
-    pub ambiguous: usize,
+    /// The paths whose literal part (not `*`) took the key.
+    pub literal: Vec<usize>,
+    /// The paths that took the longest of several existing keys.
+    pub ambiguous: Vec<usize>,
 }
 
 impl<'p> Matcher<'p> {
@@ -212,9 +212,9 @@ impl<'p> Matcher<'p> {
                         join(&parts[state.part..state.part + longest]).expect("joined above");
                     if joined == key {
                         if existing.len() > 1 {
-                            entered.ambiguous += 1;
+                            entered.ambiguous.push(state.path);
                         }
-                        entered.literal = true;
+                        entered.literal.push(state.path);
                         entered.states.push(State {
                             path: state.path,
                             part: state.part + longest,

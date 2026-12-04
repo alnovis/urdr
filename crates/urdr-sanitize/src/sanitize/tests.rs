@@ -177,7 +177,7 @@ mod paths {
 mod categories {
     use super::*;
 
-    const CONFIG: &str = "[[category]]\nname = \"name\"\ncanonical = \"lower\"\n";
+    pub(super) const CONFIG: &str = "[[category]]\nname = \"name\"\ncanonical = \"lower\"\n";
 
     #[test]
     fn a_category_path_passes_its_field_as_a_token() {
@@ -286,5 +286,171 @@ mod text {
         assert_eq!(service, hashed);
         let (.., service, _) = run("", "", "worker-1a2b3c4d5e6f7a8b9c0d", "x", json!({}), None);
         assert_eq!(service, "<opaque>");
+    }
+}
+
+mod projections {
+    use super::*;
+
+    /// The projections of `paths` over one message, as `index keys = node`;
+    /// first checks that projecting changed nothing else.
+    fn project(
+        config: &str,
+        extra: &str,
+        text: &str,
+        fields: Value,
+        rule_root: Option<&str>,
+        paths: &[&str],
+    ) -> Vec<String> {
+        let config = Config::from_toml(config).unwrap();
+        let profile = Profile::from_toml(&format!("{HEAD}{extra}{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let paths: Vec<Path> = paths.iter().map(|p| Path::parse(p).unwrap()).collect();
+        let message = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: text.into(),
+            fields: serde_json::from_value(fields).unwrap(),
+        };
+        let text = tree::text(&message.text).tree;
+        let fields = tree::fields(&message.fields).tree;
+        let plain = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("42"))
+            .unwrap()
+            .message(&message, &text, &fields, rule_root);
+        let projecting = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("42"))
+            .unwrap()
+            .with_projections(&paths)
+            .message(&message, &text, &fields, rule_root);
+        assert_eq!(
+            SafeMessage {
+                projected: Vec::new(),
+                ..projecting.clone()
+            },
+            plain
+        );
+        projecting
+            .projected
+            .iter()
+            .map(|p| {
+                let keys: Vec<String> = p.keys.iter().map(show_key).collect();
+                format!("{} {} = {}", p.projection, keys.join("."), show(&p.node))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_projection_records_what_output_keeps() {
+        let found = project(
+            "",
+            "allow = [\"version\", \"pod\"]\n",
+            "x",
+            json!({"version": "1.2", "pod": "p", "user": "bob"}),
+            None,
+            &["version", "user", "missing"],
+        );
+        assert_eq!(found, ["0 version = 1.2"]);
+    }
+
+    #[test]
+    fn a_projection_allows_nothing() {
+        let found = project(
+            "",
+            "allow = [\"limits.*.used\"]\n",
+            "x",
+            json!({"limits": {"cpu": {"used": 5, "max": 9}}, "user": {"name": "bob"}}),
+            None,
+            &["limits.cpu.used", "limits.cpu.max", "user.name"],
+        );
+        // The key stays a token: the projection names it, `allow` does not.
+        assert_eq!(found, ["0 limits.<opaque>.used = 5"]);
+    }
+
+    #[test]
+    fn keys_under_a_star_are_tokens_and_tell_values_apart() {
+        let found = project(
+            "",
+            "allow = [\"limits.*.used\"]\n",
+            "x",
+            json!({"limits": {"u-17": {"used": 5}, "bob@example.com": {"used": 1}}}),
+            None,
+            &["limits.*.used"],
+        );
+        assert_eq!(
+            found,
+            ["0 limits.<email>.used = 1", "0 limits.<opaque>.used = 5"]
+        );
+    }
+
+    #[test]
+    fn objects_show_empty_and_a_category_object_is_one_token() {
+        let found = project(
+            categories::CONFIG,
+            "allow = [\"meta\"]\n[categories]\n\"buyer.address\" = \"name\"\n",
+            "x",
+            json!({"meta": {"a": 1}, "buyer": {"address": {"city": "C"}}}),
+            None,
+            &["meta", "buyer.address"],
+        );
+        assert_eq!(found, ["1 buyer.address = <name>", "0 meta = {hidden 1}"]);
+    }
+
+    #[test]
+    fn json_in_the_text_starts_with_its_root_and_every_payload_counts() {
+        let text = r#"order {"id":"o-1"} then {"id":"o-2"}"#;
+        let found = project(
+            "",
+            "allow = [\"body.id\"]\n",
+            text,
+            json!({}),
+            Some("body"),
+            &["body.id"],
+        );
+        assert_eq!(found, ["0 body.id = o-1", "0 body.id = o-2"]);
+        let extra =
+            "allow = [\"body.id\"]\n[[json_root]]\nservice = \"checkout\"\nroot = \"body\"\n";
+        let found = project("", extra, text, json!({}), None, &["body.id"]);
+        assert_eq!(found, ["0 body.id = o-1", "0 body.id = o-2"]);
+    }
+
+    #[test]
+    fn array_items_add_no_key() {
+        let found = project(
+            "",
+            "allow = [\"items[].sku\"]\n",
+            "x",
+            json!({"items": [{"sku": "a"}, {"sku": "b"}]}),
+            None,
+            &["items[].sku"],
+        );
+        assert_eq!(found, ["0 items.sku = a", "0 items.sku = b"]);
+    }
+
+    #[test]
+    fn rules_only_projects_nothing() {
+        let found = project(
+            "text = \"rules-only\"",
+            "allow = [\"version\"]\n",
+            "x",
+            json!({"version": "1.2"}),
+            None,
+            &["version"],
+        );
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn an_ambiguous_projection_is_not_counted() {
+        let found = project(
+            "",
+            "allow = [\"demo\"]\n",
+            "x",
+            json!({"demo.order.id": "flat", "demo": {"order": {"id": "nested"}}}),
+            None,
+            &["demo.order.id"],
+        );
+        // Only `allow` decides: `demo` is an object, shown empty.
+        assert!(found.is_empty());
     }
 }
