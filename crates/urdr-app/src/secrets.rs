@@ -427,6 +427,42 @@ pub fn remove_target(catalog: &Catalog, address: Address<'_>, what: &str) -> Tar
     }
 }
 
+/// For `urd secret remove`, the target unless another configured owner
+/// reads the same variable under another name: `--credentials
+/// team_graylog` gives the key of `team-graylog`, `--own team_qa` the key
+/// of source `team-qa`. A key no one configured reads, an orphan, goes.
+pub fn removable(catalog: &Catalog, address: Address<'_>, what: &str) -> Result<Target, String> {
+    let target = remove_target(catalog, address, what);
+    for (source, config) in &catalog.sources {
+        let reads = taken(&prefix(source, config), auth(config))
+            .iter()
+            .any(|(_, name)| *name == target.name);
+        if !reads {
+            continue;
+        }
+        let other = match (address, credentials(config)) {
+            (Address::Credentials(set), Some(owner)) if owner != set => {
+                Some(format!("credentials {owner}"))
+            }
+            (Address::Own(name) | Address::Source(name), None) if source.as_str() != name => {
+                Some(format!("source {source}"))
+            }
+            _ => None,
+        };
+        if let Some(other) = other {
+            return Err(format!(
+                "{} is read by {other}, not by {}; remove it by that name",
+                target.name,
+                match address {
+                    Address::Credentials(set) => format!("credentials {set}"),
+                    Address::Own(name) | Address::Source(name) => format!("source {name}"),
+                }
+            ));
+        }
+    }
+    Ok(target)
+}
+
 /// The sources that name `set`, in name order.
 fn users(catalog: &Catalog, set: &str) -> Vec<String> {
     catalog

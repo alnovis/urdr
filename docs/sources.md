@@ -279,14 +279,24 @@ same two forms, and `--own` addresses a source's own secret
 before it moved to one. `urd secret list` shows a secret of a set once,
 with the sources that read it.
 
-Moving sources to a set, without a moment of missing credentials:
+Moving sources to a set without a moment of missing credentials: a set is
+known by the sources that name it, and a source that names it reads only
+its secrets from then on, so the set gets its secrets through a source of
+its own first:
 
-1. `urd secret set --credentials team-graylog user` (and the password),
-   after adding `credentials = "team-graylog"` to one source or the
-   preset, since a set is known by the sources that name it;
-2. name the set on the other sources;
-3. `urd sources --check` each of them;
-4. `urd secret remove --own qa user` and so on for every old secret.
+1. add a temporary source, a copy of one that works with
+   `credentials = "team-graylog"` added (`[source.team-graylog-setup]`);
+   the working sources still read their own secrets;
+2. `urd secret set --credentials team-graylog user`, and the password;
+3. `urd sources team-graylog-setup --check`;
+4. name the set on the working sources, or in their preset, and remove
+   the temporary source;
+5. `urd sources --check`;
+6. `urd secret remove --own qa user`, and so on for every old secret.
+
+`remove` refuses a key another configured name reads: `--credentials
+team_graylog` would give the key of `team-graylog`, and `--own team_qa`
+that of source `team-qa`. A key no configured source reads goes.
 
 A key store that cannot be opened -- no Secret Service session on a headless
 host, or `URDR_KEY_STORE=off` -- is skipped, and `urd sources` and `urd

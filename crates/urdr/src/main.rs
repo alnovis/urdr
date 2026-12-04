@@ -384,19 +384,21 @@ fn secret(dir: Option<&Path>, command: &SecretCommand) -> ExitCode {
                     (_, true) => secrets::Address::Own(name),
                     _ => secrets::Address::Source(name),
                 };
-                let target = secrets::remove_target(&catalog, address, what.as_str());
-                let name = target.name.clone();
-                let shared = target
-                    .shared()
-                    .map_or(String::new(), |shared| format!(" ({shared})"));
-                let done = match secrets.store().delete(name.as_str()) {
-                    Ok(true) => Ok(format!("{name} is removed from the key store{shared}")),
-                    Ok(false) => Err(format!("the key store holds no {name}{shared}")),
-                    Err(e) => Err(format!(
-                        "the key store did not remove {name} ({})",
-                        e.reason()
-                    )),
-                };
+                let name = secrets::remove_target(&catalog, address, what.as_str()).name;
+                let done =
+                    secrets::removable(&catalog, address, what.as_str()).and_then(|target| {
+                        let shared = target
+                            .shared()
+                            .map_or(String::new(), |shared| format!(" ({shared})"));
+                        match secrets.store().delete(name.as_str()) {
+                            Ok(true) => Ok(format!("{name} is removed from the key store{shared}")),
+                            Ok(false) => Err(format!("the key store holds no {name}{shared}")),
+                            Err(e) => Err(format!(
+                                "the key store did not remove {name} ({})",
+                                e.reason()
+                            )),
+                        }
+                    });
                 (("remove", name), done)
             }
         };
