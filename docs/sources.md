@@ -507,14 +507,17 @@ below whole, and a table with both forms, or `text = false`, is refused.
 a fetch selects by must be declared with a search the source can send
 (`{ field }` needs `query = "lucene"` and `{query}` in the request,
 `{ text = true }` a `lucene` or `logql` query with `{query}`); a path of
-`allow`, `[categories]`, `service_values` or a rule's `fields.<group>`
-must name a declared field whole, without `*` or `[]`, or JSON in the text
-under a root; a path that would name both is refused. A file source has
-no `[fields]`.
+`allow`, `[categories]` or `service_values` must name a declared field
+whole, without `*` or `[]`, or JSON in the text under a root, and a path
+that would name both is refused; a rule's `fields.<group>` names a
+declared field or JSON under the rule's own `root` (profiles.md,
+"Logical field names"). A file source has no `[fields]`.
 
 This version checks logical names but does not apply them to a fetch
-yet: `timeline` refuses a profile with `field_names = "logical"` instead
-of searching by the collector's names.
+yet: `timeline` and the data probe of `urd sources --check --profile`
+refuse a profile with `field_names = "logical"` instead of searching by
+the collector's names; the connection check without a profile runs as
+before.
 
 #### Notices
 

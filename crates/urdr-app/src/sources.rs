@@ -68,14 +68,18 @@ pub async fn sources(
     };
     let profile = match &probe {
         Probe::Data { profile } => {
-            Some(
-                catalog
-                    .profiles
-                    .get(*profile)
-                    .ok_or_else(|| AppError::UnknownProfile {
-                        known: catalog.profiles.keys().cloned().collect(),
-                    })?,
-            )
+            let (name, profile) = catalog.profiles.get_key_value(*profile).ok_or_else(|| {
+                AppError::UnknownProfile {
+                    known: catalog.profiles.keys().cloned().collect(),
+                }
+            })?;
+            // Its search would go out under the collector's names.
+            if profile.field_names.is_some() {
+                return Err(AppError::LogicalNotApplied {
+                    profile: name.clone(),
+                });
+            }
+            Some(profile)
         }
         _ => None,
     };

@@ -162,10 +162,18 @@ fn a_path_read_or_shown_is_a_declared_field_whole_or_json_in_the_text() {
 
 #[test]
 fn a_rule_keeps_its_root_and_a_path_naming_both_trees_is_refused() {
-    // Another rule's root is not this rule's: payload.id is no JSON here.
+    // Another rule's root is not this rule's, nor is a [[json_root]]: the
+    // engine reads a group only under the rule's own root.
     one(
         &problems("{ field = \"k8s.pod.name\" }", "{ field = \"payload.id\" }"),
         "rule 1 fields.pod 'payload.id': not a logical field",
+    );
+    one(
+        &problems(
+            "{ field = \"k8s.pod.name\" }",
+            "{ field = \"body.status\" }",
+        ),
+        "rule 1 fields.pod 'body.status': not a logical field",
     );
     // A logical field whose first name is a root names both trees.
     let email = "\"user.email\" = { read = \"email\" }";

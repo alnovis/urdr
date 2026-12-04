@@ -355,6 +355,38 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
     });
 }
 
+#[test]
+fn a_data_probe_refuses_a_profile_with_logical_field_names() {
+    run(async {
+        let logical = PROFILE.replacen("key = ", "field_names = \"logical\"\nkey = ", 1);
+        let catalog = Catalog::with_presets(
+            "",
+            &http_source(9, ""),
+            &[("orders", &logical)],
+            &urdr_app::presets(),
+        )
+        .unwrap();
+        // Refused before any request: nothing listens on port 9.
+        let refused = sources(
+            &catalog,
+            Some("remote"),
+            Probe::Data { profile: "orders" },
+            &none(),
+        )
+        .await
+        .err()
+        .unwrap()
+        .text();
+        assert!(
+            refused
+                .as_str()
+                .starts_with("profile orders uses field_names = \"logical\""),
+            "{}",
+            refused.as_str()
+        );
+    });
+}
+
 /// A key store holding one value for every name it is asked about.
 struct Holding(&'static str);
 

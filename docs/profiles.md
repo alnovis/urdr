@@ -235,15 +235,18 @@ profile names the collector's fields, as before. With it:
 
 - a field in `search`, `row.filter_search` or `expand` is always a logical
   field, and the source must declare a search it can send;
-- a path in `allow`, `[categories]`, `service_values` or a rule's
-  `fields.<group>` names a declared field whole, without `*` or `[]`, or
-  JSON in the text under a root, where `*` and `[]` keep their meaning; a
-  rule's own `root` keeps naming the JSON of its text, and a path that
-  would name both a declared field and JSON under a root is refused.
+- a path in `allow`, `[categories]` or `service_values` names a declared
+  field whole, without `*` or `[]`, or JSON in the text under a root of
+  `[[json_root]]` or of a rule, where `*` and `[]` keep their meaning; a
+  path that would name both is refused;
+- a rule's `fields.<group>` names a declared field whole, or JSON under
+  the rule's own `root`: the engine reads a group under that root only,
+  never under a `[[json_root]]`.
 
 `urd profile check --source <name>` checks these against one source
 before any request. This version checks logical names but does not apply
-them to a fetch yet: `timeline` refuses such a profile.
+them to a fetch yet: `timeline` and the data probe of `urd sources
+--check --profile` refuse such a profile.
 
 ## Service values
 

@@ -41,17 +41,13 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
     for (at, field) in selected {
         searched(http, name, &at, field, &mut problems);
     }
-    // The paths read and shown: a declared field, or JSON in the text. A
-    // rule's group sees the roots of [[json_root]] and its own; the paths
-    // of the whole profile see every root.
-    let json_roots: BTreeSet<&str> = profile
+    // The paths read and shown: a declared field, or JSON in the text. The
+    // sanitizer's paths see every root; a rule's group only the rule's own,
+    // the one the engine reads it under.
+    let roots: BTreeSet<&str> = profile
         .json_roots
         .iter()
         .map(|json_root| json_root.root.as_str())
-        .collect();
-    let roots: BTreeSet<&str> = json_roots
-        .iter()
-        .copied()
         .chain(profile.rules.iter().filter_map(|rule| rule.root.as_deref()))
         .collect();
     let mut read = |at: &str, path: &Path, roots: &BTreeSet<&str>| {
@@ -82,7 +78,7 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
             read(
                 &format!("rule {} fields.{group}", i + 1),
                 &value.field,
-                &json_roots,
+                &BTreeSet::new(),
             );
         }
     }
