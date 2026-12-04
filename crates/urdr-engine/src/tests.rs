@@ -1110,13 +1110,13 @@ fn traced(mut message: Message, trace: &str) -> Message {
 fn expansion_values_come_from_row_messages_and_must_match() {
     let profile = expand_profile("create = \"origin\"");
     let engine = Engine::new(&profile, "1042").unwrap();
-    let expansion = engine.expansion(vec![
+    let expansion = engine.expansion(&identify(vec![
         traced(order("01", Some("7"), "418"), "aaaa"),
         traced(order("02", Some("8"), "419"), "bbbb"),
         traced(message("03", "ledger-etl", "Stored receipt 418"), "XYZ!"),
         // In no row: its value is not taken.
         traced(message("04", "payment", "Charged"), "cccc"),
-    ]);
+    ]));
     assert_eq!(
         expansion,
         Expansion {
@@ -1124,6 +1124,53 @@ fn expansion_values_come_from_row_messages_and_must_match() {
             skipped: 1,
         }
     );
+}
+
+#[test]
+fn expansion_takes_the_order_it_is_given() {
+    // The first of two deduplications at one time fills the row's till;
+    // the other then names another till and stays out of the row, and so
+    // does its trace.
+    let profile = expand_profile("create = \"origin\"");
+    let engine = Engine::new(&profile, "1042").unwrap();
+    let deduplicated = |till: &str, trace: &str, pad: usize| {
+        let text = format!("order is deduplicated: 1042_{till}_418");
+        let mut m = traced(message("02", "dedup-worker", &text), trace);
+        m.fields.insert("pad".into(), pad.into());
+        m
+    };
+    // The order identify gives, with the ids of messages that still have
+    // a field the engine never reads, as a logical profile's records
+    // keep the ids of what the source returned.
+    let given = |pad: usize| {
+        let mut sorted = identify(vec![
+            order("01", None, "418"),
+            deduplicated("7", "aaaa", pad),
+            deduplicated("8", "bbbb", pad),
+        ]);
+        let seven_first = sorted[1].1.text.contains("_7_");
+        for (_, m) in &mut sorted {
+            m.fields.remove("pad");
+        }
+        (seven_first, sorted)
+    };
+    let found = |seven_first: bool| {
+        (0..64)
+            .map(given)
+            .find(|(first, _)| *first == seven_first)
+            .map(|(_, sorted)| sorted)
+            .expect("a pad within 64 values puts either till first")
+    };
+    let (seven, eight) = (found(true), found(false));
+    // The same messages, ordered only by the ids they came with.
+    let messages = |sorted: &[(InternalId, Message)]| {
+        let mut m: Vec<Message> = sorted.iter().map(|(_, m)| m.clone()).collect();
+        m.sort_by(|a, b| a.text.cmp(&b.text));
+        m
+    };
+    assert_eq!(messages(&seven), messages(&eight));
+    assert_eq!(engine.expansion(&seven).values, ["aaaa"]);
+    assert_eq!(engine.expansion(&eight).values, ["bbbb"]);
 }
 
 #[test]

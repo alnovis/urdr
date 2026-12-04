@@ -77,6 +77,9 @@ expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
 - Values are taken only from the messages of rows after a first pass of the
   engine (origins, events, mentions; not unattached events), read as a
   field search reads them, deduplicated, and each must match `match` whole.
+  The first pass gets the messages in the order and with the internal ids
+  the final one gets: at equal times the order decides which events join
+  a row, and so which values are taken.
   They come from log data and go into a query, so this regex does for them
   what the `key` regex does for keys; a value that fails is skipped and
   counted.

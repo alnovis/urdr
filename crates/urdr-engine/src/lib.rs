@@ -230,11 +230,13 @@ impl<'p> Engine<'p> {
 
     /// The values to expand by: the expansion field of the messages the
     /// rows hold, each matching `match` whole (sources.md, "Expansion").
-    pub fn expansion(&self, messages: Vec<Message>) -> Expansion {
+    /// Messages as for `run_sorted`, in the order and with the ids the
+    /// final pass gets: at equal times the order decides which events
+    /// join a row.
+    pub fn expansion(&self, sorted: &[(InternalId, Message)]) -> Expansion {
         let Some((field, _)) = &self.expand else {
             return Expansion::default();
         };
-        let sorted = identify(messages);
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();

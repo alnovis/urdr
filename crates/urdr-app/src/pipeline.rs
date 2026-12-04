@@ -45,6 +45,17 @@ pub(crate) struct Record {
     pub dropped: usize,
 }
 
+/// Records in the order of `identify`, by the ids they carry: whole, so
+/// what a record holds beside its message stays with it.
+pub(crate) fn sort(records: &mut [Record]) {
+    records.sort_by_key(|r| urdr_model::id::order(r.id, &r.message));
+}
+
+/// The pairs the engine takes, from sorted records.
+pub(crate) fn pairs(records: &[Record]) -> Vec<(InternalId, Message)> {
+    records.iter().map(|r| (r.id, r.message.clone())).collect()
+}
+
 /// The records of a fetch and what the header says of it.
 #[derive(Debug, Default)]
 pub(crate) struct Page {

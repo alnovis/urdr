@@ -34,7 +34,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term};
 use crate::audit::{Audit, Field};
 use crate::cache::{self, Cache, Handle, MAX_BYTES, MAX_HANDLES};
 use crate::error::AppError;
-use crate::pipeline::{Page, Prepared, Record, Terms, join_notices};
+use crate::pipeline::{self, Page, Prepared, Record, Terms, join_notices};
 use crate::row_links::row_links;
 use crate::secrets::Secrets;
 use crate::service_values::service_values;
@@ -1021,10 +1021,11 @@ impl App {
             .get(name.as_str())
             .expect("the profile was looked up before the fetch");
         // Every record keeps the id the fetch gave it.
+        let mut records = records;
+        pipeline::sort(&mut records);
         let not_carried: usize = records.iter().map(|r| r.dropped).sum();
-        let mut sorted: Vec<(InternalId, Message)> =
+        let sorted: Vec<(InternalId, Message)> =
             records.into_iter().map(|r| (r.id, r.message)).collect();
-        urdr_model::id::sort(&mut sorted);
         let expanded: Vec<bool> = sorted
             .iter()
             .map(|(id, _)| first.as_ref().is_some_and(|ids| !ids.contains(id)))
@@ -1747,14 +1748,17 @@ async fn expand_fetch(
 ) -> Result<(Page, Option<HashSet<InternalId>>, Expanded), AppError> {
     let expansion = {
         let (shared, name, key) = (Arc::clone(shared), profile_name.clone(), key.to_string());
-        let messages: Vec<Message> = first.records.iter().map(|r| r.message.clone()).collect();
+        // In the order the final pass sorts them.
+        let mut records = first.records.clone();
+        pipeline::sort(&mut records);
+        let sorted = pipeline::pairs(&records);
         tokio::task::spawn_blocking(move || {
             let profile = shared
                 .catalog
                 .profiles
                 .get(name.as_str())
                 .expect("the profile was looked up before the fetch");
-            engine(profile, &key, filter.as_ref()).map(|engine| engine.expansion(messages))
+            engine(profile, &key, filter.as_ref()).map(|engine| engine.expansion(&sorted))
         })
         .await
         .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))

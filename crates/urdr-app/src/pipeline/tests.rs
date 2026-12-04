@@ -232,6 +232,61 @@ fn a_record_keeps_the_id_of_what_the_source_returned() {
 }
 
 #[test]
+fn records_sort_by_the_ids_of_what_the_source_returned() {
+    let catalog = catalog(&profile("app.name", true));
+    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let local = [field("app.name", "order-api")];
+    // Two messages at one time; `pad`, declared nowhere, changes their
+    // order by the content returned, not by the content kept.
+    let returned_at = |pad: usize| {
+        let pod = |name: &str| {
+            returned(&format!(
+                r#"{{"application": "order-api", "kubernetes_pod_name": "{name}", "pad": {pad}}}"#
+            ))
+        };
+        vec![pod("pod-1"), pod("pod-2")]
+    };
+    // The pods in the order identify gives the messages kept, and the
+    // messages returned.
+    let kept_order = |pad: usize| {
+        let kept = terms.keep(returned_at(pad), None, &local, &mut Scope::default());
+        let messages = kept.records.into_iter().map(|r| r.message).collect();
+        pods(&urdr_model::id::identify(messages), "k8s.pod.name")
+    };
+    let raw_order = |pad: usize| {
+        pods(
+            &urdr_model::id::identify(returned_at(pad)),
+            "kubernetes_pod_name",
+        )
+    };
+    let pad = (0..64)
+        .find(|&pad| raw_order(pad) != kept_order(pad))
+        .expect("a pad within 64 values orders the returned messages otherwise");
+    let returned = returned_at(pad);
+    let mut kept = terms
+        .keep(returned.clone(), None, &local, &mut Scope::default())
+        .records;
+    assert!(kept.iter().all(|r| !r.message.fields.contains_key("pad")));
+    sort(&mut kept);
+    let sorted = pairs(&kept);
+    let raw = urdr_model::id::identify(returned);
+    assert_eq!(
+        sorted.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        raw.iter().map(|(id, _)| *id).collect::<Vec<_>>()
+    );
+    assert_eq!(pods(&sorted, "k8s.pod.name"), raw_order(pad));
+    assert_ne!(pods(&sorted, "k8s.pod.name"), kept_order(pad));
+}
+
+/// The pods of `messages` in their order, from the field `field`.
+fn pods(messages: &[(InternalId, Message)], field: &str) -> Vec<String> {
+    messages
+        .iter()
+        .map(|(_, m)| m.fields[field].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
 fn a_copy_left_out_by_one_batch_does_not_move_the_id_another_keeps() {
     let catalog = catalog(&profile("app.name", true));
     let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();

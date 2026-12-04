@@ -109,7 +109,12 @@ pub fn identify(messages: Vec<Message>) -> Vec<(InternalId, Message)> {
 
 /// The order of `identify`: by time, then by id.
 pub fn sort(identified: &mut [(InternalId, Message)]) {
-    identified.sort_by(|(a, ma), (b, mb)| ma.time.cmp(&mb.time).then(a.cmp(b)));
+    identified.sort_by_key(|(id, message)| order(*id, message));
+}
+
+/// The key of that order, for anything that carries a message with its id.
+pub fn order(id: InternalId, message: &Message) -> (jiff::Timestamp, InternalId) {
+    (message.time, id)
 }
 
 /// Time in UTC nanoseconds, service, level, text and fields, each length-
