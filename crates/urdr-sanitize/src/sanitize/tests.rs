@@ -632,6 +632,21 @@ mod logical {
     }
 
     #[test]
+    fn the_collectors_keys_are_normalized_as_the_walk_normalizes_them() {
+        // A read the config would refuse, given directly: a fullwidth
+        // letter the walk of the record turns into "meta".
+        let (_, safe) = sanitize(
+            "[categories]\n\"meta.operator\" = \"opaque\"\n",
+            "allow = [\"staff.on_duty\"]\n",
+            &[("staff.on_duty", "\u{ff4d}eta.operator")],
+            json!({"\u{ff4d}eta": {"operator": "Ivan Petrov"}}),
+            &["staff.on_duty"],
+        );
+        assert_eq!(show(&first(&safe)), "<opaque>");
+        assert_eq!(safe.projected[0].node, first(&safe));
+    }
+
+    #[test]
     fn a_part_of_a_protected_tree_is_not_carried() {
         let (card, counts) = shown(
             "[categories]\n\"payment\" = \"opaque\"\n",

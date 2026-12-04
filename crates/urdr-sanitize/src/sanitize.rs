@@ -491,7 +491,10 @@ impl<'a> Sanitizer<'a> {
     fn policy(&self, keys: &[String]) -> Policy {
         let mut states = self.start();
         for (i, key) in keys.iter().enumerate() {
-            states = self.matcher().key(&states, &[key.as_str()], key).states;
+            // Each key as the walk of the record gets it, normalized.
+            let key = NormText::new(key);
+            let key = key.as_str();
+            states = self.matcher().key(&states, &[key], key).states;
             let category = states.iter().find_map(|s| match &self.targets[s.path()] {
                 Target::Category(c) if self.complete(s) => Some(c.clone()),
                 _ => None,
