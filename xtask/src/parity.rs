@@ -427,7 +427,8 @@ fn baseline(dir: &Path, name: &str, ours: &Value, hide: bool) -> Result<Verdict,
 }
 
 /// Every output of a run as its fixture's baseline, written only after the
-/// whole run passed, so that a failed `--bless` leaves the old baseline.
+/// whole run passed: a run that fails its checks leaves every baseline as
+/// it was. A write that fails here may leave some baselines updated.
 fn bless(dir: &Path, outputs: &[(String, Value)]) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     for (name, ours) in outputs {
