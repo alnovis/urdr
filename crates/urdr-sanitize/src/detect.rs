@@ -42,31 +42,28 @@ pub const SECRET_HEADERS: &[&str] = &["authorization", "cookie", "setcookie"];
 /// Key names whose values are a person's, in text and in trees: values with
 /// no form a detector could see. Names are compared lower-cased, without
 /// `_` and `-`. These match whole: as part of a longer name they mean
-/// something else (`ipAddress`, `systemOperator`). Bare `name` and `user`
-/// are left out, being as often a product or an organization.
-/// `person_keys` in config.toml adds more.
-pub const PERSON_KEYS: &[&str] = &["operator", "cashier", "address", "buyer"];
+/// something else (`ipAddress`). Bare `name` and `user` are left out, being
+/// as often a product or an organization. Keys whose meaning depends on the
+/// system (a role that may hold a login or a code) belong in `person_keys`
+/// of config.toml.
+pub const PERSON_KEYS: &[&str] = &["address"];
 
 /// Endings of key names whose values are a person's: unambiguous at the end
-/// of a longer name (`operatorInn`, `customerLastName`, `deliveryAddress`).
-/// `inn` also hides an organization's id (`userInn`): hiding too much, not a
-/// leak. `person_key_endings` in config.toml adds more.
+/// of a longer name (`customerLastName`, `deliveryAddress`). Names of a
+/// person by role (`payerName`) say whose name it is. National ids and
+/// other endings of one domain belong in `person_key_endings` of
+/// config.toml.
 pub const PERSON_KEY_ENDINGS: &[&str] = &[
-    "inn",
-    "snils",
     "passport",
     "passportnumber",
-    "documentdata",
     "citizenship",
     "lastname",
     "firstname",
     "middlename",
     "fullname",
     "surname",
-    "patronymic",
     "givenname",
     "familyname",
-    "fio",
     "birthdate",
     "dateofbirth",
     "birthday",
@@ -297,7 +294,7 @@ impl Detectors {
     }
 
     /// A whole key from the list, or an ending at the end of any word of the
-    /// key, so `operatorInnToTransfer` is caught by `inn`.
+    /// key, so `customerLastNameOld` is caught by `lastname`.
     fn person_name(&self, key: &str) -> bool {
         self.person_keys.contains(&normal_key(key))
             || word_prefixes(key)
@@ -1013,8 +1010,9 @@ fn normal_key(key: &str) -> String {
 }
 
 /// The normal key up to the end of each of its words, the whole key last;
-/// words are parted by `_`, `-` and camel case: `operatorInnToTransfer`
-/// gives `operator`, `operatorinn`, `operatorinnto`, `operatorinntotransfer`.
+/// words are parted by `_`, `-` and camel case: `customerLastNameOld`
+/// gives `customer`, `customerlast`, `customerlastname`,
+/// `customerlastnameold`.
 fn word_prefixes(key: &str) -> Vec<String> {
     let chars: Vec<char> = key.chars().collect();
     let mut out = Vec::new();

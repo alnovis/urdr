@@ -205,10 +205,10 @@ mod categories {
     #[test]
     fn a_person_key_takes_its_value_even_on_an_allowed_path() {
         let (out, _) = fields(
-            "allow = [\"doc.operatorInn\", \"doc.cashierName\", \"doc.kind\", \"doc.address\"]\n",
+            "allow = [\"doc.passportNumber\", \"doc.cashierName\", \"doc.kind\", \"doc.address\"]\n",
             json!({"doc": {
-                "operatorInn": "500100732259",
-                "cashierName": "Ivan Petrov",
+                "passportNumber": "AB1234567",
+                "cashierName": "Ada Lovelace",
                 "kind": "SALE",
                 "address": {"city": "x"}
             }}),
@@ -216,7 +216,7 @@ mod categories {
         // An object under a person key is no scalar: the allow-list rules it.
         assert_eq!(
             out,
-            "{doc: {address: {hidden 1}, cashierName: <person>, kind: SALE, operatorInn: <person>}}"
+            "{doc: {address: {hidden 1}, cashierName: <person>, kind: SALE, passportNumber: <person>}}"
         );
     }
 

@@ -18,6 +18,22 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   `urd profile check` refuses paths output would not print by name and
   warns when the section or the fields cannot appear.
 
+### Changed
+
+- The built-in personal key names keep only those that name personal
+  data in any system: names (by role too, such as `payerName`), dates of
+  birth, passports, citizenship and addresses. Keys whose meaning depends
+  on the system are no longer built in: whole keys `operator`, `cashier`
+  and `buyer`, and endings `inn`, `snils`, `fio`, `patronymic` and
+  `documentdata`. Without config their values are no longer tokens. To
+  keep them hidden, add to `config.toml` before updating (into the lists
+  already there, if any):
+
+  ```toml
+  person_keys = ["operator", "cashier", "buyer"]
+  person_key_endings = ["inn", "snils", "fio", "patronymic", "documentdata"]
+  ```
+
 ### Fixed
 
 - A field path of a rule (`fields.<group> = { field }`) no longer reads
@@ -63,7 +79,7 @@ The MCP server, HTTP sources, secrets and revealing.
   `messages`, `message` and `reveal`, with handles, numbers and tokens kept
   in memory, hints in the prompt's own syntax, a sensitive key typed once,
   and Ctrl-C that cancels a fetch and ends nothing else.
-- Values after personal key names (`operatorInn`, `customerLastName`) become
+- Values after personal key names (`customerLastName`, `billingAddress`) become
   `person` tokens; `person_keys` and `person_key_endings` in `config.toml`
   add names. Dumps of 16 bytes or more as hex pairs become `opaque`, and
   bytes written as `\320\234` or `\xd0\x9c` are decoded before detection.

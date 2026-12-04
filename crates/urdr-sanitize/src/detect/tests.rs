@@ -124,50 +124,43 @@ mod categories {
         // Quoted: the whole name, words and all; the canonical form is
         // lower case with single spaces.
         assert_eq!(
-            plain(r#"operator: "Ivan  Petrov" kind: "SALE""#),
+            plain(r#"fullName: "Ada  Lovelace" kind: "SALE""#),
             format!(
-                r#"operator: "{}" kind: "SALE""#,
-                token("person", "ivan petrov")
+                r#"fullName: "{}" kind: "SALE""#,
+                token("person", "ada lovelace")
             )
         );
-        // By ending: compound names, the main form in real logs.
+        // By ending: compound names, the main form in logs.
         assert_eq!(
-            plain(r#"{"customerLastName": "Petrova", "operatorInn": "500100732259"}"#),
+            plain(r#"{"customerLastName": "Lovelace", "passportNumber": "AB1234567"}"#),
             format!(
-                r#"{{"customerLastName": "{}", "operatorInn": "{}"}}"#,
-                token("person", "petrova"),
-                token("person", "500100732259")
+                r#"{{"customerLastName": "{}", "passportNumber": "{}"}}"#,
+                token("person", "lovelace"),
+                token("person", "ab1234567")
             )
         );
         // Unquoted: to a separator or the next key, all words of the name.
         assert_eq!(
-            plain("cashier=Sidorov Ivan shift=5"),
-            format!("cashier={} shift=5", token("person", "sidorov ivan"))
+            plain("payerName=Lovelace Ada shift=5"),
+            format!("payerName={} shift=5", token("person", "lovelace ada"))
         );
         assert_eq!(
-            plain("headPerson: Petrov Ivan Ilyich, kpp: 7"),
-            format!(
-                "headPerson: {}, kpp: 7",
-                token("person", "petrov ivan ilyich")
-            )
+            plain("headPerson: Byron Ada King, dept: 7"),
+            format!("headPerson: {}, dept: 7", token("person", "byron ada king"))
         );
         // An ending counts at the end of any word of the key.
         assert_eq!(
-            plain(r#"operatorInnToTransfer: "500100732259""#),
-            format!(
-                r#"operatorInnToTransfer: "{}""#,
-                token("person", "500100732259")
-            )
+            plain(r#"customerLastNameOld: "Byron""#),
+            format!(r#"customerLastNameOld: "{}""#, token("person", "byron"))
         );
         let d = detectors("");
-        assert!(d.is_person_key("operator_inn_to_transfer"));
-        assert!(d.is_person_key("buyerINNCode"));
-        assert!(!d.is_person_key("innerValue"));
+        assert!(d.is_person_key("customer_last_name_old"));
+        assert!(d.is_person_key("billingAddressLine"));
         assert!(!d.is_person_key("pinnedAt"));
-        // Whole only: these mean something else inside a longer name.
+        // Whole only: inside a longer name it means something else.
         assert_eq!(
-            plain(r#"ipAddress: "lab" operatorMessage: "2" buyerId: "7""#),
-            r#"ipAddress: "lab" operatorMessage: "2" buyerId: "7""#
+            plain(r#"ipAddress: "lab" addressBook: "2""#),
+            r#"ipAddress: "lab" addressBook: "2""#
         );
         // Bare `name` and `user` are no person keys; unset values stay.
         assert_eq!(
@@ -189,11 +182,32 @@ mod categories {
         assert!(more.is_person_key("buyerNickname"));
         assert!(!more.is_person_key("mainCourierName"));
         let off = detectors("disable = [\"person\"]");
+        assert_eq!(out(&off, r#"fullName: "Ada""#, None), r#"fullName: "Ada""#);
+        assert!(!off.is_person_key("fullName"));
+    }
+
+    #[test]
+    fn keys_of_one_domain_come_from_config() {
+        const DOMAIN: &str = "person_keys = [\"operator\", \"cashier\"]\n\
+                              person_key_endings = [\"inn\"]";
+        let text =
+            r#"operator: "Ada Byron" cashier=Ada Lovelace operatorInnToTransfer: "500100732259""#;
+        // Without config: a role may hold a login, an id is a number.
+        assert_eq!(out(&detectors(""), text, None), text);
         assert_eq!(
-            out(&off, r#"operator: "Ivan""#, None),
-            r#"operator: "Ivan""#
+            out(&detectors(DOMAIN), text, None),
+            format!(
+                r#"operator: "{}" cashier={} operatorInnToTransfer: "{}""#,
+                token("person", "ada byron"),
+                token("person", "ada lovelace"),
+                token("person", "500100732259")
+            )
         );
-        assert!(!off.is_person_key("operator"));
+        let d = detectors(DOMAIN);
+        assert!(d.is_person_key("buyerINNCode"));
+        assert!(!d.is_person_key("innerValue"));
+        // Whole keys stay whole.
+        assert!(!d.is_person_key("operatorMessage"));
     }
 
     #[test]

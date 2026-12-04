@@ -3,7 +3,7 @@ use super::*;
 fn mapping(strip: Option<&str>) -> Mapping {
     Mapping {
         time: "timestamp".into(),
-        service: vec!["application".into(), "facility".into()],
+        service: vec!["service_name".into(), "source".into()],
         text: vec!["full_message".into(), "message".into()],
         level: "level".into(),
         strip_prefix: strip.map(str::to_string),
@@ -13,12 +13,12 @@ fn mapping(strip: Option<&str>) -> Mapping {
 #[test]
 fn save_raw_messages_become_normalized() {
     let document = json!({"format": 1, "key": "1042", "messages": [
-        {"timestamp": "2026-11-25T10:00:00.000Z", "application": "default-order-api",
+        {"timestamp": "2026-11-25T10:00:00.000Z", "service_name": "env-order-api",
          "message": "short", "full_message": "Order parsed", "level": 3, "till": 7},
-        {"timestamp": "2026-11-25T10:00:01.000Z", "facility": "ledger-etl",
+        {"timestamp": "2026-11-25T10:00:01.000Z", "source": "ledger-etl",
          "message": "stored", "level": "6"},
     ]});
-    let messages = convert(&document, &mapping(Some("default-"))).unwrap();
+    let messages = convert(&document, &mapping(Some("env-"))).unwrap();
     assert_eq!(messages[0].service, "order-api");
     assert_eq!(messages[0].text, "Order parsed");
     assert_eq!(messages[0].level, urdr_model::message::Level::Error);
@@ -31,7 +31,7 @@ fn save_raw_messages_become_normalized() {
 #[test]
 fn conversion_errors_carry_no_values() {
     let document = json!({"format": 1, "messages": [
-        {"timestamp": "PLANTED-TIME", "application": "a", "message": "PLANTED-TEXT"},
+        {"timestamp": "PLANTED-TIME", "service_name": "a", "message": "PLANTED-TEXT"},
     ]});
     let error = convert(&document, &mapping(None)).unwrap_err();
     assert_eq!(error, "message 1: timestamp not recognized");
@@ -110,26 +110,27 @@ fn divergence(path: &str, prototype: &str, urdr: &str) -> Divergence {
 
 #[test]
 fn prototype_columns_are_renamed_before_comparing() {
-    let mut theirs = json!({"rows": [{"cells": {"kkm-api": {"delay_ms": 95}, "other": null}}]});
-    let columns = BTreeMap::from([("kkm-api".to_string(), "kkm-api response".to_string())]);
+    let mut theirs = json!({"rows": [{"cells": {"pay-api": {"delay_ms": 95}, "other": null}}]});
+    let columns = BTreeMap::from([("pay-api".to_string(), "pay-api response".to_string())]);
     rename_columns(&mut theirs, &columns);
     assert_eq!(
         theirs["rows"][0]["cells"],
-        json!({"kkm-api response": {"delay_ms": 95}, "other": null})
+        json!({"pay-api response": {"delay_ms": 95}, "other": null})
     );
 }
 
 #[test]
 fn settings_parse_with_defaults() {
     let settings: Settings = toml::from_str(
-        "profile = \"fiscal.toml\"\nfixtures = \"fixtures\"\ndumps = \"out\"\n\
-         [mapping]\nlevel = \"app_level\"\n[columns]\n\"kkm-api\" = \"kkm-api response\"\n",
+        "profile = \"ported.toml\"\nfixtures = \"fixtures\"\ndumps = \"out\"\n\
+         [mapping]\nlevel = \"severity\"\n[columns]\n\"pay-api\" = \"pay-api response\"\n",
     )
     .unwrap();
     let mapping = Mapping::from(settings.mapping);
-    assert_eq!(mapping.level, "app_level");
-    assert_eq!(mapping.service, ["application", "facility", "source"]);
-    assert_eq!(settings.columns["kkm-api"], "kkm-api response");
+    assert_eq!(mapping.level, "severity");
+    assert_eq!(mapping.service, ["source"]);
+    assert_eq!(mapping.text, ["full_message", "message"]);
+    assert_eq!(settings.columns["pay-api"], "pay-api response");
     assert!(
         toml::from_str::<Settings>("profile = \"p\"\nfixtures = \"f\"\ndumps = \"d\"\nextra = 1\n")
             .is_err()

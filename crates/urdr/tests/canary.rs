@@ -90,6 +90,13 @@ fn catalog() -> PathBuf {
         std::fs::create_dir_all(dir.join("sources")).unwrap();
         std::fs::create_dir_all(dir.join("profiles")).unwrap();
         let fixture = root().join("fixtures/canary/fixture.jsonl");
+        // Keys of the fixture's domain, as a user's config adds them.
+        std::fs::write(
+            dir.join("config.toml"),
+            "person_keys = [\"operator\", \"cashier\", \"buyer\"]\n\
+             person_key_endings = [\"inn\", \"snils\", \"fio\", \"patronymic\", \"documentdata\"]\n",
+        )
+        .unwrap();
         std::fs::write(
             dir.join("sources/app.toml"),
             format!(

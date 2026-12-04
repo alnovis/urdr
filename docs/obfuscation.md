@@ -256,30 +256,37 @@ other categories (`postgres://u:p@host` holds something like an email):
   token too.
 - **Personal key names.** A name, a personal id or a birth date has no
   form a detector could see; only the key in front of it tells. A key,
-  lower-cased and without `_` and `-`, is personal when it is one of
-  `operator`, `cashier`, `address`, `buyer` (whole only: inside a longer
-  name they mean something else, `ipAddress`, `systemOperator`), or when
-  the key up to the end of one of its words (parted by `_`, `-` and camel
-  case) ends with `inn`, `snils`, `passport`, `passportnumber`, `documentdata`,
-  `citizenship`, `lastname`, `firstname`, `middlename`, `fullname`,
-  `surname`, `patronymic`, `givenname`, `familyname`, `fio`, `birthdate`,
-  `dateofbirth`, `birthday`, `customername`, `buyername`, `clientname`,
-  `personname`, `cashiername`, `operatorname`, `cardholdername`,
-  `holdername`, `payername`, `recipientname`, `person`, `postaladdress`,
-  `deliveryaddress`, `shippingaddress`, `billingaddress`, `homeaddress`,
-  `buyeraddress` or `street` (`operatorInn`, `customerLastName`,
-  `orderDeliveryAddress`, `operatorInnToTransfer`; not `innerValue`).
+  lower-cased and without `_` and `-`, is personal when it is `address`
+  (whole only: inside a longer name it means something else, `ipAddress`),
+  or when the key up to the end of one of its words (parted by `_`, `-`
+  and camel case) ends with one of the built-in endings, which name
+  personal data in any system:
+  - names: `firstname`, `lastname`, `middlename`, `surname`, `fullname`,
+    `givenname`, `familyname`, `personname`, `person`;
+  - names of a person by role, where the role says whose name it is:
+    `customername`, `clientname`, `payername`, `recipientname`,
+    `buyername`, `cashiername`, `operatorname`, `cardholdername`,
+    `holdername`;
+  - dates, documents and citizenship: `birthdate`, `dateofbirth`,
+    `birthday`, `passport`, `passportnumber`, `citizenship`;
+  - addresses: `postaladdress`, `homeaddress`, `deliveryaddress`,
+    `shippingaddress`, `billingaddress`, `buyeraddress`, `street`
+
+  (`customerLastName`, `orderDeliveryAddress`, `customerLastNameOld`).
   Bare `name` and `user` are not: they are as often a product or an
-  organization. `person_keys` and `person_key_endings` in `config.toml`
-  add more. A value in quotes is taken whole, so a name of several words
-  is one token; an unquoted one runs to `,`, `;`, `&`, the next
-  `key:` or `key=`, or the end of the line, so `headPerson: Petrov Ivan
-  Ilyich` goes whole too, and an unquoted address with commas goes only
-  up to its first comma. In a tree, a scalar under such a key is a
-  `person` token even on an allowed path, as with secret keys. The lists
-  come from real logs and err toward hiding: `userInn` is often an
-  organization's id, and goes too. The category is `contact`: `urd
-  reveal` shows it without `--credential`.
+  organization. Keys whose meaning depends on the system go in
+  `config.toml`: `person_keys` for whole keys, such as a role that in one
+  system holds a person's name and in another a login (`operator`);
+  `person_key_endings` for endings, such as a national id (`ssn` then
+  also hides `payerSsnToCheck`). A value in quotes is
+  taken whole, so a name of several words is one token; an unquoted one
+  runs to `,`, `;`, `&`, the next `key:` or `key=`, or the end of the line,
+  so `headPerson: Byron Ada King` goes whole too, and an unquoted address
+  with commas goes only up to its first comma. In a tree, a scalar under
+  such a key is a `person` token even on an allowed path, as with secret
+  keys. A match that is no person's (`billingAddress` of a company) costs
+  readability only. The category is `contact`: `urd reveal` shows it
+  without `--credential`.
 - **Unset values** are no secrets: a whole value of `null`, `none`,
   `undefined`, `nil`, the empty string, `<redacted>`, or only `*`, `x` or
   U+2022, in any case, stays as it is. Tokens for them would only join every
@@ -304,10 +311,12 @@ other categories (`postgres://u:p@host` holds something like an email):
   (base64, base64url, hex, alphanumeric, 20 to 64 characters) and of
   secrets in the shapes they come in (vendor prefixes such as `sk_live_`
   and `ghp_`, an AWS key id, a word joined to a random part), at most 1 in
-  10 000 may pass as a name; measured, at most 5 in 100 000, and the
-  Kubernetes form adds none of them. A random identifier that carries no
-  secret, such as a Kubernetes pod suffix, may pass and is readable then.
-  On the QA sample `thread_name` went from 1463 opaque tokens to 427.
+  10 000 may pass as a name; measured, at most 5 in 100 000. The
+  Kubernetes form is a narrow rule for the names of one public platform;
+  on the same test, 200 000 strings of each shape, it let none more pass:
+  a measurement on that sample, not a proof. A random identifier that
+  carries no secret, such as a Kubernetes pod suffix, may pass and is
+  readable then.
 - **Hex dumps.** A dump of bytes as hex pairs apart, 16 bytes or more
   (`Data: 05 00 8C ...`), goes whole as `opaque`: it often repeats a
   document byte by byte, a name included, and no detector can see inside.

@@ -69,9 +69,7 @@ impl From<MappingSettings> for Mapping {
         let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
         Self {
             time: m.time.unwrap_or_else(|| "timestamp".into()),
-            service: m
-                .service
-                .unwrap_or_else(|| strings(&["application", "facility", "source"])),
+            service: m.service.unwrap_or_else(|| strings(&["source"])),
             text: m
                 .text
                 .unwrap_or_else(|| strings(&["full_message", "message"])),

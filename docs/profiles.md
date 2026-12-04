@@ -189,7 +189,7 @@ reported as is, marked `skew?`, never clamped.
 Columns of the trace are stages, not services. The stage of an event is the
 `stage` of its rule, by default the name of its service; a message no rule
 classifies is at the stage of its service. A rule can so split one service
-into steps: `stage = "kkm-api response"` on the rule that sees the answer to
+into steps: `stage = "ledger response"` on the rule that sees the answer to
 the client.
 
 - Columns: the stages of `stages` in order, then every other stage that
