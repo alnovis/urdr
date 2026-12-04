@@ -574,6 +574,11 @@ impl<'a> Sanitizer<'a> {
         let last = found.steps.len().checked_sub(1)?;
         for (i, step) in found.steps.iter().enumerate() {
             states = self.matcher().key(&states, &step.keys, step.key).states;
+            // The root of JSON in the text only starts the paths, as the
+            // card starts them: its name is no key of the record.
+            if read.in_text && i == 0 {
+                continue;
+            }
             // A logical field is a key of the record's fields.
             let carried = match (i, read.in_text, carried) {
                 (0, false, Some(carried)) => carried.keys(step.key).map(|keys| self.policy(keys)),

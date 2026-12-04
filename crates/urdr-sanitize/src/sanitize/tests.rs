@@ -879,6 +879,35 @@ mod protection {
             in_text(r#"stored {"x":1} then {"order":{"id":"o-8"}}"#),
             None
         );
+        // The root only names the JSON, as the card has it: a root named
+        // like a secret key protects nothing; a category on a real key does.
+        let text = r#"stored {"id":"7"}"#;
+        assert_eq!(
+            protection("", "", text, json!({}), "token.id", true),
+            Some(Protection::Open)
+        );
+        let card = run(
+            "",
+            "allow = [\"token.id\"]\n[[json_root]]\nservice = \"checkout\"\nroot = \"token\"\n",
+            "checkout",
+            text,
+            json!({}),
+            None,
+        )
+        .0
+        .unwrap();
+        assert!(card.contains("id: 7"), "{card}");
+        assert_eq!(
+            protection(
+                "[categories]\n\"token.id\" = \"opaque\"\n",
+                "",
+                text,
+                json!({}),
+                "token.id",
+                true
+            ),
+            category("opaque")
+        );
         // Never into a JWT.
         let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiI0MSJ9.c2lnbmF0dXJl";
         assert_eq!(field("", json!({"auth": jwt}), "auth.payload.sub"), None);
