@@ -61,22 +61,36 @@ impl Message {
     /// it: a string as it is, a number or a boolean in its JSON form. Every
     /// level takes the longest key that exists, so `a.b` may be one key.
     pub fn field_text(&self, path: &str) -> Option<String> {
+        self.field_at(path).and_then(|(value, _)| as_text(value))
+    }
+
+    /// The value at a dotted `path` and the keys it was found by, one per
+    /// level: `meta.operator` may be one key or two.
+    pub fn field_at(&self, path: &str) -> Option<(&Value, Vec<String>)> {
         let parts: Vec<&str> = path.split('.').collect();
         let top = |key: &str| self.fields.get(key);
-        field(&top, &parts).and_then(as_text)
+        field(&top, &parts)
     }
 }
 
-/// The value at dotted `parts`, by the longest existing key at every level;
-/// `get` looks a key up in the current object.
-fn field<'v>(get: &dyn Fn(&str) -> Option<&'v Value>, parts: &[&str]) -> Option<&'v Value> {
+/// The value at dotted `parts`, by the longest existing key at every level,
+/// with the keys taken; `get` looks a key up in the current object.
+fn field<'v>(
+    get: &dyn Fn(&str) -> Option<&'v Value>,
+    parts: &[&str],
+) -> Option<(&'v Value, Vec<String>)> {
     (1..=parts.len()).rev().find_map(|taken| {
-        let value = get(&parts[..taken].join("."))?;
+        let key = parts[..taken].join(".");
+        let value = get(&key)?;
         if taken == parts.len() {
-            return Some(value);
+            return Some((value, vec![key]));
         }
         match value {
-            Value::Object(inner) => field(&|key: &str| inner.get(key), &parts[taken..]),
+            Value::Object(inner) => {
+                let (found, mut keys) = field(&|k: &str| inner.get(k), &parts[taken..])?;
+                keys.insert(0, key);
+                Some((found, keys))
+            }
             _ => None,
         }
     })
@@ -105,5 +119,35 @@ mod tests {
         assert_eq!(Level::from_source("6"), Level::Info);
         assert_eq!(Level::from_source("TRACE"), Level::Debug);
         assert_eq!(Level::from_source("loud"), Level::Unknown);
+    }
+
+    #[test]
+    fn a_field_is_found_with_the_keys_it_was_taken_by() {
+        let message = |fields: Value| Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "s".into(),
+            level: Level::Info,
+            text: "t".into(),
+            fields: serde_json::from_value(fields).unwrap(),
+        };
+        let flat = message(serde_json::json!({"meta.operator": "a"}));
+        let nested = message(serde_json::json!({"meta": {"operator": "b"}}));
+        let keys = |m: &Message| m.field_at("meta.operator").map(|(_, keys)| keys);
+        assert_eq!(keys(&flat), Some(vec!["meta.operator".to_string()]));
+        assert_eq!(
+            keys(&nested),
+            Some(vec!["meta".to_string(), "operator".to_string()])
+        );
+        // The longest key first; a shorter one when the longer leads
+        // nowhere.
+        let both = message(serde_json::json!({"a.b": {"x": 1}, "a": {"b": {"c": 2}}}));
+        assert_eq!(
+            both.field_at("a.b.c").map(|(v, keys)| (v.clone(), keys)),
+            Some((
+                serde_json::json!(2),
+                vec!["a".to_string(), "b".to_string(), "c".to_string()]
+            ))
+        );
+        assert_eq!(both.field_text("a.b.x").as_deref(), Some("1"));
     }
 }

@@ -454,3 +454,225 @@ mod projections {
         assert!(found.is_empty());
     }
 }
+
+mod logical {
+    use std::collections::BTreeMap;
+
+    use urdr_config::http::LogicalField;
+    use urdr_config::logical::normalize;
+
+    use super::*;
+
+    /// A record of `fields` normalized by `declared` (logical name, read)
+    /// and sanitized under `config` and a profile of `extra`, projecting
+    /// `paths`.
+    fn sanitize(
+        config: &str,
+        extra: &str,
+        declared: &[(&str, &str)],
+        fields: Value,
+        paths: &[&str],
+    ) -> (Message, SafeMessage) {
+        let config = Config::from_toml(config).unwrap();
+        let profile = Profile::from_toml(&format!("{HEAD}{extra}{RULES}")).unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = tokens();
+        let declared: BTreeMap<String, LogicalField> = declared
+            .iter()
+            .map(|(name, read)| {
+                let read = read.to_string();
+                (name.to_string(), LogicalField { read, search: None })
+            })
+            .collect();
+        let record = Message {
+            time: "2026-11-29T10:00:00Z".parse().unwrap(),
+            service: "checkout".into(),
+            level: Level::Info,
+            text: "x".into(),
+            fields: serde_json::from_value(fields).unwrap(),
+        };
+        let normalized = normalize(&declared, record);
+        let paths: Vec<Path> = paths.iter().map(|p| Path::parse(p).unwrap()).collect();
+        let message = normalized.message;
+        let safe = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("42"))
+            .unwrap()
+            .with_projections(&paths)
+            .logical_message(
+                &message,
+                &tree::text(&message.text).tree,
+                &tree::fields(&message.fields).tree,
+                None,
+                &normalized.carried,
+            );
+        (message, safe)
+    }
+
+    /// The fields as shown, and the counts.
+    fn shown(
+        config: &str,
+        extra: &str,
+        declared: &[(&str, &str)],
+        fields: Value,
+    ) -> (String, Counts) {
+        let (_, safe) = sanitize(config, extra, declared, fields, &[]);
+        (show(&safe.fields.unwrap()), safe.counts)
+    }
+
+    /// The node of the first field shown.
+    fn first(safe: &SafeMessage) -> SafeNode {
+        match &safe.fields {
+            Some(SafeNode::Object { entries, .. }) => entries[0].1.clone(),
+            _ => panic!("an object"),
+        }
+    }
+
+    #[test]
+    fn engine_category_and_projection_find_one_flat_logical_key() {
+        let (message, safe) = sanitize(
+            "",
+            "allow = [\"k8s.pod.name\"]\n",
+            &[("k8s.pod.name", "kubernetes_pod_name")],
+            json!({"kubernetes_pod_name": "pod-1", "kubernetes_host": "node-2"}),
+            &["k8s.pod.name"],
+        );
+        // The engine reads a group by Path::find over the decoded fields.
+        let fields = tree::fields(&message.fields).tree;
+        let found = Path::parse("k8s.pod.name").unwrap().find(&fields).unwrap();
+        assert!(!found.ambiguous);
+        assert_eq!(show(safe.fields.as_ref().unwrap()), "{k8s.pod.name: pod-1}");
+        assert_eq!(safe.projected.len(), 1);
+        assert_eq!(safe.projected[0].node, first(&safe));
+        // A category on the logical name keeps it whole, the same token in
+        // the fields and in the projection.
+        let (_, safe) = sanitize(
+            "",
+            "allow = [\"k8s.pod.name\"]\n[categories]\n\"k8s.pod.name\" = \"opaque\"\n",
+            &[("k8s.pod.name", "kubernetes_pod_name")],
+            json!({"kubernetes_pod_name": "pod-1"}),
+            &["k8s.pod.name"],
+        );
+        assert_eq!(show(&first(&safe)), "<opaque>");
+        assert_eq!(safe.projected[0].node, first(&safe));
+    }
+
+    #[test]
+    fn a_person_key_of_the_collector_protects_a_neutral_logical_name() {
+        let config = "person_keys = [\"operator\"]\n";
+        let extra = "allow = [\"staff.on_duty\"]\n";
+        let declared = [("staff.on_duty", "meta.operator")];
+        let (_, safe) = sanitize(
+            config,
+            extra,
+            &declared,
+            json!({"meta": {"operator": "Ivan Petrov"}}),
+            &["staff.on_duty"],
+        );
+        assert_eq!(show(&first(&safe)), "<person>");
+        // The card and Services see the same token.
+        assert_eq!(safe.projected[0].node, first(&safe));
+        // The logical name alone would not protect it: the collector's key
+        // does.
+        let bare = run(
+            config,
+            extra,
+            "checkout",
+            "x",
+            json!({"staff.on_duty": "Ivan Petrov"}),
+            None,
+        )
+        .1
+        .unwrap();
+        assert_eq!(bare, "{staff.on_duty: Ivan Petrov}");
+        // A flat key "meta.operator" is another key: the walk of the record
+        // under it checks that name, as it would without renaming.
+        let flat = json!({"meta.operator": "Ivan Petrov"});
+        let raw = run(
+            config,
+            "allow = [\"meta.operator\"]\n",
+            "checkout",
+            "x",
+            flat.clone(),
+            None,
+        )
+        .1
+        .unwrap();
+        let (logical, _) = shown(config, extra, &declared, flat);
+        assert_eq!(raw.replace("meta.operator", "staff.on_duty"), logical);
+    }
+
+    #[test]
+    fn a_category_follows_the_keys_the_record_was_read_by() {
+        let config = "[categories]\n\"*.ref\" = \"opaque\"\n";
+        let extra = "allow = [\"order.code\"]\n";
+        let declared = [("order.code", "order.ref")];
+        let (nested, _) = shown(config, extra, &declared, json!({"order": {"ref": "R-1"}}));
+        assert_eq!(nested, "{order.code: <opaque>}");
+        // Under the logical name alone `*.ref` meets no key.
+        let bare = run(
+            config,
+            extra,
+            "checkout",
+            "x",
+            json!({"order.code": "R-1"}),
+            None,
+        );
+        assert_eq!(bare.1.unwrap(), "{order.code: R-1}");
+        // One key "order.ref" is what `*` takes whole, as the walk under
+        // the collector's keys would.
+        let (flat, _) = shown(config, extra, &declared, json!({"order.ref": "R-1"}));
+        assert_eq!(flat, "{order.code: R-1}");
+        // A key name the collector used that marks a secret.
+        let (secret, _) = shown(
+            "",
+            "allow = [\"auth.value\"]\n",
+            &[("auth.value", "api_token")],
+            json!({"api_token": "abc123"}),
+        );
+        assert_eq!(secret, "{auth.value: <secret>}");
+    }
+
+    #[test]
+    fn a_part_of_a_protected_tree_is_not_carried() {
+        let (card, counts) = shown(
+            "[categories]\n\"payment\" = \"opaque\"\n",
+            "allow = [\"pay.last4\"]\n",
+            &[("pay.last4", "payment.last4")],
+            json!({"payment": {"last4": "4242"}}),
+        );
+        assert_eq!(card, "{hidden 1}");
+        assert_eq!((counts.refused, counts.hidden), (1, 1));
+        let (secret, counts) = shown(
+            "",
+            "allow = [\"auth.kind\"]\n",
+            &[("auth.kind", "token.kind")],
+            json!({"token": {"kind": "bearer"}}),
+        );
+        assert_eq!(secret, "{hidden 1}");
+        assert_eq!(counts.refused, 1);
+    }
+
+    #[test]
+    fn two_categories_for_one_value_hide_it() {
+        let profile =
+            "allow = [\"contact.primary\"]\n[categories]\n\"contact.primary\" = \"email\"\n";
+        let declared = [("contact.primary", "buyer.ref")];
+        let record = json!({"buyer": {"ref": "R-1"}});
+        let (both, counts) = shown(
+            "[categories]\n\"buyer.ref\" = \"opaque\"\n",
+            profile,
+            &declared,
+            record.clone(),
+        );
+        assert_eq!(both, "{hidden 1}");
+        assert_eq!(counts.refused, 1);
+        // The same category on both names is no conflict.
+        let (same, counts) = shown(
+            "[categories]\n\"buyer.ref\" = \"email\"\n",
+            profile,
+            &declared,
+            record,
+        );
+        assert_eq!(same, "{contact.primary: <email>}");
+        assert_eq!(counts.refused, 0);
+    }
+}

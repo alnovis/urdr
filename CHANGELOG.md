@@ -42,8 +42,11 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   fields apart from the collector's (`read`, and `search` as a field term
   or as text), `field_names = "logical"` in a profile uses those names,
   and `urd profile check --source <name>` checks the pair before any
-  request. A fetch does not apply them yet: `timeline` and the data probe
-  of `urd sources --check --profile` refuse such a profile instead of
+  request. A record under logical names holds only the declared scalar
+  fields, each keeping the protection its collector's keys gave it
+  (categories, secret and person key names, a protected key above it).
+  A fetch does not apply them yet: `timeline` and the data probe of
+  `urd sources --check --profile` refuse such a profile instead of
   searching by the collector's names.
 
 ### Changed

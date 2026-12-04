@@ -905,11 +905,25 @@ fn profile_check(
                         known.join(", ")
                     ));
                 }
-                Some(config) => problems.extend(
-                    urdr_config::logical::check(profile, source, config)
-                        .into_iter()
-                        .map(|p| format!("{shown}: {p}")),
-                ),
+                Some(found) => {
+                    problems.extend(
+                        urdr_config::logical::check(profile, source, found)
+                            .into_iter()
+                            .map(|p| format!("{shown}: {p}")),
+                    );
+                    // What the declarations alone say against the
+                    // categories; the rest is checked on every record.
+                    if let (Some(config), Some(_), urdr_config::source::Source::Http(http)) =
+                        (&config, profile.field_names, found)
+                        && let Ok(categories) = config.categories_for(profile)
+                    {
+                        problems.extend(
+                            urdr_config::logical::category_conflicts(&categories, source, http)
+                                .into_iter()
+                                .map(|p| format!("{shown}: {p}")),
+                        );
+                    }
+                }
             },
         }
     }

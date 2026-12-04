@@ -502,6 +502,33 @@ is one value: a layer that sets `{ text = true }` replaces a `{ field }`
 below whole, and a table with both forms, or `text = false`, is refused.
 `urd sources NAME --show` names both with their origin.
 
+Under a profile with logical names a message holds only the declared
+fields, each as one key named by its logical name (`k8s.pod.name` is one
+key, not three levels); an undeclared field never enters, even one that
+happens to carry a logical name. Only a scalar is carried: a declared
+field whose value is an object or an array is left out, since a part of
+a tree cannot keep the policy of the whole yet.
+
+A field keeps the protection its collector's keys gave it. `read` finds a
+value by the longest key at every level, so `meta.operator` may be one key
+or two, and the keys the record was actually read by decide, as a walk of
+the record under them would have:
+
+- a category of `config.toml` or of the profile on that path keeps the
+  value whole, on top of any category of the logical name; two different
+  categories for one value hide it, since the order of a walk must not
+  choose the token;
+- a secret key name on the path, or a person key name on its last key,
+  protects the value as it would without renaming;
+- a category or a secret key name on a key above the value would have
+  kept the whole subtree: the value is hidden, not carried out of it.
+
+A value hidden this way counts as hidden. `urd profile check --source`
+reports what the declarations alone settle: different categories named
+on the collector's path and on the logical name, and a `read` inside a
+path a category keeps whole. Paths with `*` or `[]`, and keys a record
+writes otherwise, are checked on every record.
+
 `urd profile check --source <name> <file>` checks a profile with
 `field_names = "logical"` against one source before any request: a field
 a fetch selects by must be declared with a search the source can send

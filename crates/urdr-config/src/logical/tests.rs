@@ -195,6 +195,95 @@ fn a_rule_keeps_its_root_and_a_path_naming_both_trees_is_refused() {
     assert!(problems_on(&searched, "\"app.name\", equals", "\"body.kind\", equals").is_empty());
 }
 
+/// A message whose fields are the TOML table `fields`.
+fn message(fields: &str) -> Message {
+    toml::from_str(&format!(
+        "time = \"2026-11-29T10:00:00Z\"\nservice = \"s\"\ntext = \"t\"\n[fields]\n{fields}"
+    ))
+    .unwrap()
+}
+
+fn declared(text: &str) -> BTreeMap<String, LogicalField> {
+    toml::from_str(text).unwrap()
+}
+
+#[test]
+fn a_record_keeps_only_its_declared_fields_under_their_names() {
+    let fields = declared(
+        "\"k8s.pod.name\" = { read = \"meta.pod\" }\n\
+         \"app.version\" = { read = \"version\" }\n\
+         \"trace.id\" = { read = \"trace\" }\n\
+         labels = { read = \"labels\" }\n",
+    );
+    // The same read finds a flat key or a nested one, and says which.
+    let flat = normalize(
+        &fields,
+        message("\"meta.pod\" = \"p-1\"\nversion = 3\nnode = \"n-2\"\nlabels = { app = \"x\" }"),
+    );
+    assert_eq!(
+        flat.message.fields.keys().collect::<Vec<_>>(),
+        ["app.version", "k8s.pod.name"]
+    );
+    assert_eq!(
+        flat.message.field_text("k8s.pod.name").as_deref(),
+        Some("p-1")
+    );
+    assert_eq!(
+        flat.carried.keys("k8s.pod.name"),
+        Some(&["meta.pod".to_string()][..])
+    );
+    assert_eq!(flat.carried.keys("trace.id"), None);
+    // An object is not carried: its parts would lose the policy of the
+    // whole.
+    assert_eq!(flat.dropped, 1);
+    let nested = normalize(&fields, message("meta = { pod = \"p-1\" }"));
+    assert_eq!(
+        nested.message.field_text("k8s.pod.name").as_deref(),
+        Some("p-1")
+    );
+    assert_eq!(
+        nested.carried.keys("k8s.pod.name"),
+        Some(&["meta".to_string(), "pod".to_string()][..])
+    );
+    // An undeclared field named like a logical one never enters.
+    let spoofed = normalize(&fields, message("\"k8s.pod.name\" = \"forged\""));
+    assert!(spoofed.message.fields.is_empty());
+}
+
+#[test]
+fn categories_named_on_both_names_must_agree_and_never_cover_the_read() {
+    let http = |declared: &str| match source(&format!("{SOURCE}{declared}")) {
+        Source::Http(http) => *http,
+        Source::File(_) => panic!("an http source"),
+    };
+    let categories = |pairs: &[(&str, &str)]| -> BTreeMap<Path, String> {
+        pairs
+            .iter()
+            .map(|(path, category)| (Path::parse(path).unwrap(), category.to_string()))
+            .collect()
+    };
+    let source = http("\"buyer.contact\" = { read = \"payment.email\" }\n");
+    assert!(
+        category_conflicts(&categories(&[("payment.email", "email")]), "logs", &source).is_empty()
+    );
+    assert_eq!(
+        category_conflicts(
+            &categories(&[("payment.email", "email"), ("buyer.contact", "phone")]),
+            "logs",
+            &source
+        ),
+        [
+            "source logs: logical field buyer.contact is category phone, but payment.email is category email; one value takes one category"
+        ]
+    );
+    assert_eq!(
+        category_conflicts(&categories(&[("payment", "card")]), "logs", &source),
+        [
+            "source logs: logical field buyer.contact reads inside payment, which category card keeps whole; read the whole field or none of it"
+        ]
+    );
+}
+
 #[test]
 fn a_file_source_has_no_logical_fields() {
     let file = "[source.logs]\ntype = \"file\"\npath = \"a.jsonl\"\nformat = \"jsonl\"\n";

@@ -8,6 +8,7 @@ use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Number;
 use urdr_config::config::{Config, TextMode};
+use urdr_config::logical;
 use urdr_config::path::{Entered, Matcher, Path, State, enters};
 use urdr_config::profile::{GroupType, Profile};
 use urdr_model::message::{Level, Message};
@@ -129,6 +130,23 @@ pub struct Counts {
     pub ambiguous: usize,
     /// Allowed paths that led to an object or an array, shown empty.
     pub allow_on_object: usize,
+    /// Logical fields hidden because their collector's keys would protect
+    /// them otherwise than their logical name does; counted in `hidden`
+    /// too.
+    pub refused: usize,
+}
+
+/// What the collector's keys of a logical field asked for, as the walk of
+/// the record under those keys would have found it.
+#[derive(Debug, Clone, PartialEq)]
+enum Policy {
+    Open,
+    Category(String),
+    Secret,
+    Person,
+    /// A key above the value kept its whole subtree: the part cannot carry
+    /// that policy yet.
+    Refused,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -233,6 +251,31 @@ impl<'a> Sanitizer<'a> {
         fields: &Tree<NormText>,
         rule_root: Option<&str>,
     ) -> SafeMessage {
+        self.message_of(message, text, fields, rule_root, None)
+    }
+
+    /// A message under logical names (`urdr_config::logical::normalize`):
+    /// each field keeps the protection its collector's keys gave it, on top
+    /// of what its logical name gives.
+    pub fn logical_message(
+        &self,
+        message: &Message,
+        text: &Tree<NormText>,
+        fields: &Tree<NormText>,
+        rule_root: Option<&str>,
+        carried: &logical::Carried,
+    ) -> SafeMessage {
+        self.message_of(message, text, fields, rule_root, Some(carried))
+    }
+
+    fn message_of(
+        &self,
+        message: &Message,
+        text: &Tree<NormText>,
+        fields: &Tree<NormText>,
+        rule_root: Option<&str>,
+        carried: Option<&logical::Carried>,
+    ) -> SafeMessage {
         let mut counts = Counts::default();
         let service = if self.named.contains(message.service.as_str()) {
             SafeNode::Text(vec![Piece::Text(SafeText::new(
@@ -258,7 +301,8 @@ impl<'a> Sanitizer<'a> {
                         found.keys.insert(0, name.clone());
                     }
                 }
-                let fields = self.structure(fields, &self.start(), &mut counts, &mut projected);
+                let fields =
+                    self.structure(fields, &self.start(), &mut counts, &mut projected, carried);
                 (Some(text), fields)
             }
         };
@@ -361,7 +405,7 @@ impl<'a> Sanitizer<'a> {
                 self.text_node(decoded, states, counts, projected)
             }
             Tree::Object(_) | Tree::Array(_) => self
-                .structure(node, states, counts, projected)
+                .structure(node, states, counts, projected, None)
                 .unwrap_or(SafeNode::Object {
                     entries: Vec::new(),
                     hidden: 1,
@@ -370,17 +414,20 @@ impl<'a> Sanitizer<'a> {
         }
     }
 
-    /// An object or array reached by `states`: only what paths allow.
+    /// An object or array reached by `states`: only what paths allow. The
+    /// fields of a logical message come with `carried`, the collector's
+    /// keys of each.
     fn structure(
         &self,
         node: &Tree<NormText>,
         states: &[State],
         counts: &mut Counts,
         projected: &mut Vec<Projected>,
+        carried: Option<&logical::Carried>,
     ) -> Option<SafeNode> {
         match node {
             Tree::Decoded { decoded, .. } if !atomic(node) => {
-                self.structure(decoded, states, counts, projected)
+                self.structure(decoded, states, counts, projected, carried)
             }
             Tree::Object(entries) => {
                 let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
@@ -389,7 +436,10 @@ impl<'a> Sanitizer<'a> {
                 for (key, value) in entries {
                     let next = self.enter(states, &keys, key, counts);
                     let mark = projected.len();
-                    match self.entry(value, key, &next.states, counts, projected) {
+                    let policy = carried
+                        .and_then(|c| c.keys(key))
+                        .map(|raw| self.policy(raw));
+                    match self.entry(value, key, &next.states, counts, projected, policy) {
                         Some(safe) => {
                             let literal = next.literal.iter().any(|&p| !self.projection(p));
                             let key = if literal {
@@ -421,7 +471,7 @@ impl<'a> Sanitizer<'a> {
                 let mut kept = Vec::new();
                 for item in items {
                     let mark = projected.len();
-                    match self.entry(item, "", &next, counts, projected) {
+                    match self.entry(item, "", &next, counts, projected, None) {
                         Some(safe) => {
                             self.record(&next, None, &safe, projected, mark);
                             kept.push(safe);
@@ -435,7 +485,35 @@ impl<'a> Sanitizer<'a> {
         }
     }
 
-    /// A value under a key, by the states that reached it.
+    /// The policy of a logical field's value from its collector's `keys`,
+    /// one per level: the categories and key names a walk of the record
+    /// under them would have met.
+    fn policy(&self, keys: &[String]) -> Policy {
+        let mut states = self.start();
+        for (i, key) in keys.iter().enumerate() {
+            states = self.matcher().key(&states, &[key.as_str()], key).states;
+            let category = states.iter().find_map(|s| match &self.targets[s.path()] {
+                Target::Category(c) if self.complete(s) => Some(c.clone()),
+                _ => None,
+            });
+            if i + 1 < keys.len() {
+                // That walk would have kept the whole subtree here.
+                if category.is_some() || is_secret_key(key) {
+                    return Policy::Refused;
+                }
+            } else if let Some(category) = category {
+                return Policy::Category(category);
+            } else if is_secret_key(key) {
+                return Policy::Secret;
+            } else if self.detectors.is_person_key(key) {
+                return Policy::Person;
+            }
+        }
+        Policy::Open
+    }
+
+    /// A value under a key, by the states that reached it; a logical
+    /// field's `policy` adds the protection of its collector's keys.
     fn entry(
         &self,
         value: &Tree<NormText>,
@@ -443,6 +521,7 @@ impl<'a> Sanitizer<'a> {
         states: &[State],
         counts: &mut Counts,
         projected: &mut Vec<Projected>,
+        policy: Option<Policy>,
     ) -> Option<SafeNode> {
         if !self.permits(states) {
             return None;
@@ -451,10 +530,25 @@ impl<'a> Sanitizer<'a> {
             Target::Category(c) if self.complete(s) => Some(c.as_str()),
             _ => None,
         });
+        match &policy {
+            Some(Policy::Refused) => {
+                counts.refused += 1;
+                return None;
+            }
+            // One value takes one category, never the order of a walk.
+            Some(Policy::Category(carried)) => {
+                if category.is_some_and(|own| own != carried) {
+                    counts.refused += 1;
+                    return None;
+                }
+                return Some(self.whole(value, carried));
+            }
+            _ => {}
+        }
         if let Some(category) = category {
             return Some(self.whole(value, category));
         }
-        if is_secret_key(key) {
+        if is_secret_key(key) || policy == Some(Policy::Secret) {
             let unset = matches!(value, Tree::Text(text) if is_unset(text));
             return Some(if unset {
                 self.scalar(value, counts)
@@ -462,7 +556,8 @@ impl<'a> Sanitizer<'a> {
                 self.whole(value, "secret")
             });
         }
-        if self.detectors.is_person_key(key) && matches!(shape(value), Shape::Scalar) {
+        let person = self.detectors.is_person_key(key) || policy == Some(Policy::Person);
+        if person && matches!(shape(value), Shape::Scalar) {
             let unset = matches!(value, Tree::Text(text) if is_unset(text));
             return Some(if unset {
                 self.scalar(value, counts)
@@ -483,7 +578,7 @@ impl<'a> Sanitizer<'a> {
                 })
             }
             (false, Shape::Scalar) => None,
-            (false, _) => self.structure(value, states, counts, projected),
+            (false, _) => self.structure(value, states, counts, projected, None),
         }
     }
 

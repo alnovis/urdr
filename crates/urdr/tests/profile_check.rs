@@ -162,6 +162,28 @@ fn a_logical_profile_is_checked_against_the_source_named() {
         text(&out.stderr),
         "--source: unknown source nope; sources: apps\n"
     );
+    // A category of the collector's name and another of the logical one.
+    std::fs::write(
+        dir.join("config.toml"),
+        "[categories]\n\"application\" = \"opaque\"\n",
+    )
+    .unwrap();
+    let categorized = file(
+        "logical-categories.toml",
+        &format!(
+            "{}[categories]\n\"app.name\" = \"email\"\n",
+            std::fs::read_to_string(&good).unwrap()
+        ),
+    );
+    let out = check(&categorized, "apps");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).ends_with(
+            ": source apps: logical field app.name is category email, but application is category opaque; one value takes one category\n"
+        ),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]
