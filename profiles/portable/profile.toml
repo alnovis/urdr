@@ -1,0 +1,42 @@
+description = "orders of a shop, written against logical field names, on any log layout"
+key = '^[0-9]+$'
+example = "1042"
+field_names = "logical"
+search = [{ field = "order.id", equals = "{key}" }]
+expand = { field = "trace.id", match = '^t[0-9a-f]+$' }
+# Open by their logical names: a category or a person key of the
+# collector's own names still protects them.
+allow = ["k8s.pod", "op.ref", "party.label"]
+service_values = ["k8s.pod", "op.ref", "party.label"]
+
+[row]
+identity = ["order"]
+create = "origin"
+
+[types]
+order = "int"
+code = "text"
+holder = "text"
+
+[[rule]]
+service = "shop"
+match = '^Order (?P<order>[0-9]+) placed$'
+role = "origin"
+fields.code = { field = "op.ref" }
+fields.holder = { field = "party.label" }
+
+[[rule]]
+service = "payment"
+match = '^Charged'
+bind = "expand"
+outcome = "passed"
+label = "charged"
+
+[[column]]
+title = "Code"
+value = "{code}"
+
+[[column]]
+title = "Holder"
+value = "{holder}"
+default = "nobody"

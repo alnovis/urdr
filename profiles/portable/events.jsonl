@@ -1,0 +1,5 @@
+{"time":"2026-12-05T10:00:00.000Z","service":"shop","level":"info","text":"Order 1042 placed","attrs":{"order":"1042","pod":"shop-7d9f","trace":"tf3a9c1","operator":"op-alpha-7","payer":"Charlie Delta"}}
+{"time":"2026-12-05T10:00:01.000Z","service":"shop","level":"info","text":"Order 1042 placed","attrs":{"order":"1042","pod":"shop-7d9f","operator":"op-bravo-2"}}
+{"time":"2026-12-05T10:00:02.000Z","service":"shop","level":"info","text":"Order 7 placed after 1042","attrs":{"order":"7","pod":"shop-7d9f","operator":"op-echo-5"}}
+{"time":"2026-12-05T10:00:03.000Z","service":"payment","level":"info","text":"Charged","attrs":{"pod":"pay-1","trace":"tf3a9c1"}}
+{"time":"2026-12-05T10:00:04.000Z","service":"payment","level":"warn","text":"Charged","attrs":{"pod":"pay-2","trace":"tf3a9c1"}}

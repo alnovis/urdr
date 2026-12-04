@@ -60,6 +60,17 @@ localhost. The tests use the same values.
 
 `kubectl delete namespace urdr-engines` removes everything.
 
+The stand of the app puts the events of `profiles/portable` into Graylog
+and Loki, each in its own layout, and checks that the portable profile
+gives one report on both (docs/sources.md, "Logical fields"):
+
+```sh
+URDR_ENGINE_GRAYLOG_URL=http://<node address>:31004 \
+URDR_ENGINE_GRAYLOG_GELF_URL=http://<node address>:31005 \
+URDR_ENGINE_LOKI_URL=http://<node address>:31000 \
+  cargo test -p urdr-app --lib stand -- --ignored --nocapture
+```
+
 ## Seeding a fixture
 
 `cargo xtask seed-loki --url http://<node address>:31000 --fixture

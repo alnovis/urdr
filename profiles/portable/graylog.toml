@@ -1,0 +1,14 @@
+# The events of events.jsonl as flat GELF additional fields. The stand
+# puts in {url} and {run}; the filter keeps one run apart.
+[source.graylog]
+preset = "graylog"
+url = "{url}"
+transport = "private-network"
+filter = { field = "run", equals = "{run}" }
+
+[source.graylog.fields]
+"order.id" = { read = "order_id", search = { field = "order_id" } }
+"trace.id" = { read = "trace_id", search = { field = "trace_id" } }
+"k8s.pod" = { read = "kubernetes_pod_name" }
+"op.ref" = { read = "operator_code" }
+"party.label" = { read = "payer_full_name" }
