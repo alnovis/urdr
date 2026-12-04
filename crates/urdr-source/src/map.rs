@@ -10,14 +10,13 @@ use jaq_core::data::JustLut;
 use jaq_core::load::{Arena, File, Loader};
 use jaq_core::{Compiler, Ctx, Vars};
 use jaq_json::Val;
-use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 use urdr_config::http::TimeUnit;
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 
-use crate::time::parse_time;
+use crate::time::record_time;
 
 /// Filters left out of the expression's library: the environment holds the
 /// sources' secrets, `halt` ends the program, and `debug` and `stderr`
@@ -156,7 +155,11 @@ impl Map {
             }
             let value = jaq_core::unwrap_valr(out).map_err(|_| MapError::Failed { output })?;
             let problem = |problem| MapError::Output { output, problem };
-            messages.push(message(&value, times).map_err(problem)?);
+            messages.push(
+                json(&value)
+                    .and_then(|v| message(v, times))
+                    .map_err(problem)?,
+            );
         }
         Ok(messages)
     }
@@ -197,13 +200,17 @@ fn byte(body: &[u8], line: usize, column: usize) -> usize {
 
 const KEYS: &[&str] = &["time", "service", "level", "text", "fields"];
 
-/// One output of `map` as a message; problems name the field, never its
-/// value or a key the data brought.
-fn message(value: &Val, times: &Times<'_>) -> Result<Message, &'static str> {
-    // The JSON writer and reader of the two crates agree; serde_json's
-    // nesting limit applies to the output as to the response.
-    let value: Value = serde_json::from_str(&value.to_string())
-        .map_err(|_| "not JSON (nested deeper than 128, a non-string key or not a number)")?;
+/// One output of jq as JSON. The JSON writer and reader of the two crates
+/// agree; serde_json's nesting limit applies to the output as to the
+/// response.
+fn json(value: &Val) -> Result<Value, &'static str> {
+    serde_json::from_str(&value.to_string())
+        .map_err(|_| "not JSON (nested deeper than 128, a non-string key or not a number)")
+}
+
+/// One output of `map` in its fixed form as a message; problems name the
+/// field, never its value or a key the data brought.
+fn message(value: Value, times: &Times<'_>) -> Result<Message, &'static str> {
     let Value::Object(mut object) = value else {
         return Err("not an object");
     };
@@ -232,58 +239,12 @@ fn message(value: &Val, times: &Times<'_>) -> Result<Message, &'static str> {
         Some(_) => return Err("fields is not an object"),
     };
     Ok(Message {
-        time: timestamp(&time, times)?,
+        time: record_time(&time, times.unit, times.tz)?,
         service: NormText::new(&service),
         level,
         text: NormText::new(&text),
         fields,
     })
-}
-
-/// RFC 3339 or a date and time read in the source's zone; a number, or a
-/// string of digits, in the source's `time_unit`.
-fn timestamp(value: &Value, times: &Times<'_>) -> Result<Timestamp, &'static str> {
-    let number = match value {
-        Value::Number(n) => n.to_string(),
-        Value::String(s) if numeric(s.trim()) => s.trim().to_string(),
-        Value::String(s) => return parse_time(s, times.tz).ok_or("time is not a timestamp"),
-        _ => return Err("time is not a timestamp"),
-    };
-    let unit = times.unit.ok_or("numeric time needs time_unit")?;
-    epoch(&number, unit).ok_or("time is not a timestamp")
-}
-
-fn numeric(text: &str) -> bool {
-    let mut parts = text.splitn(2, '.');
-    let whole = parts.next().unwrap_or_default();
-    !whole.is_empty()
-        && whole.bytes().all(|b| b.is_ascii_digit())
-        && parts
-            .next()
-            .is_none_or(|f| f.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// A non-negative number in `unit` since the epoch; digits are exact, an
-/// exponent goes through f64.
-fn epoch(text: &str, unit: TimeUnit) -> Option<Timestamp> {
-    let per = unit.nanoseconds();
-    let nanos = if numeric(text) {
-        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
-        let fraction = &fraction[..fraction.len().min(18)];
-        let scaled = if fraction.is_empty() {
-            0
-        } else {
-            fraction.parse::<i128>().ok()? * per / 10_i128.pow(fraction.len() as u32)
-        };
-        whole.parse::<i128>().ok()?.checked_mul(per)? + scaled
-    } else {
-        let f: f64 = text.parse().ok()?;
-        if !f.is_finite() || f < 0.0 {
-            return None;
-        }
-        (f * per as f64) as i128
-    };
-    Timestamp::from_nanosecond(nanos).ok()
 }
 
 #[cfg(test)]

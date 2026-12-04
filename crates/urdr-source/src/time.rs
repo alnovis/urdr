@@ -4,6 +4,8 @@
 use jiff::Timestamp;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
+use serde_json::Value;
+use urdr_config::http::TimeUnit;
 
 /// RFC 3339 with an offset; a date and time without a zone, read in `tz`; or
 /// an epoch number in seconds, milliseconds, microseconds or nanoseconds,
@@ -18,6 +20,57 @@ pub fn parse_time(text: &str, tz: &TimeZone) -> Option<Timestamp> {
     }
     let civil: DateTime = text.parse().ok()?;
     tz.to_timestamp(civil).ok()
+}
+
+/// The time of a record as a source gives it: RFC 3339 or a date and time
+/// read in `tz`; a number, or a string of digits, in `unit`, which numeric
+/// time needs: no guess by magnitude.
+pub(crate) fn record_time(
+    value: &Value,
+    unit: Option<TimeUnit>,
+    tz: &TimeZone,
+) -> Result<Timestamp, &'static str> {
+    let number = match value {
+        Value::Number(n) => n.to_string(),
+        Value::String(s) if numeric(s.trim()) => s.trim().to_string(),
+        Value::String(s) => return parse_time(s, tz).ok_or("time is not a timestamp"),
+        _ => return Err("time is not a timestamp"),
+    };
+    let unit = unit.ok_or("numeric time needs time_unit")?;
+    epoch_in(&number, unit).ok_or("time is not a timestamp")
+}
+
+fn numeric(text: &str) -> bool {
+    let mut parts = text.splitn(2, '.');
+    let whole = parts.next().unwrap_or_default();
+    !whole.is_empty()
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && parts
+            .next()
+            .is_none_or(|f| f.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// A non-negative number in `unit` since the epoch; digits are exact, an
+/// exponent goes through f64.
+fn epoch_in(text: &str, unit: TimeUnit) -> Option<Timestamp> {
+    let per = unit.nanoseconds();
+    let nanos = if numeric(text) {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let fraction = &fraction[..fraction.len().min(18)];
+        let scaled = if fraction.is_empty() {
+            0
+        } else {
+            fraction.parse::<i128>().ok()? * per / 10_i128.pow(fraction.len() as u32)
+        };
+        whole.parse::<i128>().ok()?.checked_mul(per)? + scaled
+    } else {
+        let f: f64 = text.parse().ok()?;
+        if !f.is_finite() || f < 0.0 {
+            return None;
+        }
+        (f * per as f64) as i128
+    };
+    Timestamp::from_nanosecond(nanos).ok()
 }
 
 /// Seconds reach the year 5138 below 1e11, so larger numbers are finer units.
