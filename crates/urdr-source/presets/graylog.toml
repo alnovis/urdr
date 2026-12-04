@@ -12,15 +12,17 @@ paging = { kind = "offset" }
 auth = { kind = "basic" }
 total = ".results.q1.search_types.m1.total_results"
 errors = "[.errors[]?, .results.q1.errors[]?] | length"
-map = '''
-.results.q1.search_types.m1.messages[].message
-| { time: .timestamp,
-    service: (.["{param.service_field}"] // "unknown"),
-    level: .level,
-    text: (.message // ""),
-    fields: (del(.timestamp, .level, .message, ._id, .streams)
-             | with_entries(select(.key | startswith("gl2_") | not))) }
-'''
+records = ".results.q1.search_types.m1.messages[].message"
+
+# The field of the service stays in fields, for a field search; a source
+# or a preset of the config directory replaces any list whole.
+[mapping]
+time = "timestamp"
+service = ["{param.service_field}"]
+level = ["level"]
+text = ["message"]
+drop = ["timestamp", "level", "message", "_id", "streams"]
+drop_prefixes = ["gl2_"]
 
 [parameters]
 service_field = { default = "source", help = "the message field that names the service" }

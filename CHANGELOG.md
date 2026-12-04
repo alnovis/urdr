@@ -48,6 +48,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   person_keys = ["operator", "cashier", "buyer"]
   person_key_endings = ["inn", "snils", "fio", "patronymic", "documentdata"]
   ```
+- The `graylog` preset reads by `records` and `[mapping]` instead of a
+  `map`; `service_field` and the fields kept are as before. What a message
+  shows changes in three cases: an empty service field gives `unknown`
+  instead of an empty name; a number in the service or the text field is
+  read as text, where the map refused it; a text of spaces only is passed
+  over and the text is empty. A source with a `map` of its own keeps it.
 
 ### Fixed
 

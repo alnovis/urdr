@@ -111,9 +111,14 @@ fn graylog_searches_through_views_and_counts_first() {
         assert_eq!(texts(&fetched), ["order 1042 failed", "order 1042 retried"]);
         assert_eq!(fetched.messages[0].service.as_str(), "orders");
         assert_eq!(fetched.messages[0].level, Level::Error);
-        let fields = &fetched.messages[0].fields;
-        assert_eq!(fields["store_id"], 1042);
-        assert!(!fields.contains_key("gl2_source_node") && !fields.contains_key("_id"));
+        // The same fields as the map before it left, and the service's
+        // field kept for a field search.
+        let fields: Vec<&str> = fetched.messages[0]
+            .fields
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(fields, ["source", "store_id"]);
         let seen = seen.await.unwrap();
         assert!(
             seen[0].line.starts_with("POST /api/views/search/sync "),
@@ -165,13 +170,74 @@ fn graylog_refuses_a_large_total_and_reported_errors() {
 fn graylog_takes_the_service_from_a_configured_field() {
     run(async {
         let (port, _seen) = serve_all(vec![graylog_answer(2, json!([]))]).await;
-        let config = source("graylog", port, "service_field = \"level\"\n");
-        let fetched = fetch(&config).fetch(&nasty()).await;
-        // A number is not a service name: the map refuses it.
-        assert_eq!(
-            fetched.unwrap_err().to_string(),
-            "map output 1: service is not a string"
+        let config = source("graylog", port, "service_field = \"store_id\"\n");
+        let fetched = fetch(&config).fetch(&nasty()).await.unwrap();
+        // A number is a name written as text; without the field, unknown.
+        assert_eq!(fetched.messages[0].service.as_str(), "1042");
+        assert_eq!(fetched.messages[1].service.as_str(), "unknown");
+    });
+}
+
+#[test]
+fn graylog_reads_blank_and_numeric_values_as_the_mapping_does() {
+    run(async {
+        let answer = answer(json!({
+            "errors": [],
+            "results": { "q1": { "errors": [], "search_types": { "m1": {
+                "total_results": 2,
+                "messages": [
+                    { "message": { "timestamp": "2026-11-25T10:00:01.000Z", "source": "",
+                                   "level": "NOISY", "message": 42 } },
+                    { "message": { "timestamp": "2026-11-25T10:00:02.000Z", "source": "orders",
+                                   "message": "   " } }
+                ] } } } }
+        }));
+        let (port, _seen) = serve_all(vec![answer]).await;
+        let fetched = fetch(&source("graylog", port, ""))
+            .fetch(&nasty())
+            .await
+            .unwrap();
+        // The map before took "" as the service and refused a number as
+        // text; a blank text is passed over and the text is empty.
+        assert_eq!(fetched.messages[0].service.as_str(), "unknown");
+        assert_eq!(fetched.messages[0].level, Level::Unknown);
+        assert_eq!(texts(&fetched), ["42", ""]);
+    });
+}
+
+#[test]
+fn a_map_of_its_own_still_works_over_graylog() {
+    run(async {
+        let (port, _seen) = serve_all(vec![graylog_answer(2, json!([]))]).await;
+        let own = "map = '''\n.results.q1.search_types.m1.messages[].message\n\
+                   | { time: .timestamp, service: \"own\", text: .message }\n'''\n";
+        let config = source("graylog", port, own);
+        assert!(config.records.is_none() && config.mapping.is_none());
+        let fetched = fetch(&config).fetch(&nasty()).await.unwrap();
+        assert_eq!(fetched.messages[0].service.as_str(), "own");
+        assert!(fetched.messages[0].fields.is_empty());
+    });
+}
+
+#[test]
+fn a_mapping_over_graylog_replaces_its_lists_whole() {
+    run(async {
+        let (port, _seen) = serve_all(vec![graylog_answer(2, json!([]))]).await;
+        let config = source(
+            "graylog",
+            port,
+            "[source.logs.mapping]\nservice = [\"application\", \"source\"]\n\
+             drop = [\"timestamp\", \"level\", \"message\", \"_id\", \"streams\", \"store_id\"]\n",
         );
+        let fetched = fetch(&config).fetch(&nasty()).await.unwrap();
+        assert_eq!(fetched.messages[0].service.as_str(), "orders");
+        let fields: Vec<&str> = fetched.messages[0]
+            .fields
+            .keys()
+            .map(String::as_str)
+            .collect();
+        // drop_prefixes is inherited apart from drop.
+        assert_eq!(fields, ["source"]);
     });
 }
 
