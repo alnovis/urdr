@@ -4,6 +4,8 @@ use urdr_sanitize::token::Tokenizer;
 
 use super::*;
 
+mod canary;
+
 /// The operator's code, under a collector path a category of config.toml
 /// keeps whole; a note under a secret key name; labels as an object.
 const SOURCE: &str = r#"

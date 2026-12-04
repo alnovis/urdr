@@ -846,6 +846,21 @@ impl App {
                 profile: name.clone(),
             });
         }
+        self.open_profile(request, name, profile, started, id).await
+    }
+
+    /// `open` for a profile found in the catalog: the window, the pair's
+    /// terms, the fetch, the expansion and the analysis, kept as a handle.
+    async fn open_profile(
+        &self,
+        request: &TimelineRequest<'_>,
+        name: &ConfigText,
+        profile: &Profile,
+        started: std::time::Instant,
+        id: u64,
+    ) -> Result<String, AppError> {
+        let shared = Arc::clone(&self.shared);
+        let catalog = &shared.catalog;
         let (source_name, source) =
             catalog
                 .sources
