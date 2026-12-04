@@ -363,6 +363,21 @@ mod fields {
                     category: Some("opaque".into()),
                 },
             ),
+            // One key, written with a combining accent or a composed one.
+            (
+                "decomposed".to_string(),
+                LinkTarget {
+                    key: urdr_config::pattern::compile(r"^cafe\x{301}$").unwrap(),
+                    category: Some("opaque".into()),
+                },
+            ),
+            (
+                "composed".to_string(),
+                LinkTarget {
+                    key: urdr_config::pattern::compile(r"^caf\x{e9}$").unwrap(),
+                    category: Some("opaque".into()),
+                },
+            ),
         ]);
         let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042"))
             .unwrap()
@@ -542,6 +557,38 @@ mod fields {
         }];
         let safe = sanitize(CONFIG, with, &fields);
         assert_eq!(safe.counts.links_dropped, 0);
+        assert_eq!(
+            safe.report.links[0].value,
+            safe.report.rows[0].values["card"]
+        );
+    }
+
+    #[test]
+    fn a_link_is_kept_only_when_following_it_finds_a_key() {
+        // The card tokenizes "cafe" and a combining accent (U+0301) as they
+        // are; following the link normalizes the key to a composed U+00E9.
+        let field = read("a");
+        let fields = Fields::new(&[("a", Some(Protection::Category("opaque".into())))]).whole(
+            "a",
+            "cafe%CC%81",
+            "cafe\u{301}",
+        );
+        let value = from("cafe%CC%81", "seq", &[&field]);
+        let mut with = report(vec![("card", value.clone())], Vec::new());
+        with.links = ["decomposed", "composed"]
+            .into_iter()
+            .map(|profile| Link {
+                profile: written(profile),
+                value: value.clone(),
+                rows: vec![0],
+            })
+            .collect();
+        let safe = sanitize(CONFIG, with, &fields);
+        // Only the target whose format takes the key it would get is kept,
+        // with the card's token.
+        assert_eq!(safe.counts.links_dropped, 1);
+        assert_eq!(safe.report.links.len(), 1);
+        assert_eq!(safe.report.links[0].profile.as_str(), "composed");
         assert_eq!(
             safe.report.links[0].value,
             safe.report.rows[0].values["card"]

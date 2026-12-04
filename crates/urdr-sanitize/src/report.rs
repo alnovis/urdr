@@ -261,18 +261,18 @@ impl Sanitizer<'_> {
     }
 
     /// A link's value as a key of its target profile: as written when the
-    /// target's key format takes all of it, a token of `shown` when the
-    /// target has a `key_category` and its format takes all of `shown`,
-    /// the very string the token is made of; none when it is not a key
-    /// there or the target is not configured.
+    /// target's key format takes all of it; when the target has a
+    /// `key_category`, a token made of `shown`, kept only if the format
+    /// takes the key that token resolves to, as following the link checks
+    /// it; none when it is not a key there or the target is not configured.
     fn link_value(&self, profile: &str, text: &NormText, shown: &str) -> Option<SafeValue> {
         let target = self.links.get(profile)?;
         Some(match &target.category {
             Some(category) => {
-                if !is_key(shown, &target.key) {
+                let canonical = self.detectors.canonical_for(category, shown);
+                if !is_key(NormText::new(&canonical).as_str(), &target.key) {
                     return None;
                 }
-                let canonical = self.detectors.canonical_for(category, shown);
                 SafeValue::Token(self.tokens.token(category, &canonical))
             }
             None => SafeValue::Text {
