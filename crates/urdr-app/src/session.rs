@@ -2119,15 +2119,21 @@ fn notice(source: &ConfigText, profile: &Profile, notice: &Notice) -> SafeText {
     let source = SafeText::from(source.clone());
     match notice {
         Notice::FieldAsText { field, language } => {
+            // The name as the profile writes it, wherever a fetch selects
+            // by it: the search, a row filter's search, the expansion.
             let field = profile
                 .search
                 .iter()
+                .chain(profile.row.filter_search.values())
                 .find_map(|s| match s {
-                    Search::Field { field: f, .. } if f.as_str() == field => {
-                        Some(SafeText::from(f.clone()))
-                    }
+                    Search::Field { field: f, .. } if f.as_str() == field => Some(f),
                     _ => None,
                 })
+                .or_else(|| {
+                    let expand = &profile.expand.as_ref()?.field;
+                    (expand.as_str() == field).then_some(expand)
+                })
+                .map(|f| SafeText::from(f.clone()))
                 .unwrap_or_else(|| SafeText::literal("(a field)"));
             let language = SafeText::literal(match language {
                 QueryLanguage::Lucene => "lucene",

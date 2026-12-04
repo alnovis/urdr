@@ -126,3 +126,58 @@ fn a_carried_field_keeps_its_collectors_protection_in_card_services_and_row() {
     assert!(page.contains("fields not carried 1"), "{page}");
     assert!(page.contains("fields hidden by source policy 1"), "{page}");
 }
+
+/// Selects by `till_id` only in a row filter's search, by `trace_id` only
+/// as the expansion's field.
+const SELECTING: &str = r#"
+description = "orders of a shop"
+key = '^[0-9]+$'
+example = "1042"
+search = [{ contains = "{key}" }]
+expand = { field = "trace_id", match = '^t[0-9]+$' }
+
+[row]
+identity = ["order"]
+create = "origin"
+filters = ["till"]
+filter_search = { till = { field = "till_id", equals = "{till}" } }
+
+[types]
+order = "int"
+till = "int"
+
+[[rule]]
+service = "shop"
+match = '^Order (?P<order>[0-9]+) at till (?P<till>[0-9]+)'
+role = "origin"
+
+[[rule]]
+service = "payment"
+match = '^Charged'
+bind = "expand"
+outcome = "passed"
+label = "charged"
+"#;
+
+#[test]
+fn a_field_searched_as_text_is_named_wherever_the_profile_selects_by_it() {
+    let catalog = Catalog::from_texts("", SOURCE, &[("orders", SELECTING)]).unwrap();
+    let (source, _) = catalog.sources.iter().next().unwrap();
+    let profile = &catalog.profiles["orders"];
+    let shown = |field: &str| {
+        let text = Notice::FieldAsText {
+            field: field.into(),
+            language: QueryLanguage::Logql,
+        };
+        notice(source, profile, &text).as_str().to_string()
+    };
+    for field in ["till_id", "trace_id"] {
+        assert!(
+            shown(field).contains(&format!("; field {field} was searched as text")),
+            "{}",
+            shown(field)
+        );
+    }
+    // A name the profile does not write is not repeated.
+    assert!(shown("other").contains("; field (a field) was searched"));
+}
