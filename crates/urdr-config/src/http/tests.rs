@@ -406,6 +406,7 @@ fn logical_fields_give_each_value_one_name() {
         source.fields["k8s.pod.name"].search,
         Some(FieldSearch::Text)
     );
+    assert!(fields("a = { read = \"x\", search = { json = \"order._id2\" } }\n").is_empty());
     assert_eq!(
         fields("a = { read = \"x\" }\n\"a.b\" = { read = \"y\" }\n"),
         ["source logs-qa: logical field a.b lies inside a; a value has one name"]
@@ -423,9 +424,23 @@ fn logical_fields_give_each_value_one_name() {
         bad_path[0].starts_with("source logs-qa: fields.\"a\".read: field 'x OR y' must be"),
         "{bad_path:?}"
     );
-    let one_form = "search is { field = \"<backend field>\" } or { text = true }, one of them";
+    let one_form = "search is { field = \"<backend field>\" }, { text = true } or { json = \"<path>\" }, one of them";
     for (search, expected) in [
         ("{ field = \"x\", text = true }", one_form),
+        ("{ field = \"x\", json = \"x\" }", one_form),
+        ("{ json = \"x\", text = true }", one_form),
+        (
+            "{ json = \"order..id\" }",
+            "fields.\"a\".search.json: 'order..id' is not identifiers joined by dots",
+        ),
+        (
+            "{ json = \"order.1x\" }",
+            "fields.\"a\".search.json: 'order.1x' is not identifiers joined by dots",
+        ),
+        (
+            "{ json = \"a-b\" }",
+            "fields.\"a\".search.json: 'a-b' is not identifiers joined by dots",
+        ),
         (
             "{ text = false }",
             "search.text must be true; a field only read takes no search",

@@ -144,7 +144,9 @@ fn mentions(message: &Message, term: &Term) -> bool {
             message.text.contains(needle.as_str())
                 || message.fields.values().any(|v| value_mentions(v, needle))
         }
-        Term::Field { path, value } => message.field_text(path).as_deref() == Some(value.as_str()),
+        Term::Field { path, value } | Term::Json { path, value } => {
+            message.field_text(path).as_deref() == Some(value.as_str())
+        }
     }
 }
 

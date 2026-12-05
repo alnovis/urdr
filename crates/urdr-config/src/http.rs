@@ -108,13 +108,17 @@ pub struct LogicalField {
     pub search: Option<FieldSearch>,
 }
 
-/// `search = { field = "<backend field>" }` or `search = { text = true }`.
+/// `search = { field = "<backend field>" }`, `search = { text = true }` or
+/// `search = { json = "<path in the line>" }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldSearch {
     /// A field term of the query language.
     Field(String),
     /// The value looked for in the text, then checked exactly on the field.
     Text,
+    /// A value of the JSON line at a path of identifiers joined by dots,
+    /// extracted by the backend (LogQL `| json`).
+    Json(String),
 }
 
 impl<'de> Deserialize<'de> for FieldSearch {
@@ -124,19 +128,33 @@ impl<'de> Deserialize<'de> for FieldSearch {
         struct Given {
             field: Option<String>,
             text: Option<bool>,
+            json: Option<String>,
         }
         let given = Given::deserialize(deserializer)?;
-        match (given.field, given.text) {
-            (Some(field), None) => Ok(FieldSearch::Field(field)),
-            (None, Some(true)) => Ok(FieldSearch::Text),
-            (None, Some(false)) => Err(serde::de::Error::custom(
+        match (given.field, given.text, given.json) {
+            (Some(field), None, None) => Ok(FieldSearch::Field(field)),
+            (None, Some(true), None) => Ok(FieldSearch::Text),
+            (None, None, Some(path)) => Ok(FieldSearch::Json(path)),
+            (None, Some(false), None) => Err(serde::de::Error::custom(
                 "search.text must be true; a field only read takes no search",
             )),
             _ => Err(serde::de::Error::custom(
-                "search is { field = \"<backend field>\" } or { text = true }, one of them",
+                "search is { field = \"<backend field>\" }, { text = true } or { json = \"<path>\" }, one of them",
             )),
         }
     }
+}
+
+/// Whether `path` is identifiers joined by dots, as `search.json` takes:
+/// each a letter or `_`, then letters, digits or `_`.
+pub fn json_path(path: &str) -> bool {
+    path.split('.').all(|part| {
+        let mut chars = part.chars();
+        chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 /// How one record becomes a message (sources.md, "Mapping"): for each part
@@ -745,8 +763,14 @@ impl HttpSource {
             let here = format!("{at}: fields.\"{name}\"");
             crate::profile::field_path(&here, name, problems);
             crate::profile::field_path(&format!("{here}.read"), &field.read, problems);
-            if let Some(FieldSearch::Field(backend)) = &field.search {
-                crate::profile::field_path(&format!("{here}.search"), backend, problems);
+            match &field.search {
+                Some(FieldSearch::Field(backend)) => {
+                    crate::profile::field_path(&format!("{here}.search"), backend, problems);
+                }
+                Some(FieldSearch::Json(path)) if !json_path(path) => problems.push(format!(
+                    "{here}.search.json: '{path}' is not identifiers joined by dots (a letter or _, then letters, digits or _)"
+                )),
+                _ => {}
             }
         }
         let names: Vec<&str> = self.fields.keys().map(String::as_str).collect();

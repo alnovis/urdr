@@ -154,10 +154,23 @@ impl<'a> Terms<'a> {
                         }
                         Ok(Term::Contains(value.clone()))
                     }
+                    Some(FieldSearch::Json(at)) => Ok(Term::Json {
+                        path: at.clone(),
+                        value: value.clone(),
+                    }),
                     None => Err(NotSearched(path.clone())),
                 }
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        // One query joins a JSON field with another JSON field only.
+        let json = |term: &Term| matches!(term, Term::Json { .. });
+        if backend.iter().any(json) && !backend.iter().all(json) {
+            let named = terms.iter().find_map(|term| match term {
+                Term::Field { path, .. } => Some(path.clone()),
+                _ => None,
+            });
+            return Err(NotSearched(named.unwrap_or_default()));
+        }
         Ok(Prepared {
             backend,
             local: terms,

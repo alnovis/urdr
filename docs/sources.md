@@ -500,13 +500,39 @@ names of their own, which a profile with `field_names = "logical"` uses
   backend's line writes it: an escaped character in the raw line can hide
   a value the parsed field holds, and the exact check removes what is too
   much, never restores what is missed.
+- `{ json = "<path>" }` is a value of the JSON line that a `logql` backend
+  extracts: the path is identifiers (a letter or `_`, then letters,
+  digits or `_`) joined by dots, one level each, so `order.id` is `id`
+  inside `order`. The query has no line filter before the parser, since
+  the raw line may write the value with JSON escapes; Loki parses every
+  line of the selector's streams in the window, which costs more than a
+  text search. Loki compares the extracted value as a string: `1` and
+  `1.0` are different values, and the exact check never restores what
+  the backend missed.
 - A value has one name: two logical names that read one path, a path read
   inside another one read, or a logical name inside another are refused.
 
 Through presets, `read` and `search` merge like other keys, but `search`
 is one value: a layer that sets `{ text = true }` replaces a `{ field }`
-below whole, and a table with both forms, or `text = false`, is refused.
+below whole, and a table with two forms, or `text = false`, is refused.
 `urd sources NAME --show` names both with their origin.
+
+A query joins its terms with OR, and LogQL cannot join a field of the
+JSON line with a term of another kind that way: a profile's `search`
+takes fields searched by `json` only, or none. A row filter replaces the
+search with its one term and an expansion batch searches one field, so a
+search by `json` and an expansion in the text go together. Each path is
+extracted under a label of its own, `urdr_search_N` with `N` from 0; Loki
+names it `urdr_search_N_extracted` when a stream already has that label,
+so the query drops both names before the parser and compares both after
+it:
+
+```text
+{job="shop"} | drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042"
+```
+
+These names are kept for the JSON search: a stream label of one of them
+is not in the answer of such a query.
 
 Under a profile with logical names a message holds only the declared
 fields, each as one key named by its logical name (`k8s.pod.name` is one
@@ -550,7 +576,9 @@ writes otherwise, are checked on every record.
 `field_names = "logical"` against one source before any request: a field
 a fetch selects by must be declared with a search the source can send
 (`{ field }` needs `query = "lucene"` and `{query}` in the request,
-`{ text = true }` a `lucene` or `logql` query with `{query}`); a path of
+`{ text = true }` a `lucene` or `logql` query with `{query}`, `{ json }`
+a `logql` query with `{query}`, and a `search` takes `json` fields only
+or none); a path of
 `allow`, `[categories]` or `service_values` must name a declared field
 whole, without `*` or `[]`, or JSON in the text under a root, and a path
 that would name both is refused; a rule's `fields.<group>` names a

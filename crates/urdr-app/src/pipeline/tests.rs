@@ -193,6 +193,47 @@ fn a_text_search_is_named_once_for_the_whole_call() {
 }
 
 #[test]
+fn a_json_field_goes_to_the_backend_by_its_path_and_never_beside_another_term() {
+    let source = SOURCE
+        .replace("query = \"lucene\"", "query = \"logql\"")
+        .replace(
+            "search = { field = \"application\" }",
+            "search = { json = \"app.name\" }",
+        );
+    let profile = "key = '^[a-z0-9-]+$'\nexample = \"order-api\"\nfield_names = \"logical\"\n\
+                   search = [{ field = \"app.name\", equals = \"{key}\" }]\n";
+    let catalog = Catalog::from_texts("", &source, &[("p", profile)]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
+    let asked = vec![field("app.name", "order-api")];
+    let prepared = terms.prepare(asked.clone()).unwrap();
+    assert_eq!(
+        prepared.backend,
+        [Term::Json {
+            path: "app.name".into(),
+            value: "order-api".into()
+        }]
+    );
+    assert_eq!(prepared.local, asked);
+    assert!(prepared.as_text.is_empty());
+    // Terms the pair check did not see: beside a text term, or a field
+    // searched in the text.
+    for other in [Term::Contains("x".into()), field("k8s.pod.name", "p")] {
+        assert!(
+            terms
+                .prepare(vec![field("app.name", "x"), other.clone()])
+                .is_err(),
+            "{other:?}"
+        );
+    }
+}
+
+#[test]
 fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
     let catalog = catalog(&profile("app.name", true));
     let terms = Terms::new(

@@ -32,6 +32,13 @@ pub enum Term {
         path: String,
         value: String,
     },
+    /// The value at `path` of the JSON line (identifiers joined by dots,
+    /// nested), as the backend extracts it, equals `value`. Only LogQL
+    /// sends it, and a query holds no other kind of term with it.
+    Json {
+        path: String,
+        value: String,
+    },
 }
 
 /// A profile's search terms with `key` put in for `{key}`.

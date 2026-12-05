@@ -127,6 +127,52 @@ fn a_field_a_fetch_selects_by_needs_a_search_the_source_can_send() {
 }
 
 #[test]
+fn a_json_search_goes_to_logql_and_shares_its_query_with_json_fields_only() {
+    // app.name in the JSON line, trace.id and k8s.pod.name in the text.
+    let json = SOURCE
+        .replace(
+            "search = { field = \"application\" }",
+            "search = { json = \"app.name\" }",
+        )
+        .replace(
+            "search = { field = \"trace_id\" }",
+            "search = { text = true }",
+        );
+    let logql = json.replace("query = \"lucene\"", "query = \"logql\"");
+    // An expansion batch is a query of its own.
+    assert_eq!(problems_on(&logql, "", ""), Vec::<String>::new());
+    assert_eq!(
+        problems_on(&json, "", ""),
+        [
+            "search 1: source logs searches app.name in the JSON line, which needs query = \"logql\" and {query} in the request"
+        ]
+    );
+    let key_only = logql.replace("q = \"{query}\"", "q = \"{key}\"");
+    assert_eq!(
+        problems_on(&key_only, "", ""),
+        [
+            "search 1: source logs searches app.name in the JSON line, which needs query = \"logql\" and {query} in the request",
+            "expand: source logs searches trace.id in the text, which needs query = \"lucene\" or \"logql\" and {query} in the request",
+        ]
+    );
+    let mixed = "search: source logs searches some of its terms in the JSON line and some not; one query takes JSON fields only or none";
+    for other in [
+        "{ contains = \"{key}\" }",
+        "{ field = \"k8s.pod.name\", equals = \"{key}\" }",
+    ] {
+        assert_eq!(
+            problems_on(
+                &logql,
+                "search = [{ field = \"app.name\", equals = \"{key}\" }]",
+                &format!("search = [{{ field = \"app.name\", equals = \"{{key}}\" }}, {other}]"),
+            ),
+            [mixed],
+            "{other}"
+        );
+    }
+}
+
+#[test]
 fn a_path_read_or_shown_is_a_declared_field_whole_or_json_in_the_text() {
     // service_values must stay in allow, so the wrong paths are added.
     assert_eq!(

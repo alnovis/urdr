@@ -148,6 +148,21 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
     for (at, field) in selected {
         searched(http, name, &at, field, &mut problems);
     }
+    // One query, terms joined by OR: LogQL joins a JSON field with another
+    // JSON field only. A row filter replaces the search with one term, and
+    // an expansion batch is one field.
+    let json = |term: &Search| match term {
+        Search::Field { field, .. } => http
+            .fields
+            .get(field.as_str())
+            .is_some_and(|f| matches!(f.search, Some(FieldSearch::Json(_)))),
+        _ => false,
+    };
+    if profile.search.iter().any(json) && !profile.search.iter().all(json) {
+        problems.push(format!(
+            "search: source {name} searches some of its terms in the JSON line and some not; one query takes JSON fields only or none"
+        ));
+    }
     // The paths read and shown: a declared field, or JSON in the text. The
     // sanitizer's paths see every root; a rule's group only the rule's own,
     // the one the engine reads it under.
@@ -215,6 +230,11 @@ fn searched(http: &HttpSource, name: &str, at: &str, field: &str, problems: &mut
         {
             problems.push(format!(
                 "{at}: source {name} searches {field} in the text, which needs query = \"lucene\" or \"logql\" and {{query}} in the request"
+            ));
+        }
+        Some(FieldSearch::Json(_)) if !(http.query == QueryLanguage::Logql && query) => {
+            problems.push(format!(
+                "{at}: source {name} searches {field} in the JSON line, which needs query = \"logql\" and {{query}} in the request"
             ));
         }
         Some(_) => {}

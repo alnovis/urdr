@@ -39,8 +39,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   `urd secret list` shows a secret of a set once with its sources. A
   source without `credentials` reads its own secrets as before.
 - Logical field names: `[fields]` on an HTTP source names its fields
-  apart from the collector's (`read`, and `search` as a field term or as
-  text), `field_names = "logical"` in a profile uses those names, and
+  apart from the collector's (`read`, and `search` as a field term, as
+  text, or for LogQL as a value of the JSON line, `{ json = "<path>" }`,
+  which Loki extracts and compares with no line filter before it),
+  `field_names = "logical"` in a profile uses those names, and
   `urd profile check --source <name>` checks the pair before any request.
   `timeline`, its expansion and the data probe of `urd sources --check
   --profile` search by the names the source declares for the backend and

@@ -251,6 +251,7 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                     None => "none".to_string(),
                     Some(FieldSearch::Field(backend)) => format!("field {backend}"),
                     Some(FieldSearch::Text) => "text".to_string(),
+                    Some(FieldSearch::Json(path)) => format!("json {path}"),
                 };
                 lines.line(format!(
                     "  field {logical}: read {} ({}), search {search} ({})",

@@ -16,12 +16,29 @@ pub struct Rendered {
     pub fallbacks: Vec<String>,
 }
 
+/// Terms no query can carry: a JSON field outside LogQL, or one joined
+/// with another kind of term, which LogQL cannot join with OR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unrenderable;
+
 /// The terms joined with OR, each escaped for `language`, and the source's
 /// filter joined to them with AND. Loading allows a filter with Lucene
 /// only.
-pub fn render(language: QueryLanguage, terms: &[Term], filter: Option<&Filter>) -> Rendered {
+pub fn render(
+    language: QueryLanguage,
+    terms: &[Term],
+    filter: Option<&Filter>,
+) -> Result<Rendered, Unrenderable> {
+    let json = terms
+        .iter()
+        .filter(|term| matches!(term, Term::Json { .. }))
+        .count();
+    if json > 0 && (language != QueryLanguage::Logql || json < terms.len()) {
+        return Err(Unrenderable);
+    }
     let mut fallbacks = Vec::new();
     let query = match language {
+        QueryLanguage::Logql if json > 0 => Some(logql_json(terms)),
         QueryLanguage::Lucene => {
             let parts: Vec<String> = terms
                 .iter()
@@ -29,6 +46,7 @@ pub fn render(language: QueryLanguage, terms: &[Term], filter: Option<&Filter>) 
                     Term::Contains(value) => phrase(value),
                     Term::Prefix(value) => format!("{}*", lucene_term(value)),
                     Term::Field { path, value } => format!("{path}:{}", phrase(value)),
+                    Term::Json { .. } => unreachable!("refused above"),
                 })
                 .collect();
             let search = match parts.len() {
@@ -56,6 +74,7 @@ pub fn render(language: QueryLanguage, terms: &[Term], filter: Option<&Filter>) 
                         fallbacks.push(path.clone());
                         regex::escape(value)
                     }
+                    Term::Json { .. } => unreachable!("rendered apart"),
                 })
                 .collect();
             Some(format!("|~ {}", logql_string(&alternatives.join("|"))))
@@ -68,7 +87,48 @@ pub fn render(language: QueryLanguage, terms: &[Term], filter: Option<&Filter>) 
             None
         }
     };
-    Rendered { query, fallbacks }
+    Ok(Rendered { query, fallbacks })
+}
+
+/// JSON fields of the line, joined with OR: each path extracted under a
+/// label of its own, `urdr_search_N`, then compared. No line filter
+/// before: the raw line may write a value with JSON escapes. A stream
+/// label of that name would win over the extracted one, which Loki then
+/// names `urdr_search_N_extracted`: both are dropped first, and both
+/// compared.
+fn logql_json(terms: &[Term]) -> String {
+    let mut paths: Vec<&str> = Vec::new();
+    let mut compared: Vec<String> = Vec::new();
+    for term in terms {
+        let Term::Json { path, value } = term else {
+            continue;
+        };
+        let n = match paths.iter().position(|p| p == path) {
+            Some(n) => n,
+            None => {
+                paths.push(path);
+                paths.len() - 1
+            }
+        };
+        let value = logql_string(value);
+        compared.push(format!(
+            "urdr_search_{n} = {value} or urdr_search_{n}_extracted = {value}"
+        ));
+    }
+    let dropped: Vec<String> = (0..paths.len())
+        .map(|n| format!("urdr_search_{n}, urdr_search_{n}_extracted"))
+        .collect();
+    let extracted: Vec<String> = paths
+        .iter()
+        .enumerate()
+        .map(|(n, path)| format!("urdr_search_{n}={}", logql_string(path)))
+        .collect();
+    format!(
+        "| drop {} | json {} | {}",
+        dropped.join(", "),
+        extracted.join(", "),
+        compared.join(" or ")
+    )
 }
 
 /// `{key}`: a Lucene term, the body of a LogQL string, or the plain value
@@ -127,7 +187,7 @@ mod tests {
 
     #[test]
     fn lucene_quotes_phrases_and_escapes_terms() {
-        let rendered = render(QueryLanguage::Lucene, &terms(), None);
+        let rendered = render(QueryLanguage::Lucene, &terms(), None).unwrap();
         assert_eq!(
             rendered.query.as_deref(),
             Some(r#"("a\"b\\c|d.e" OR a\"b\\c\|d.e_* OR store.id:"a\"b\\c|d.e")"#)
@@ -138,7 +198,7 @@ mod tests {
 
     #[test]
     fn logql_escapes_the_regex_then_the_string_and_falls_back_from_fields() {
-        let rendered = render(QueryLanguage::Logql, &terms(), None);
+        let rendered = render(QueryLanguage::Logql, &terms(), None).unwrap();
         // RE2: \ | . escaped; then the LogQL string doubles every backslash
         // and escapes the quote.
         assert_eq!(
@@ -151,7 +211,7 @@ mod tests {
 
     #[test]
     fn sql_builds_no_query_and_passes_the_key_as_it_is() {
-        let rendered = render(QueryLanguage::Sql, &terms(), None);
+        let rendered = render(QueryLanguage::Sql, &terms(), None).unwrap();
         assert_eq!(rendered.query, None);
         assert_eq!(rendered.fallbacks, ["store.id"]);
         assert_eq!(key(QueryLanguage::Sql, NASTY), NASTY);
@@ -163,7 +223,8 @@ mod tests {
             QueryLanguage::Lucene,
             &[Term::Contains("1042".into())],
             None,
-        );
+        )
+        .unwrap();
         assert_eq!(one.query.as_deref(), Some("\"1042\""));
     }
 
@@ -177,19 +238,75 @@ mod tests {
             QueryLanguage::Lucene,
             &[Term::Contains("1042".into())],
             Some(&filter),
-        );
+        )
+        .unwrap();
         assert_eq!(
             one.query.as_deref(),
             Some(r#""1042" AND env:"a\"b\\c|d.e""#)
         );
-        let all = render(QueryLanguage::Lucene, &terms(), Some(&filter));
+        let all = render(QueryLanguage::Lucene, &terms(), Some(&filter)).unwrap();
         assert!(
             all.query
                 .as_deref()
                 .unwrap()
                 .ends_with(r#") AND env:"a\"b\\c|d.e""#)
         );
-        let alone = render(QueryLanguage::Lucene, &[], Some(&filter));
+        let alone = render(QueryLanguage::Lucene, &[], Some(&filter)).unwrap();
         assert_eq!(alone.query.as_deref(), Some(r#"env:"a\"b\\c|d.e""#));
+    }
+
+    fn json(path: &str, value: &str) -> Term {
+        Term::Json {
+            path: path.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn logql_extracts_each_json_path_once_under_both_names_with_no_line_filter() {
+        let one = render(QueryLanguage::Logql, &[json("order.id", "1042")], None).unwrap();
+        assert_eq!(
+            one.query.as_deref(),
+            Some(
+                r#"| drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042""#
+            )
+        );
+        assert!(one.fallbacks.is_empty());
+        // A batch of values of one path, and a second path.
+        let many = render(
+            QueryLanguage::Logql,
+            &[
+                json("trace", "t1"),
+                json("trace", NASTY),
+                json("order.id", "7"),
+            ],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            many.query.as_deref(),
+            Some(concat!(
+                r#"| drop urdr_search_0, urdr_search_0_extracted, urdr_search_1, urdr_search_1_extracted"#,
+                r#" | json urdr_search_0="trace", urdr_search_1="order.id""#,
+                r#" | urdr_search_0 = "t1" or urdr_search_0_extracted = "t1""#,
+                r#" or urdr_search_0 = "a\"b\\c|d.e" or urdr_search_0_extracted = "a\"b\\c|d.e""#,
+                r#" or urdr_search_1 = "7" or urdr_search_1_extracted = "7""#,
+            ))
+        );
+    }
+
+    #[test]
+    fn a_json_field_outside_logql_or_beside_another_term_is_never_rendered() {
+        for language in [QueryLanguage::Lucene, QueryLanguage::Sql] {
+            assert_eq!(
+                render(language, &[json("order.id", "1042")], None),
+                Err(Unrenderable)
+            );
+        }
+        let mixed = [json("order.id", "1042"), Term::Contains("1042".into())];
+        assert_eq!(
+            render(QueryLanguage::Logql, &mixed, None),
+            Err(Unrenderable)
+        );
     }
 }
