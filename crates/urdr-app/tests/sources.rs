@@ -303,6 +303,7 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
             "{text}"
         );
         assert!(!text.contains("1042") && !text.contains("till"), "{text}");
+        assert!(!text.contains("  field "), "{text}");
 
         // A filtered source counts only what its timeline would keep.
         let hits = format!(
@@ -369,29 +370,7 @@ fn a_data_probe_of_logical_names_asks_by_the_backends_and_counts_what_matches() 
             at(5)
         );
         let (port, seen) = serve("200 OK", hits).await;
-        let fields = "[source.remote.fields]\n\"order.id\" = { read = \"order_ref\", search = { field = \"order_id\" } }\n";
-        let logical = PROFILE
-            .replacen("key = ", "field_names = \"logical\"\nkey = ", 1)
-            .replacen(
-                "search = [{ contains = \"{key}\" }]",
-                "search = [{ field = \"order.id\", equals = \"{key}\" }]",
-                1,
-            );
-        let catalog = Catalog::with_presets(
-            "",
-            &http_source(port, fields),
-            &[("orders", &logical)],
-            &urdr_app::presets(),
-        )
-        .unwrap();
-        let shown = sources(
-            &catalog,
-            Some("remote"),
-            Probe::Data { profile: "orders" },
-            &none(),
-        )
-        .await
-        .unwrap();
+        let shown = probe_logical(port, "").await;
         let text = &shown.text;
         assert!(text.contains("  data: mapped 1 messages in "), "{text}");
         assert!(text.contains(", fields 1 distinct keys\n"), "{text}");
@@ -400,6 +379,92 @@ fn a_data_probe_of_logical_names_asks_by_the_backends_and_counts_what_matches() 
             asked.contains("order_id") && !asked.contains("order.id"),
             "{asked}"
         );
+    });
+}
+
+/// The data probe of PROFILE in logical names on a source at `port`
+/// declaring `order.id` and `more` fields.
+async fn probe_logical(port: u16, more: &str) -> Report {
+    let fields = format!(
+        "[source.remote.fields]\n\"order.id\" = {{ read = \"order_ref\", search = {{ field = \"order_id\" }} }}\n{more}"
+    );
+    let logical = PROFILE
+        .replacen("key = ", "field_names = \"logical\"\nkey = ", 1)
+        .replacen(
+            "search = [{ contains = \"{key}\" }]",
+            "search = [{ field = \"order.id\", equals = \"{key}\" }]",
+            1,
+        );
+    let catalog = Catalog::with_presets(
+        "",
+        &http_source(port, &fields),
+        &[("orders", &logical)],
+        &urdr_app::presets(),
+    )
+    .unwrap();
+    sources(
+        &catalog,
+        Some("remote"),
+        Probe::Data { profile: "orders" },
+        &none(),
+    )
+    .await
+    .unwrap()
+}
+
+#[test]
+fn a_data_probe_of_logical_names_counts_each_declared_field_in_what_it_keeps() {
+    run(async {
+        let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
+        // Only the record of another order has `extra`.
+        let hits = format!(
+            r#"{{"hits": [
+              {{"time": "{}", "service": "orders", "text": "Order 1042 placed", "fields": {{"order_ref": "1042", "till": 7, "payload": {{"a": 1}}}}}},
+              {{"time": "{}", "service": "orders", "text": "Order 1042 paid", "fields": {{"order_ref": "1042"}}}},
+              {{"time": "{}", "service": "orders", "text": "Order 7 placed", "fields": {{"order_ref": "7", "extra": "x"}}}}
+            ]}}"#,
+            at(10),
+            at(5),
+            at(4)
+        );
+        let (port, _seen) = serve("200 OK", hits).await;
+        let more = "till = { read = \"till\" }\npayload = { read = \"payload\" }\nextra = { read = \"extra\" }\n";
+        let shown = probe_logical(port, more).await;
+        let text = &shown.text;
+        assert!(shown.ok, "{text}");
+        assert!(text.contains("  data: mapped 2 messages in "), "{text}");
+        assert!(
+            text.ends_with(
+                "\n  field extra: 0 of 2\n  field order.id: 2 of 2\n  field payload: 0 of 2; 1 left out (object or array)\n  field till: 1 of 2\n"
+            ),
+            "{text}"
+        );
+    });
+}
+
+#[test]
+fn a_data_probe_of_logical_names_that_keeps_nothing_leaves_presence_unchecked() {
+    run(async {
+        let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
+        // An empty page, and a page the exact check leaves empty.
+        let other = format!(
+            r#"{{"hits": [{{"time": "{}", "service": "orders", "text": "Order 7 placed", "fields": {{"order_ref": "7"}}}}]}}"#,
+            at(5)
+        );
+        for hits in [r#"{"hits": []}"#.to_string(), other] {
+            let (port, _seen) = serve("200 OK", hits).await;
+            let shown = probe_logical(port, "till = { read = \"till\" }\n").await;
+            let text = &shown.text;
+            assert!(
+                text.contains("  data: the example key found nothing in the last hour (")
+                    && text.ends_with("); field presence unchecked\n"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("map not exercised") && !text.contains("  field "),
+                "{text}"
+            );
+        }
     });
 }
 

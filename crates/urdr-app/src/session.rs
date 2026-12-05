@@ -1021,7 +1021,7 @@ impl App {
         // Every record keeps the id the fetch gave it.
         let mut records = records;
         pipeline::sort(&mut records);
-        let not_carried: usize = records.iter().map(|r| r.dropped).sum();
+        let not_carried: usize = records.iter().map(|r| r.dropped.len()).sum();
         // By position, as the messages: the collector's keys of a record.
         let (sorted, carried): (Vec<(InternalId, Message)>, Vec<Option<Carried>>) = records
             .into_iter()

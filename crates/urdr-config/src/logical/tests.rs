@@ -235,7 +235,7 @@ fn a_record_keeps_only_its_declared_fields_under_their_names() {
     assert_eq!(flat.carried.keys("trace.id"), None);
     // An object is not carried: its parts would lose the policy of the
     // whole.
-    assert_eq!(flat.dropped, 1);
+    assert_eq!(flat.dropped, ["labels"]);
     let nested = normalize(&fields, message("meta = { pod = \"p-1\" }"));
     assert_eq!(
         nested.message.field_text("k8s.pod.name").as_deref(),

@@ -701,9 +701,11 @@ fn data_request(asked: &DataTerms<'_>, max_messages: usize) -> Request {
     }
 }
 
-/// Counts of a data probe: no value, no field name, not the key.
-/// What a timeline keeps is counted: the source's filter and the search
-/// terms, both checked exactly, as `session` does.
+/// Counts of a data probe: no value, no field name read from a message,
+/// not the key; a profile naming logical fields gets one line per field
+/// the source declares, by its declared name. What a timeline keeps is
+/// counted: the source's filter and the search terms, both checked
+/// exactly, as `session` does.
 fn data(
     name: &ConfigText,
     asked: &DataTerms<'_>,
@@ -731,9 +733,16 @@ fn data(
             _ => 0,
         })
         .sum();
+    let declared = asked.plan.declared();
     if messages.is_empty() {
+        // The search fields may be what a record lacks: the records left
+        // out say nothing of the others.
+        let unchecked = match declared {
+            Some(_) => "field presence unchecked",
+            None => "map not exercised",
+        };
         lines.line(format!(
-            "  data: the example key found nothing in the last hour ({}); map not exercised",
+            "  data: the example key found nothing in the last hour ({}); {unchecked}",
             took(started)
         ));
         return;
@@ -754,6 +763,26 @@ fn data(
         took(started),
         keys.len()
     ));
+    for field in declared.into_iter().flatten() {
+        let found = messages
+            .iter()
+            .filter(|m| m.fields.contains_key(field))
+            .count();
+        let left_out = kept
+            .records
+            .iter()
+            .filter(|r| r.dropped.iter().any(|d| d == field))
+            .count();
+        let left_out = if left_out > 0 {
+            format!("; {left_out} left out (object or array)")
+        } else {
+            String::new()
+        };
+        lines.line(format!(
+            "  field {field}: {found} of {}{left_out}",
+            messages.len()
+        ));
+    }
 }
 
 fn failed(name: &ConfigText, what: &str, error: FetchError, lines: &mut Lines) {

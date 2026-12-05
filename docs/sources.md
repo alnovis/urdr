@@ -766,8 +766,28 @@ request it warns of secrets in the wrong place (see "Secrets").
 the last hour, one page, and counts what the map made of the messages:
 `data: mapped 12 messages in 280 ms: level set 9, fields 4 distinct keys;
 2 outside the window`. That catches a map that reads the wrong field or
-unit on real messages, and prints no value, no field name and not the key.
-When the example finds nothing, it says that the map was not exercised.
+unit on real messages, and prints no value, no field name read from a
+message and not the key. When the example finds nothing, it says that the
+map was not exercised.
+
+For a profile with `field_names = "logical"` a line follows for every
+field the source declares in `[fields]`, in the order of their names:
+
+```text
+  field extra: 0 of 2
+  field order.id: 2 of 2
+  field payload: 0 of 2; 1 left out (object or array)
+  field till: 1 of 2
+```
+
+The count is over the messages counted in `mapped`: the first page,
+after the source's `filter` and the exact check of the terms. `0 of 2`
+says the field is in neither of those two, nothing about the messages
+left out; a value of `null`, `""` or `false` counts as present. A field
+found as an object or an array is not carried and is counted apart. A
+count of 0 is information, not a failure. When nothing is kept, which a
+search field missing from every message also gives, the line says `field
+presence unchecked` instead of `map not exercised`.
 
 `urd sources NAME --show` prints the settings a source runs with, each
 with where it comes from: the file under `sources/` that defines it, its

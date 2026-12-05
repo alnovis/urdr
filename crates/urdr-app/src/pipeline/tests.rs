@@ -225,7 +225,7 @@ fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
     let fields: Vec<_> = kept
         .records
         .iter()
-        .map(|r| (r.message.fields.clone(), r.dropped))
+        .map(|r| (r.message.fields.clone(), r.dropped.clone()))
         .collect();
     assert_eq!(
         fields,
@@ -233,11 +233,11 @@ fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
             (
                 serde_json::from_str(r#"{"app.name": "order-api", "k8s.pod.name": "pod-1"}"#)
                     .unwrap(),
-                0
+                Vec::new()
             ),
             (
                 serde_json::from_str(r#"{"app.name": "order-api"}"#).unwrap(),
-                1
+                vec!["k8s.pod.name".to_string()]
             ),
         ]
     );

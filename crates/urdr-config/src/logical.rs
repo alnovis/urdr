@@ -19,9 +19,10 @@ use crate::source::Source;
 pub struct Normalized {
     pub message: Message,
     pub carried: Carried,
-    /// Declared fields whose value is an object or an array, left out:
-    /// a part of a tree cannot carry the policy of the whole yet.
-    pub dropped: usize,
+    /// Declared fields whose value is an object or an array, left out by
+    /// logical name: a part of a tree cannot carry the policy of the whole
+    /// yet.
+    pub dropped: Vec<String>,
 }
 
 /// The keys each logical field was read by in its record, one per level,
@@ -40,13 +41,13 @@ impl Carried {
 pub fn normalize(fields: &BTreeMap<String, LogicalField>, mut message: Message) -> Normalized {
     let mut logical = BTreeMap::new();
     let mut carried = BTreeMap::new();
-    let mut dropped = 0;
+    let mut dropped = Vec::new();
     for (name, field) in fields {
         let Some((value, keys)) = message.field_at(&field.read) else {
             continue;
         };
         if value.is_object() || value.is_array() {
-            dropped += 1;
+            dropped.push(name.clone());
             continue;
         }
         logical.insert(name.clone(), value.clone());

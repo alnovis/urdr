@@ -47,7 +47,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   check every record exactly under logical names; a pair the check
   refuses, they refuse before the key, the credentials and any request.
   A field searched as text, as declared, gets a notice in the `timeline`
-  header; the data probe prints counts only. A record under logical
+  header; the data probe prints counts only, and for each field the
+  source declares, in how many of the messages it kept the field is
+  found and how many held it as an object or an array, left out. A
+  record under logical
   names holds only the declared scalar fields, each keeping the
   protection its collector's keys gave it (categories, secret and person
   key names, a protected key above it).

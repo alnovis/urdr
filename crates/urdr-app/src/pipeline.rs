@@ -45,8 +45,9 @@ pub(crate) struct Record {
     /// With only the declared fields, under their logical names, for a
     /// profile naming them; as returned otherwise.
     pub message: Message,
-    /// Declared fields left out of it as objects or arrays.
-    pub dropped: usize,
+    /// Declared fields left out of it as objects or arrays, by logical
+    /// name.
+    pub dropped: Vec<String>,
     /// The collector's keys each logical field was read by, for a profile
     /// naming them: the field keeps the protection they gave it.
     pub carried: Option<Carried>,
@@ -110,6 +111,13 @@ impl<'a> Terms<'a> {
             _ => None,
         };
         Ok(Self { logical })
+    }
+
+    /// The logical fields the source declares, by name, for a profile
+    /// naming them.
+    pub(crate) fn declared(&self) -> Option<impl Iterator<Item = &'a str>> {
+        self.logical
+            .map(|http| http.fields.keys().map(String::as_str))
     }
 
     /// The backend's terms and the exact ones; a profile naming the
@@ -186,7 +194,7 @@ impl<'a> Terms<'a> {
                         Some(normalized.carried),
                     )
                 }
-                None => (message, 0, None),
+                None => (message, Vec::new(), None),
             };
             if !matches(&message, local) {
                 kept.unmatched += 1;
