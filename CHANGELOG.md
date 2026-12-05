@@ -38,6 +38,15 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   takes `--own` for a source's own secret after it moved to a set, and
   `urd secret list` shows a secret of a set once with its sources. A
   source without `credentials` reads its own secrets as before.
+- A `sql` source whose template carries `{query}` gets the profile's
+  search terms as one condition in parentheses, joined with OR, every
+  value and map key bound as a ClickHouse query parameter
+  (`param_urdr_q0` on), never written into the SQL: a field term is a
+  column compared as text, text is looked for in `Body`, and the
+  expansion runs. `[fields]` searches a column (`{ field = "TraceId" }`)
+  or one key of a map column (`{ field = "LogAttributes", entry =
+  "order.id" }`), the key required to be there. A template without
+  `{query}` works as before.
 - Logical field names: `[fields]` on an HTTP source names its fields
   apart from the collector's (`read`, and `search` as a field term, as
   text, or for LogQL as a value of the JSON line, `{ json = "<path>" }`,

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use urdr_model::message::Message;
 
 use crate::config::Config;
-use crate::http::{FieldSearch, HttpSource, LogicalField, QueryLanguage};
+use crate::http::{FieldSearch, HttpSource, LogicalField, QueryLanguage, sql_identifier};
 use crate::path::{Part, Path};
 use crate::profile::{FieldNames, FieldValue, Profile, Search};
 use crate::source::Source;
@@ -220,16 +220,33 @@ fn searched(http: &HttpSource, name: &str, at: &str, field: &str, problems: &mut
         None => problems.push(format!(
             "{at}: source {name} declares no search for {field}, and a fetch selects by it"
         )),
-        Some(FieldSearch::Field(_)) if !(http.query == QueryLanguage::Lucene && query) => {
-            problems.push(format!(
-                "{at}: source {name} searches {field} as a field, which needs query = \"lucene\" and {{query}} in the request"
-            ));
-        }
-        Some(FieldSearch::Text)
-            if !(matches!(http.query, QueryLanguage::Lucene | QueryLanguage::Logql) && query) =>
+        Some(FieldSearch::Field(_))
+            if !(matches!(http.query, QueryLanguage::Lucene | QueryLanguage::Sql) && query) =>
         {
             problems.push(format!(
-                "{at}: source {name} searches {field} in the text, which needs query = \"lucene\" or \"logql\" and {{query}} in the request"
+                "{at}: source {name} searches {field} as a field, which needs query = \"lucene\" or \"sql\" and {{query}} in the request"
+            ));
+        }
+        Some(FieldSearch::Field(column))
+            if http.query == QueryLanguage::Sql && !sql_identifier(column) =>
+        {
+            problems.push(format!(
+                "{at}: source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
+            ));
+        }
+        Some(FieldSearch::Entry { .. }) if !(http.query == QueryLanguage::Sql && query) => {
+            problems.push(format!(
+                "{at}: source {name} searches {field} as an entry of a map, which needs query = \"sql\" and {{query}} in the request"
+            ));
+        }
+        Some(FieldSearch::Entry { field: column, .. }) if !sql_identifier(column) => {
+            problems.push(format!(
+                "{at}: source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
+            ));
+        }
+        Some(FieldSearch::Text) if !query => {
+            problems.push(format!(
+                "{at}: source {name} searches {field} in the text, which needs {{query}} in the request"
             ));
         }
         Some(FieldSearch::Json(_)) if !(http.query == QueryLanguage::Logql && query) => {

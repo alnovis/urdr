@@ -154,6 +154,11 @@ impl<'a> Terms<'a> {
                         }
                         Ok(Term::Contains(value.clone()))
                     }
+                    Some(FieldSearch::Entry { field, entry }) => Ok(Term::Map {
+                        column: field.clone(),
+                        entry: entry.clone(),
+                        value: value.clone(),
+                    }),
                     Some(FieldSearch::Json(at)) => Ok(Term::Json {
                         path: at.clone(),
                         value: value.clone(),

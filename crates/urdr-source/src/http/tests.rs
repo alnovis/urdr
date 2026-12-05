@@ -385,6 +385,106 @@ fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
     });
 }
 
+/// A SQL source on `port` whose query parameter is `sql`, with `params`
+/// besides.
+fn sql_on(port: u16, sql: &str, params: &str) -> HttpSource {
+    let text = format!(
+        r#"
+[source.ch]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "sql"
+time_format = "epoch_ms"
+map = '.data[] | {{time: .t, service: "s", text: .b}}'
+request = {{ path = "/", params = {{ query = "{sql}", param_key = "{{key}}"{params} }} }}
+"#
+    );
+    match sources_from_toml(&text).unwrap().remove("ch") {
+        Some(Source::Http(http)) => *http,
+        _ => panic!("an http source"),
+    }
+}
+
+/// The query parameters of a request line, decoded.
+fn query_pairs(line: &str) -> Vec<(String, String)> {
+    let target = line.split(' ').nth(1).unwrap();
+    reqwest::Url::parse(&format!("http://x{target}"))
+        .unwrap()
+        .query_pairs()
+        .map(|(n, v)| (n.into_owned(), v.into_owned()))
+        .collect()
+}
+
+fn sql_request() -> Request {
+    Request {
+        terms: vec![
+            Term::Contains("1042".into()),
+            Term::Field {
+                path: "TraceId".into(),
+                value: "t'1".into(),
+            },
+        ],
+        key: "1042".into(),
+        ..window_request(100)
+    }
+}
+
+#[test]
+fn a_sql_template_with_query_gets_the_terms_with_their_values_bound() {
+    run(async {
+        let (port, seen) = serve(ok(br#"{"data": []}"#)).await;
+        let config = sql_on(
+            port,
+            "SELECT b, t FROM logs WHERE t > 0 AND {query} FORMAT JSON",
+            "",
+        );
+        let fetched = fetcher(&config).fetch(&sql_request()).await.unwrap();
+        assert!(fetched.notices.is_empty(), "{:?}", fetched.notices);
+        let pairs = query_pairs(&seen.await.unwrap().unwrap().line);
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(
+            get("query"),
+            Some(
+                "SELECT b, t FROM logs WHERE t > 0 AND (position(Body, {urdr_q0:String}) > 0 OR toString(TraceId) = {urdr_q1:String}) FORMAT JSON"
+            )
+        );
+        assert_eq!(get("param_urdr_q0"), Some("1042"));
+        assert_eq!(get("param_urdr_q1"), Some("t'1"));
+        assert_eq!(get("param_key"), Some("1042"));
+    });
+}
+
+#[test]
+fn a_sql_template_without_query_sends_the_key_alone_as_it_did() {
+    run(async {
+        let (port, seen) = serve(ok(br#"{"data": []}"#)).await;
+        let config = sql_on(
+            port,
+            "SELECT b, t FROM logs WHERE position(b, {{key:String}}) > 0 FORMAT JSON",
+            ", param_urdr_q0 = \"mine\"",
+        );
+        let fetched = fetcher(&config).fetch(&sql_request()).await.unwrap();
+        assert_eq!(
+            fetched.notices,
+            [Notice::FieldAsText {
+                field: "TraceId".into(),
+                language: QueryLanguage::Sql,
+            }]
+        );
+        let pairs = query_pairs(&seen.await.unwrap().unwrap().line);
+        let names: Vec<&str> = pairs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["param_key", "param_urdr_q0", "query"]);
+        assert!(pairs.contains(&("param_key".into(), "1042".into())));
+        // A parameter of its own goes as it is.
+        assert!(pairs.contains(&("param_urdr_q0".into(), "mine".into())));
+    });
+}
+
 /// The messages of a source in `query` whose `map` reads `body` as it is
 /// served.
 async fn labelled(query: &str, map: &str, body: &'static [u8]) -> Vec<Message> {

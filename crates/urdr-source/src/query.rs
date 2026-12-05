@@ -3,27 +3,32 @@
 //! goes to adds its own layer: URL encoding for parameters, a JSON string
 //! for the body.
 
-use urdr_config::http::{Filter, QueryLanguage};
+use urdr_config::http::{Filter, QueryLanguage, SQL_BINDING, sql_identifier};
 
 use crate::Term;
 
-/// `{query}` for a request, and the fields a field search fell back from.
+/// `{query}` for a request, the fields a field search fell back from, and
+/// the values a SQL search binds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
-    /// None for `sql`: the key goes as a parameter instead.
+    /// None for `sql` without `{query}`: the key goes as a parameter
+    /// instead.
     pub query: Option<String>,
     /// Field searches this language cannot do, done as `contains`.
     pub fallbacks: Vec<String>,
+    /// Name and value of each parameter the query binds, `urdr_q0` on.
+    pub bindings: Vec<(String, String)>,
 }
 
 /// Terms no query can carry: a JSON field outside LogQL, or one joined
-/// with another kind of term, which LogQL cannot join with OR.
+/// with another kind of term, which LogQL cannot join with OR; a map entry
+/// or a column that is no identifier outside a SQL search with `{query}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unrenderable;
 
 /// The terms joined with OR, each escaped for `language`, and the source's
 /// filter joined to them with AND. Loading allows a filter with Lucene
-/// only.
+/// only. A SQL template with `{query}` takes [`sql`] instead.
 pub fn render(
     language: QueryLanguage,
     terms: &[Term],
@@ -36,6 +41,9 @@ pub fn render(
     if json > 0 && (language != QueryLanguage::Logql || json < terms.len()) {
         return Err(Unrenderable);
     }
+    if terms.iter().any(|term| matches!(term, Term::Map { .. })) {
+        return Err(Unrenderable);
+    }
     let mut fallbacks = Vec::new();
     let query = match language {
         QueryLanguage::Logql if json > 0 => Some(logql_json(terms)),
@@ -46,7 +54,7 @@ pub fn render(
                     Term::Contains(value) => phrase(value),
                     Term::Prefix(value) => format!("{}*", lucene_term(value)),
                     Term::Field { path, value } => format!("{path}:{}", phrase(value)),
-                    Term::Json { .. } => unreachable!("refused above"),
+                    Term::Json { .. } | Term::Map { .. } => unreachable!("refused above"),
                 })
                 .collect();
             let search = match parts.len() {
@@ -75,6 +83,7 @@ pub fn render(
                         regex::escape(value)
                     }
                     Term::Json { .. } => unreachable!("rendered apart"),
+                    Term::Map { .. } => unreachable!("refused above"),
                 })
                 .collect();
             Some(format!("|~ {}", logql_string(&alternatives.join("|"))))
@@ -87,7 +96,63 @@ pub fn render(
             None
         }
     };
-    Ok(Rendered { query, fallbacks })
+    Ok(Rendered {
+        query,
+        fallbacks,
+        bindings: Vec::new(),
+    })
+}
+
+/// `{query}` of a SQL template: the terms joined with OR inside
+/// parentheses, so an AND around it keeps every branch, `(true)` for none.
+/// Every value, and every key of a map, is bound as a parameter, never
+/// written into the query. A column is an identifier, its value compared
+/// as text as the core compares a field; a map entry must be present, its
+/// type's default value never matching. Text is looked for in `Body`, the
+/// column of the OpenTelemetry schema; a prefix as a substring, which
+/// keeps everything the core's check keeps.
+pub fn sql(terms: &[Term]) -> Result<Rendered, Unrenderable> {
+    let mut bindings: Vec<(String, String)> = Vec::new();
+    let mut bind = |value: &str| {
+        let name = format!("{SQL_BINDING}{}", bindings.len());
+        let placeholder = format!("{{{name}:String}}");
+        bindings.push((name, value.to_string()));
+        placeholder
+    };
+    let mut parts = Vec::new();
+    for term in terms {
+        parts.push(match term {
+            Term::Contains(value) | Term::Prefix(value) => {
+                format!("position(Body, {}) > 0", bind(value))
+            }
+            Term::Field { path, value } if sql_identifier(path) => {
+                format!("toString({path}) = {}", bind(value))
+            }
+            Term::Map {
+                column,
+                entry,
+                value,
+            } if sql_identifier(column) => {
+                let key = bind(entry);
+                format!(
+                    "(mapContains({column}, {key}) AND toString({column}[{key}]) = {})",
+                    bind(value)
+                )
+            }
+            Term::Field { .. } | Term::Map { .. } | Term::Json { .. } => {
+                return Err(Unrenderable);
+            }
+        });
+    }
+    let query = match parts.is_empty() {
+        true => "(true)".to_string(),
+        false => format!("({})", parts.join(" OR ")),
+    };
+    Ok(Rendered {
+        query: Some(query),
+        fallbacks: Vec::new(),
+        bindings,
+    })
 }
 
 /// Whether `name` is a label the JSON search keeps for itself,
@@ -306,6 +371,97 @@ mod tests {
                 r#" | drop urdr_search_0, urdr_search_0_extracted, urdr_search_1, urdr_search_1_extracted"#,
             ))
         );
+    }
+
+    fn map(column: &str, entry: &str, value: &str) -> Term {
+        Term::Map {
+            column: column.into(),
+            entry: entry.into(),
+            value: value.into(),
+        }
+    }
+
+    #[test]
+    fn sql_binds_every_value_and_key_and_keeps_its_terms_in_parentheses() {
+        let rendered = sql(&[
+            Term::Contains(NASTY.into()),
+            Term::Prefix("1042".into()),
+            Term::Field {
+                path: "TraceId".into(),
+                value: "t1".into(),
+            },
+            map("LogAttributes", "order.id", NASTY),
+        ])
+        .unwrap();
+        assert_eq!(
+            rendered.query.as_deref(),
+            Some(concat!(
+                "(position(Body, {urdr_q0:String}) > 0",
+                " OR position(Body, {urdr_q1:String}) > 0",
+                " OR toString(TraceId) = {urdr_q2:String}",
+                " OR (mapContains(LogAttributes, {urdr_q3:String})",
+                " AND toString(LogAttributes[{urdr_q3:String}]) = {urdr_q4:String}))",
+            ))
+        );
+        let bound = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(n, v)| (n.to_string(), v.to_string()))
+                .collect()
+        };
+        assert_eq!(
+            rendered.bindings,
+            bound(&[
+                ("urdr_q0", NASTY),
+                ("urdr_q1", "1042"),
+                ("urdr_q2", "t1"),
+                ("urdr_q3", "order.id"),
+                ("urdr_q4", NASTY),
+            ])
+        );
+        assert!(rendered.fallbacks.is_empty());
+        // One term is in parentheses too: an AND around it keeps it.
+        let one = sql(&[Term::Contains("1042".into())]).unwrap();
+        assert_eq!(
+            one.query.as_deref(),
+            Some("(position(Body, {urdr_q0:String}) > 0)")
+        );
+        let none = sql(&[]).unwrap();
+        assert_eq!(none.query.as_deref(), Some("(true)"));
+        assert!(none.bindings.is_empty());
+    }
+
+    #[test]
+    fn sql_refuses_a_column_that_is_no_identifier_and_a_json_field() {
+        for term in [
+            Term::Field {
+                path: "a.b".into(),
+                value: "1".into(),
+            },
+            Term::Field {
+                path: "x) OR (1".into(),
+                value: "1".into(),
+            },
+            map("Log-Attributes", "k", "v"),
+            json("order.id", "1042"),
+        ] {
+            assert_eq!(
+                sql(std::slice::from_ref(&term)),
+                Err(Unrenderable),
+                "{term:?}"
+            );
+        }
+        // A map entry outside a SQL search with {query}.
+        for language in [
+            QueryLanguage::Lucene,
+            QueryLanguage::Logql,
+            QueryLanguage::Sql,
+        ] {
+            assert_eq!(
+                render(language, &[map("LogAttributes", "k", "v")], None),
+                Err(Unrenderable)
+            );
+        }
     }
 
     #[test]

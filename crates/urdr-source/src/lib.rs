@@ -39,6 +39,13 @@ pub enum Term {
         path: String,
         value: String,
     },
+    /// The value of key `entry` of map column `column` equals `value`, the
+    /// key present. Only SQL with `{query}` sends it.
+    Map {
+        column: String,
+        entry: String,
+        value: String,
+    },
 }
 
 /// A profile's search terms with `key` put in for `{key}`.

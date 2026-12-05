@@ -210,11 +210,9 @@ fn a_url_carries_no_user_query_or_fragment() {
 
 #[test]
 fn the_request_must_carry_the_key_in_its_language() {
+    // SQL takes {query} as a predicate with its values bound.
     let sql = with(r#"query = "lucene""#, r#"query = "sql""#);
-    assert_eq!(
-        problems(&sql),
-        ["source logs-qa: query = \"sql\" builds no {query}; pass {key} as a parameter"]
-    );
+    assert!(problems(&sql).is_empty());
     let none = with(r#"query_string = "{query}""#, r#"query_string = "*""#);
     assert_eq!(
         problems(&none),
@@ -407,6 +405,12 @@ fn logical_fields_give_each_value_one_name() {
         Some(FieldSearch::Text)
     );
     assert!(fields("a = { read = \"x\", search = { json = \"order._id2\" } }\n").is_empty());
+    assert!(
+        fields(
+            "a = { read = \"x\", search = { field = \"LogAttributes\", entry = \"order.id\" } }\n"
+        )
+        .is_empty()
+    );
     assert_eq!(
         fields("a = { read = \"x\" }\n\"a.b\" = { read = \"y\" }\n"),
         ["source logs-qa: logical field a.b lies inside a; a value has one name"]
@@ -424,11 +428,17 @@ fn logical_fields_give_each_value_one_name() {
         bad_path[0].starts_with("source logs-qa: fields.\"a\".read: field 'x OR y' must be"),
         "{bad_path:?}"
     );
-    let one_form = "search is { field = \"<backend field>\" }, { text = true } or { json = \"<path>\" }, one of them";
+    let one_form = "search is { field = \"<backend field>\" } with an optional entry = \"<key>\", { text = true } or { json = \"<path>\" }, one of them";
     for (search, expected) in [
         ("{ field = \"x\", text = true }", one_form),
         ("{ field = \"x\", json = \"x\" }", one_form),
         ("{ json = \"x\", text = true }", one_form),
+        ("{ entry = \"order.id\" }", one_form),
+        ("{ field = \"x\", entry = \"k\", text = true }", one_form),
+        (
+            "{ field = \"x\", entry = \"\" }",
+            "fields.\"a\".search.entry: empty",
+        ),
         (
             "{ json = \"order..id\" }",
             "fields.\"a\".search.json: 'order..id' is not identifiers joined by dots",
@@ -452,5 +462,44 @@ fn logical_fields_give_each_value_one_name() {
             found.len() == 1 && found[0].contains(expected),
             "{search}: {found:?}"
         );
+    }
+}
+
+/// A SQL source whose query is `sql` and parameters `params`.
+fn sql_source(sql: &str, params: &str) -> String {
+    format!(
+        "[source.ch]\ntype = \"http\"\nurl = \"https://ch.example\"\nquery = \"sql\"\n\
+         map = \".data[]\"\nrequest = {{ path = \"/\", params = {{ query = \"{sql}\"{params} }} }}\n"
+    )
+}
+
+#[test]
+fn a_sql_search_with_query_keeps_the_names_of_its_bindings() {
+    let mine = ", param_urdr_q0 = \"x\", param_urdr_qx = \"y\", param_key = \"{key}\"";
+    assert_eq!(
+        problems(&sql_source("SELECT 1 WHERE {query}", mine)),
+        [
+            "source ch: request.params.param_urdr_q0: names param_urdr_q<n> are kept for the values of a SQL search with {query}"
+        ]
+    );
+    // A template without {query} keeps every parameter it has.
+    assert!(
+        problems(&sql_source(
+            "SELECT 1 WHERE position(Body, {{key:String}}) > 0",
+            mine
+        ))
+        .is_empty()
+    );
+    for name in ["param_urdr_q0", "param_urdr_q17"] {
+        assert!(sql_binding(name), "{name}");
+    }
+    for name in [
+        "urdr_q0",
+        "param_urdr_q",
+        "param_urdr_qx",
+        "param_urdr_q1a",
+        "param_key",
+    ] {
+        assert!(!sql_binding(name), "{name}");
     }
 }

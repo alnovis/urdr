@@ -108,12 +108,15 @@ pub struct LogicalField {
     pub search: Option<FieldSearch>,
 }
 
-/// `search = { field = "<backend field>" }`, `search = { text = true }` or
+/// `search = { field = "<backend field>" }`, `search = { field = "<map
+/// column>", entry = "<key>" }`, `search = { text = true }` or
 /// `search = { json = "<path in the line>" }`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldSearch {
-    /// A field term of the query language.
+    /// A field term of the query language: a column for SQL.
     Field(String),
+    /// The value of one key of a SQL map column.
+    Entry { field: String, entry: String },
     /// The value looked for in the text, then checked exactly on the field.
     Text,
     /// A value of the JSON line at a path of identifiers joined by dots,
@@ -127,34 +130,52 @@ impl<'de> Deserialize<'de> for FieldSearch {
         #[serde(deny_unknown_fields)]
         struct Given {
             field: Option<String>,
+            entry: Option<String>,
             text: Option<bool>,
             json: Option<String>,
         }
         let given = Given::deserialize(deserializer)?;
-        match (given.field, given.text, given.json) {
-            (Some(field), None, None) => Ok(FieldSearch::Field(field)),
-            (None, Some(true), None) => Ok(FieldSearch::Text),
-            (None, None, Some(path)) => Ok(FieldSearch::Json(path)),
-            (None, Some(false), None) => Err(serde::de::Error::custom(
+        match (given.field, given.entry, given.text, given.json) {
+            (Some(field), None, None, None) => Ok(FieldSearch::Field(field)),
+            (Some(field), Some(entry), None, None) => Ok(FieldSearch::Entry { field, entry }),
+            (None, None, Some(true), None) => Ok(FieldSearch::Text),
+            (None, None, None, Some(path)) => Ok(FieldSearch::Json(path)),
+            (None, None, Some(false), None) => Err(serde::de::Error::custom(
                 "search.text must be true; a field only read takes no search",
             )),
             _ => Err(serde::de::Error::custom(
-                "search is { field = \"<backend field>\" }, { text = true } or { json = \"<path>\" }, one of them",
+                "search is { field = \"<backend field>\" } with an optional entry = \"<key>\", { text = true } or { json = \"<path>\" }, one of them",
             )),
         }
     }
 }
 
+/// The prefix of the names a SQL search binds its values under, as
+/// `{urdr_q0:String}` in the query and `param_urdr_q0` in the request.
+pub const SQL_BINDING: &str = "urdr_q";
+
+/// Whether request parameter `name` is one a SQL search binds a value
+/// under: `param_urdr_q` and digits.
+pub fn sql_binding(name: &str) -> bool {
+    name.strip_prefix("param_")
+        .and_then(|rest| rest.strip_prefix(SQL_BINDING))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether `name` is a SQL identifier as a search may name a column: a
+/// letter or `_`, then letters, digits or `_`.
+pub fn sql_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// Whether `path` is identifiers joined by dots, as `search.json` takes:
 /// each a letter or `_`, then letters, digits or `_`.
 pub fn json_path(path: &str) -> bool {
-    path.split('.').all(|part| {
-        let mut chars = part.chars();
-        chars
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-    })
+    path.split('.').all(sql_identifier)
 }
 
 /// How one record becomes a message (sources.md, "Mapping"): for each part
@@ -549,6 +570,15 @@ impl HttpSource {
                 ));
             }
         }
+        // A SQL search with {query} binds its values under these names; a
+        // template without {query} keeps every parameter it has.
+        if self.query == QueryLanguage::Sql && self.uses_query() {
+            for name in self.request.params.keys().filter(|n| sql_binding(n)) {
+                problems.push(format!(
+                    "{at}: request.params.{name}: names param_{SQL_BINDING}<n> are kept for the values of a SQL search with {{query}}"
+                ));
+            }
+        }
         self.check_fields(&at, problems);
         let scheme = self.url.split_once("://").map(|(s, _)| s);
         let private_network = self.transport == Transport::PrivateNetwork;
@@ -622,11 +652,6 @@ impl HttpSource {
                 Ok(pieces) => slots.extend(slots_of(&pieces)),
                 Err(e) => problems.push(format!("{at}: request.body: {e}")),
             });
-        }
-        if self.query == QueryLanguage::Sql && slots.contains(&Slot::Query) {
-            problems.push(format!(
-                "{at}: query = \"sql\" builds no {{query}}; pass {{key}} as a parameter"
-            ));
         }
         if slots.contains(&Slot::Limit) && self.page_size.is_none() {
             problems.push(format!("{at}: {{limit}} needs page_size"));
@@ -766,6 +791,12 @@ impl HttpSource {
             match &field.search {
                 Some(FieldSearch::Field(backend)) => {
                     crate::profile::field_path(&format!("{here}.search"), backend, problems);
+                }
+                Some(FieldSearch::Entry { field, entry }) => {
+                    crate::profile::field_path(&format!("{here}.search"), field, problems);
+                    if entry.is_empty() {
+                        problems.push(format!("{here}.search.entry: empty"));
+                    }
                 }
                 Some(FieldSearch::Json(path)) if !json_path(path) => problems.push(format!(
                     "{here}.search.json: '{path}' is not identifiers joined by dots (a letter or _, then letters, digits or _)"

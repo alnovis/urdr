@@ -99,11 +99,10 @@ expand = { field = "trace_id", match = '^[0-9a-f]{32}$', max_values = 100 }
   the rows are those of the first pass, whose values were fetched. The
   engine then runs once more on the merged messages; one level only, the
   second fetch is not expanded again.
-- A source whose request carries no `{query}` (`sql`, or a request with
-  only `{key}`) has nowhere to put field terms and skips the expansion. A
-  later `{values}` placeholder for `sql` would pass the set as one array
-  parameter (`{values:Array(String)}` in ClickHouse) without splicing it
-  into the SQL.
+- A source whose request carries no `{query}` (a request with only
+  `{key}`, `sql` among them) has nowhere to put field terms and skips the
+  expansion. A `sql` template with `{query}` gets the values bound as
+  parameters (see the table of languages).
 - A source with no field search (LogQL) searches the values as text; a
   trace ID kept in labels then finds nothing, and the header says so.
 - The window is the first fetch's: a related message logged just after
@@ -183,7 +182,23 @@ search terms into `{query}`, joined with OR:
 |---|---|---|---|---|
 | `lucene` | `"v"`, a phrase | `v*`, every query character escaped | `path:"v"` | a term, escaped |
 | `logql` | one `\|~ "..."` regex alternative | the same (coarse; the core matches exactly) | falls back to `contains` | the body of a LogQL string |
-| `sql` | no `{query}`: the key goes as a parameter (`{key:String}` in the SQL, `param_key` in the URL) | falls back to `contains` | falls back to `contains` | the plain value, as a parameter only |
+| `sql` with `{query}` | `position(Body, {urdr_qN:String}) > 0` | the same, a substring | `toString(column) = {urdr_qN:String}` | the plain value, as a parameter only |
+| `sql` without `{query}` | not sent: the key goes as a parameter (`{key:String}` in the SQL, `param_key` in the URL) | not sent | falls back to `contains` | the plain value, as a parameter only |
+
+A SQL template with `{query}` gets the terms as one condition in
+parentheses, joined with OR, `(true)` when there are none, so `AND
+{query}` keeps every branch inside the template's other conditions. No
+value is written into the SQL: each is bound as a ClickHouse query
+parameter, `{urdr_q0:String}` in the query and `param_urdr_q0` in the URL,
+and a request parameter of such a name is refused at load. A field term
+names a column, an identifier (a letter or `_`, then letters, digits or
+`_`), compared as text as the core compares a field; any other name is
+refused before the request. Text, `contains` and `prefix` alike, is looked
+for in `Body`, the column of the OpenTelemetry schema: a template reading
+another schema names its text column `Body` or takes no text terms, and a
+value kept only in attributes needs a field search, since the text search
+never finds it. A template without `{query}` works as before: only the
+key goes, as a parameter, and a field term is named in a notice.
 
 LogQL escapes twice: RE2 first, then the string literal. The place adds the
 second layer: a parameter value is URL-encoded; a body is parsed as a tree
@@ -494,12 +509,18 @@ names of their own, which a profile with `field_names = "logical"` uses
 - `search`: how the backend looks for a value of the field, needed only
   for a field a fetch selects by (the profile's `search`,
   `row.filter_search`, `expand`). `{ field = "<backend field>" }` is a
-  field term of a `lucene` query; `{ text = true }` looks for the value in
-  the text, with `lucene` or `logql`, and the field is then checked exactly
-  on every message returned. The text search finds the value only as the
-  backend's line writes it: an escaped character in the raw line can hide
-  a value the parsed field holds, and the exact check removes what is too
-  much, never restores what is missed.
+  field term of a `lucene` query, or a column of a `sql` one;
+  `{ field = "<map column>", entry = "<key>" }` is the value of one key of
+  a map column of a `sql` query (`LogAttributes`, `ResourceAttributes` of
+  the OpenTelemetry schema), the key required to be there, since a map
+  gives its type's default for a key it lacks; both need `{query}` in the
+  SQL, and a column is an identifier. `{ text = true }` looks for the
+  value in the text, with any language and `{query}` (in `Body` for
+  `sql`), and the field is then checked exactly on every message
+  returned. The text search finds the value only as the backend's line
+  writes it: an escaped character in the raw line can hide a value the
+  parsed field holds, and the exact check removes what is too much, never
+  restores what is missed.
 - `{ json = "<path>" }` is a value of the JSON line that a `logql` backend
   extracts: the path is identifiers (a letter or `_`, then letters,
   digits or `_`) joined by dots, one level each, so `order.id` is `id`
@@ -579,8 +600,9 @@ writes otherwise, are checked on every record.
 `urd profile check --source <name> <file>` checks a profile with
 `field_names = "logical"` against one source before any request: a field
 a fetch selects by must be declared with a search the source can send
-(`{ field }` needs `query = "lucene"` and `{query}` in the request,
-`{ text = true }` a `lucene` or `logql` query with `{query}`, `{ json }`
+(`{ field }` needs `query = "lucene"` or `"sql"` and `{query}` in the
+request, a `sql` column an identifier, `{ field, entry }` a `sql` query
+with `{query}`, `{ text = true }` `{query}` in any language, `{ json }`
 a `logql` query with `{query}`, and a `search` takes `json` fields only
 or none); a path of
 `allow`, `[categories]` or `service_values` must name a declared field

@@ -96,8 +96,8 @@ fn a_field_a_fetch_selects_by_needs_a_search_the_source_can_send() {
     assert_eq!(
         problems_on(&logql, "", ""),
         [
-            "search 1: source logs searches app.name as a field, which needs query = \"lucene\" and {query} in the request",
-            "expand: source logs searches trace.id as a field, which needs query = \"lucene\" and {query} in the request",
+            "search 1: source logs searches app.name as a field, which needs query = \"lucene\" or \"sql\" and {query} in the request",
+            "expand: source logs searches trace.id as a field, which needs query = \"lucene\" or \"sql\" and {query} in the request",
         ]
     );
     assert!(
@@ -120,8 +120,43 @@ fn a_field_a_fetch_selects_by_needs_a_search_the_source_can_send() {
     assert_eq!(
         checked(&filtered, &key_only),
         [
-            "search 1: source logs searches app.name as a field, which needs query = \"lucene\" and {query} in the request",
-            "filter_search.pod: source logs searches k8s.pod.name in the text, which needs query = \"lucene\" or \"logql\" and {query} in the request",
+            "search 1: source logs searches app.name as a field, which needs query = \"lucene\" or \"sql\" and {query} in the request",
+            "filter_search.pod: source logs searches k8s.pod.name in the text, which needs {query} in the request",
+        ]
+    );
+}
+
+#[test]
+fn a_sql_source_searches_a_column_an_entry_of_a_map_or_the_text_with_query() {
+    let entry = "search = { field = \"LogAttributes\", entry = \"app\" }";
+    let with_entry = SOURCE.replace("search = { field = \"application\" }", entry);
+    // app.name in a map, trace.id in a column, k8s.pod.name in the text.
+    let sql = with_entry.replace("query = \"lucene\"", "query = \"sql\"");
+    assert_eq!(problems_on(&sql, "", ""), Vec::<String>::new());
+    let map_needs_sql = "search 1: source logs searches app.name as an entry of a map, which needs query = \"sql\" and {query} in the request";
+    assert_eq!(problems_on(&with_entry, "", ""), [map_needs_sql]);
+    let key_only = sql.replace("q = \"{query}\"", "q = \"{key}\"");
+    assert_eq!(
+        problems_on(&key_only, "", ""),
+        [
+            map_needs_sql,
+            "expand: source logs searches trace.id as a field, which needs query = \"lucene\" or \"sql\" and {query} in the request",
+        ]
+    );
+    let dotted = sql
+        .replace(
+            "search = { field = \"trace_id\" }",
+            "search = { field = \"trace.id\" }",
+        )
+        .replace(
+            entry,
+            "search = { field = \"Log-Attributes\", entry = \"app\" }",
+        );
+    assert_eq!(
+        problems_on(&dotted, "", ""),
+        [
+            "search 1: source logs searches app.name in column 'Log-Attributes', which is not a SQL identifier (a letter or _, then letters, digits or _)",
+            "expand: source logs searches trace.id in column 'trace.id', which is not a SQL identifier (a letter or _, then letters, digits or _)",
         ]
     );
 }
@@ -152,7 +187,7 @@ fn a_json_search_goes_to_logql_and_shares_its_query_with_json_fields_only() {
         problems_on(&key_only, "", ""),
         [
             "search 1: source logs searches app.name in the JSON line, which needs query = \"logql\" and {query} in the request",
-            "expand: source logs searches trace.id in the text, which needs query = \"lucene\" or \"logql\" and {query} in the request",
+            "expand: source logs searches trace.id in the text, which needs {query} in the request",
         ]
     );
     let mixed = "search: source logs searches some of its terms in the JSON line and some not; one query takes JSON fields only or none";

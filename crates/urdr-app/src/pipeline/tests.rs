@@ -33,7 +33,11 @@ fn profile(field: &str, logical: bool) -> String {
 }
 
 fn catalog(profile: &str) -> Catalog {
-    Catalog::from_texts("", SOURCE, &[("p", profile)]).unwrap()
+    catalog_with(SOURCE, profile)
+}
+
+fn catalog_with(source: &str, profile: &str) -> Catalog {
+    Catalog::from_texts("", source, &[("p", profile)]).unwrap()
 }
 
 fn field(path: &str, value: &str) -> Term {
@@ -231,6 +235,38 @@ fn a_json_field_goes_to_the_backend_by_its_path_and_never_beside_another_term() 
             "{other:?}"
         );
     }
+}
+
+#[test]
+fn an_entry_of_a_map_goes_to_a_sql_backend_by_its_column_and_key() {
+    let source = SOURCE
+        .replace("query = \"lucene\"", "query = \"sql\"")
+        .replace(
+            "search = { field = \"application\" }",
+            "search = { field = \"LogAttributes\", entry = \"app\" }",
+        );
+    let catalog = catalog_with(&source, &profile("app.name", true));
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
+    let asked = vec![field("app.name", "order-api"), Term::Contains("x".into())];
+    let prepared = terms.prepare(asked.clone()).unwrap();
+    assert_eq!(
+        prepared.backend,
+        [
+            Term::Map {
+                column: "LogAttributes".into(),
+                entry: "app".into(),
+                value: "order-api".into()
+            },
+            Term::Contains("x".into()),
+        ]
+    );
+    assert_eq!(prepared.local, asked);
 }
 
 #[test]

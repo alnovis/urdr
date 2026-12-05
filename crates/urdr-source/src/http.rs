@@ -217,12 +217,20 @@ impl HttpClient {
     /// `max_page_bytes`.
     pub async fn page(&self, fill: &Fill<'_>) -> Result<Page, HttpError> {
         let language = self.config.query;
-        let Rendered { query, fallbacks } =
-            query::render(language, fill.terms, self.config.filter.as_ref()).map_err(|_| {
-                HttpError::Build {
-                    reason: "the search terms",
-                }
-            })?;
+        // A SQL template takes the terms only through {query}; without it
+        // the key alone goes, as it always did.
+        let rendered = if language == QueryLanguage::Sql && self.config.uses_query() {
+            query::sql(fill.terms)
+        } else {
+            query::render(language, fill.terms, self.config.filter.as_ref())
+        };
+        let Rendered {
+            query,
+            fallbacks,
+            bindings,
+        } = rendered.map_err(|_| HttpError::Build {
+            reason: "the search terms",
+        })?;
         let key = query::key(language, fill.key);
         let values = Values {
             query: query.unwrap_or_default(),
@@ -246,8 +254,12 @@ impl HttpClient {
         let mut params = Vec::new();
         for (name, value) in &self.config.request.params {
             if !values.left_out(value) {
-                params.push((name.as_str(), values.text(value)?));
+                params.push((name.clone(), values.text(value)?));
             }
+        }
+        // ClickHouse's HTTP interface takes a bound value as param_<name>.
+        for (name, value) in bindings {
+            params.push((format!("param_{name}"), value));
         }
         request = request.query(&params);
         for (name, value) in &self.config.request.headers {

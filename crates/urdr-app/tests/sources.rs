@@ -784,13 +784,15 @@ fn show_names_each_logical_field_with_where_it_comes_from() {
         8080,
         "fields.\"k8s.pod.name\" = { read = \"kubernetes_pod_name\", search = { text = true } }\n\
          fields.\"app.version\" = { read = \"version\" }\n\
-         fields.\"order.id\" = { read = \"order_ref\", search = { json = \"order.id\" } }",
+         fields.\"order.id\" = { read = \"order_ref\", search = { json = \"order.id\" } }\n\
+         fields.\"op.ref\" = { read = \"op\", search = { field = \"LogAttributes\", entry = \"op.ref\" } }",
     ));
     let shown = show(&catalog, "remote").unwrap();
     assert!(
         shown.contains(
             "  field app.version: read version (source), search none (default)\n  \
              field k8s.pod.name: read kubernetes_pod_name (source), search text (source)\n  \
+             field op.ref: read op (source), search field LogAttributes entry op.ref (source)\n  \
              field order.id: read order_ref (source), search json order.id (source)\n"
         ),
         "{shown}"
