@@ -25,7 +25,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, te
 
 use crate::error::AppError;
 use crate::pipeline::{Prepared, Terms};
-use crate::secrets::{Place, Secrets, found_text, taken};
+use crate::secrets::{Place, Secrets, State, taken};
 use crate::session::{random_id, source_error};
 
 /// What to send to each source besides describing it.
@@ -495,9 +495,9 @@ async fn http(
             let mut states = Vec::new();
             for (kind, variable) in taken(&config.secret_prefix(name), Some(auth)) {
                 let found = secrets.find(variable.as_str());
-                let from = found_text(&found, auth, kind);
-                missing |= from == "missing";
-                states.push(format!("{variable} {from}"));
+                let state = State::of(&found, auth, kind);
+                missing |= state == State::Missing;
+                states.push(format!("{variable} {}", state.text()));
                 if found.shadowed.contains(&Place::Environment) {
                     warnings.push(format!(
                         "  warning: {variable} in the environment is shadowed by the {}; unset it",

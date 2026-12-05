@@ -540,13 +540,33 @@ pub(crate) fn taken(prefix: &str, auth: Option<&Auth>) -> Vec<(&'static str, Con
         .collect()
 }
 
-/// Where secret `kind` of `auth` comes from, as a list says it: the place,
-/// the place of an empty one marked so when that may be empty, or missing.
-pub(crate) fn found_text(found: &Found, auth: &Auth, kind: &str) -> String {
-    match (found.from, found.empty) {
-        (Some(place), _) => place.text().to_string(),
-        (None, Some(place)) if may_be_empty(auth, kind) => format!("{} (empty)", place.text()),
-        _ => "missing".to_string(),
+/// What a source finds of one secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    Held(Place),
+    /// Set empty, which this secret may be.
+    Empty(Place),
+    Missing,
+}
+
+impl State {
+    /// Secret `kind` of `auth` as `found`: an empty one counts only where
+    /// it may be empty.
+    pub(crate) fn of(found: &Found, auth: &Auth, kind: &str) -> Self {
+        match (found.from, found.empty) {
+            (Some(place), _) => State::Held(place),
+            (None, Some(place)) if may_be_empty(auth, kind) => State::Empty(place),
+            _ => State::Missing,
+        }
+    }
+
+    /// The state as a list says it.
+    pub(crate) fn text(self) -> String {
+        match self {
+            State::Held(place) => place.text().to_string(),
+            State::Empty(place) => format!("{} (empty)", place.text()),
+            State::Missing => "missing".to_string(),
+        }
     }
 }
 
@@ -577,7 +597,7 @@ pub fn list(catalog: &Catalog, secrets: &Secrets, dir: &Path) -> String {
     let mut rows: Vec<[String; 4]> = Vec::new();
     for (name, (owner, kind, auth)) in held {
         let found = secrets.find(name.as_str());
-        let mut from = found_text(&found, auth, kind);
+        let mut from = State::of(&found, auth, kind).text();
         if !found.shadowed.is_empty() {
             let shadowed: Vec<&str> = found.shadowed.iter().map(|p| p.text()).collect();
             from.push_str(&format!(", shadows {}", shadowed.join(", ")));
