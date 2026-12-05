@@ -26,6 +26,9 @@ differs between the CI runner and a local node. Image versions are pinned in
 limits: a shared node may have its requests nearly all promised while most
 of its memory is free. Under memory pressure the kernel then kills the
 engines first, not the node's other workloads. CI keeps the full requests.
+It also raises the memory limit of both OpenSearch to 2Gi, heap unchanged:
+on a node that keeps them for hours they grew past 1536Mi and were
+OOMKilled; a CI cluster lives half an hour.
 Every engine is a single replica updated with `Recreate`: the old pod goes
 before the new one comes, so an update never needs room for both.
 

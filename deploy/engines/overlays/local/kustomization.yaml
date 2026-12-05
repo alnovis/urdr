@@ -9,3 +9,19 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/resources/requests/memory
         value: 128Mi
+  # Both OpenSearch were OOMKilled at 1536Mi after hours of uptime on a
+  # long-lived node; the heap stays 768m.
+  - target:
+      kind: Deployment
+      name: graylog-opensearch
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 2Gi
+  - target:
+      kind: Deployment
+      name: opensearch
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: 2Gi
