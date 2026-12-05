@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-05
+
 ### Changed
 
 - The password of `basic` auth set empty, in the environment or as a
