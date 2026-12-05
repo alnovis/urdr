@@ -1,7 +1,7 @@
 # The events of events.jsonl in the OpenTelemetry exporter's otel_logs:
 # the order, the operator and the payer as LogAttributes, the trace in its
-# column, the pod as a ResourceAttribute. The stand puts in {url} and
-# {run}; the run is a bound parameter of the query, the search comes in as
+# column, the pod as a ResourceAttribute. The stand puts in {url}, {table}
+# and {run}; the run is a bound parameter of the query, the search comes in as
 # {query}, and the map takes both attribute maps and a trace that is there
 # as fields, the time as nanoseconds since the epoch, whatever the server's
 # time zone.
@@ -9,6 +9,7 @@
 preset = "clickhouse"
 url = "{url}"
 transport = "private-network"
+table = "{table}"
 map = '''
 .data[]
 | { time: .TimestampNs,
@@ -22,7 +23,7 @@ map = '''
 [source.clickhouse.request.params]
 query = """\
 SELECT toUnixTimestamp64Nano(Timestamp) AS TimestampNs, ServiceName, SeverityText, Body, TraceId, LogAttributes, ResourceAttributes \
-FROM otel_logs \
+FROM {param.table} \
 WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
 AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \
 AND LogAttributes['run'] = {{run:String}} \

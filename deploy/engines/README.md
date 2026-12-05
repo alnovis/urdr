@@ -76,6 +76,31 @@ URDR_ENGINE_CLICKHOUSE_URL=http://<node address>:31002 \
   cargo test -p urdr-app --lib stand -- --ignored --nocapture
 ```
 
+### Another ClickHouse
+
+The ClickHouse tests and the stand also run against a ClickHouse of your
+own, a server in another time zone or of another version. Setting
+`URDR_ENGINE_CLICKHOUSE_USER` switches to it, and then two more are
+required before any request: `URDR_ENGINE_CLICKHOUSE_PASSWORD`, which may
+be empty, and `URDR_ENGINE_CLICKHOUSE_DB`, a database for the tests alone
+(a letter or `_`, then letters, digits or `_`), so nothing lands in the
+server's default one:
+
+```sh
+URDR_ENGINE_CLICKHOUSE_URL=http://<server>:8123 \
+URDR_ENGINE_CLICKHOUSE_USER=<user> \
+URDR_ENGINE_CLICKHOUSE_PASSWORD=<password> \
+URDR_ENGINE_CLICKHOUSE_DB=urdr_test \
+  cargo test -p urdr-source --test engines -- --ignored --nocapture clickhouse
+```
+
+The tests make the database and, in it, `otel_logs` and `urdr_zoned_logs`
+when missing, and keep their rows apart by `run`. They print the type of
+`otel_logs.Timestamp` and the server's zone, so a table left by an
+earlier run with another schema shows. Nothing is dropped: when done,
+`DROP DATABASE urdr_test` removes it all, on a database of the tests' own
+only.
+
 ## Seeding a fixture
 
 `cargo xtask seed-loki --url http://<node address>:31000 --fixture

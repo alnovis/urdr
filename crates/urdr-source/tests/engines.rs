@@ -424,11 +424,34 @@ fn opensearch_finds_phrases_prefixes_and_fields_across_pages() {
     });
 }
 
-const CLICKHOUSE_USER: &str = "urdr";
-const CLICKHOUSE_PASSWORD: &str = "test-only-clickhouse";
+/// Where the ClickHouse tests write and read: the engines' server, or
+/// another one the environment names whole.
+fn clickhouse_target() -> urdr_seed::ClickhouseTarget {
+    urdr_seed::ClickhouseTarget::from_env(|name| std::env::var(name).ok())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
 
-/// `lines` inserted into `otel_logs` (created when missing) with `run` in
-/// `LogAttributes`; their times.
+/// The `clickhouse` preset over table `name` of `target` at `url`, with
+/// `extra` lines.
+fn clickhouse_source(
+    url: &str,
+    target: &urdr_seed::ClickhouseTarget,
+    name: &str,
+    extra: &str,
+) -> HttpFetch {
+    let config = source(
+        "clickhouse",
+        url,
+        &format!("table = \"{}\"\n{extra}", target.table(name)),
+    );
+    with_secrets(
+        &config,
+        &[("USER", &target.user), ("PASSWORD", &target.password)],
+    )
+}
+
+/// `lines` inserted into the target's `otel_logs` (created when missing)
+/// with `run` in `LogAttributes`; their times.
 async fn clickhouse_insert(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
     clickhouse_rows(url, run, lines, &[]).await
 }
@@ -463,7 +486,10 @@ async fn clickhouse_rows(
             })
         })
         .collect();
-    urdr_seed::clickhouse_insert(&http(), url, (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD), &rows)
+    let target = clickhouse_target();
+    let create = target.otel_logs("otel_logs");
+    target
+        .insert(&http(), url, &create, "otel_logs", &rows)
         .await
         .unwrap();
     times
@@ -496,11 +522,7 @@ fn clickhouse_takes_the_key_as_a_parameter_across_pages() {
     ];
     block_on(async {
         let times = clickhouse_insert(&url, &run, &lines).await;
-        let config = source("clickhouse", &url, "page_size = 1");
-        let source = with_secrets(
-            &config,
-            &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
-        );
+        let source = clickhouse_source(&url, &clickhouse_target(), "otel_logs", "page_size = 1");
         let by_key = request(
             vec![Term::Contains(key.clone()), Term::Prefix(format!("{key}_"))],
             &key,
@@ -584,11 +606,7 @@ fn clickhouse_searches_a_column_and_a_map_entry_with_bound_values() {
     ];
     block_on(async {
         let times = clickhouse_rows(&url, &run, &lines, &more).await;
-        let config = source("clickhouse", &url, "");
-        let source = with_secrets(
-            &config,
-            &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
-        );
+        let source = clickhouse_source(&url, &clickhouse_target(), "otel_logs", "");
         for (what, terms, picked) in cases {
             let fetched = settled(&source, &request(terms, &run), picked.len()).await;
             assert_eq!(
@@ -604,9 +622,10 @@ fn clickhouse_searches_a_column_and_a_map_entry_with_bound_values() {
 /// The rows of `sql`, ending in FORMAT JSON, with `param_<name>` values in
 /// the URL.
 async fn clickhouse_select(url: &str, sql: &str, params: &[(&str, &str)]) -> Vec<Value> {
+    let target = clickhouse_target();
     let request = http()
         .post(format!("{url}/"))
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+        .basic_auth(&target.user, Some(&target.password))
         .query(params)
         .body(sql.to_string());
     let answer = sent(request, "select").await;
@@ -618,24 +637,28 @@ async fn clickhouse_select(url: &str, sql: &str, params: &[(&str, &str)]) -> Vec
 const ZONED: &str = "urdr_zoned_logs";
 const MOSCOW: &str = "Europe/Moscow";
 
-/// `rows` in ZONED, made when missing, through the insert urdr-seed fills
-/// `otel_logs` with.
+/// `rows` in the target's ZONED, made when missing, through the insert
+/// urdr-seed fills `otel_logs` with.
 async fn zoned_insert(url: &str, rows: &[Value]) {
-    let ddl = urdr_seed::OTEL_LOGS.replace("otel_logs", ZONED).replace(
+    let target = clickhouse_target();
+    let ddl = target.otel_logs(ZONED).replace(
         "Timestamp DateTime64(9),",
         &format!("Timestamp DateTime64(9, '{MOSCOW}'),"),
     );
     assert!(ddl.contains(ZONED) && ddl.contains(MOSCOW), "{ddl}");
-    urdr_seed::clickhouse_insert_into(
-        &http(),
-        url,
-        (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD),
-        &ddl,
-        ZONED,
-        rows,
-    )
-    .await
-    .unwrap();
+    target
+        .insert(&http(), url, &ddl, ZONED, rows)
+        .await
+        .unwrap();
+}
+
+/// `at` as ClickHouse prints a DateTime64(9) in zone `zone`.
+fn local_text(zone: &str, at: Timestamp) -> String {
+    jiff::tz::TimeZone::get(zone)
+        .unwrap()
+        .to_datetime(at)
+        .strftime("%Y-%m-%d %H:%M:%S%.9f")
+        .to_string()
 }
 
 /// A row of `otel_logs` with `body` at `at`, as text.
@@ -666,8 +689,9 @@ fn clickhouse_takes_a_time_with_its_zone_in_a_column_outside_utc() {
         ),
     ];
     let sql = format!(
-        "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM {ZONED} \
-         WHERE Body = {{b:String}} FORMAT JSON"
+        "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM {} \
+         WHERE Body = {{b:String}} FORMAT JSON",
+        clickhouse_target().table(ZONED)
     );
     let ns = |at: Timestamp| json!({ "ns": at.as_nanosecond().to_string() });
     block_on(async {
@@ -693,26 +717,70 @@ fn clickhouse_preset_reads_the_moment_from_a_column_outside_utc() {
         zoned_insert(&url, &[row]).await;
         // What the preset read before: the column as text, in its zone,
         // with no zone in it.
+        let target = clickhouse_target();
         let local = clickhouse_select(
             &url,
             &format!(
-                "SELECT toString(Timestamp) AS t FROM {ZONED} WHERE Body = {{b:String}} FORMAT JSON"
+                "SELECT toString(Timestamp) AS t FROM {} WHERE Body = {{b:String}} FORMAT JSON",
+                target.table(ZONED)
             ),
             &[("param_b", lines[0].text.as_str())],
         )
         .await;
-        let shifted = jiff::tz::TimeZone::get(MOSCOW)
-            .unwrap()
-            .to_datetime(times[0])
-            .strftime("%Y-%m-%d %H:%M:%S%.9f")
-            .to_string();
-        assert_eq!(local, [json!({ "t": shifted })]);
+        assert_eq!(local, [json!({ "t": local_text(MOSCOW, times[0]) })]);
         // The preset over that table reads the moment itself.
-        let config = source("clickhouse", &url, &format!("table = \"{ZONED}\"\n"));
-        let source = with_secrets(
-            &config,
-            &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
+        let source = clickhouse_source(&url, &target, ZONED, "");
+        let fetched = settled(
+            &source,
+            &request(vec![Term::Contains(lines[0].text.clone())], &run),
+            1,
+        )
+        .await;
+        assert_eq!(summary(&fetched.messages), expected(&lines, &times, &[0]));
+    });
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn clickhouse_preset_reads_the_moment_in_the_servers_zone() {
+    let url = engine_url("CLICKHOUSE");
+    let run = run_id();
+    let target = clickhouse_target();
+    let lines = [line("checkout", "INFO", format!("server zone {run}"))];
+    block_on(async {
+        let times = clickhouse_insert(&url, &run, &lines).await;
+        // The column as it is, a table of a past run included, and the
+        // server's zone: a column without one takes it.
+        let database = target.database.clone().unwrap_or_default();
+        let column = clickhouse_select(
+            &url,
+            "SELECT type, timezone() AS server FROM system.columns \
+             WHERE database = if({d:String} = '', currentDatabase(), {d:String}) \
+             AND table = 'otel_logs' AND name = 'Timestamp' FORMAT JSON",
+            &[("param_d", &database)],
+        )
+        .await;
+        let kind = column[0]["type"].as_str().unwrap().to_string();
+        let server = column[0]["server"].as_str().unwrap().to_string();
+        let zone = kind
+            .split('\'')
+            .nth(1)
+            .map_or(server.clone(), str::to_string);
+        println!(
+            "{}.Timestamp: {kind}; server zone {server}; read in {zone}",
+            target.table("otel_logs")
         );
+        let local = clickhouse_select(
+            &url,
+            &format!(
+                "SELECT toString(Timestamp) AS t FROM {} WHERE Body = {{b:String}} FORMAT JSON",
+                target.table("otel_logs")
+            ),
+            &[("param_b", lines[0].text.as_str())],
+        )
+        .await;
+        assert_eq!(local, [json!({ "t": local_text(&zone, times[0]) })]);
+        let source = clickhouse_source(&url, &target, "otel_logs", "");
         let fetched = settled(
             &source,
             &request(vec![Term::Contains(lines[0].text.clone())], &run),

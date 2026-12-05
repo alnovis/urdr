@@ -15,15 +15,20 @@ use crate::golden;
 use crate::secrets::Secrets;
 
 const GRAYLOG_AUTH: (&str, &str) = ("admin", "test-only-graylog");
-const CLICKHOUSE_AUTH: (&str, &str) = ("urdr", "test-only-clickhouse");
+/// Where the stand writes and reads ClickHouse: the engines' server, or
+/// another one the environment names whole.
+fn clickhouse_target() -> urdr_seed::ClickhouseTarget {
+    urdr_seed::ClickhouseTarget::from_env(|name| std::env::var(name).ok())
+        .unwrap_or_else(|e| panic!("{e}"))
+}
 
 /// The secrets of the stand's sources, by the names a source reads them.
 fn secret(name: &str) -> Option<String> {
     match name {
         "URDR_SOURCE_GRAYLOG_USER" => Some(GRAYLOG_AUTH.0.into()),
         "URDR_SOURCE_GRAYLOG_PASSWORD" => Some(GRAYLOG_AUTH.1.into()),
-        "URDR_SOURCE_CLICKHOUSE_USER" => Some(CLICKHOUSE_AUTH.0.into()),
-        "URDR_SOURCE_CLICKHOUSE_PASSWORD" => Some(CLICKHOUSE_AUTH.1.into()),
+        "URDR_SOURCE_CLICKHOUSE_USER" => Some(clickhouse_target().user),
+        "URDR_SOURCE_CLICKHOUSE_PASSWORD" => Some(clickhouse_target().password),
         _ => None,
     }
 }
@@ -54,20 +59,20 @@ const NOWHERE: Urls<'static> = Urls {
     clickhouse: "http://192.168.0.1:3",
 };
 
-/// Every source of the stand, `{url}` and `{run}` put in, with the
-/// portable profile.
-fn catalog(urls: &Urls<'_>, run: &str) -> Catalog {
-    catalog_of(&read("profile.toml"), urls, run)
+/// Every source of the stand, `{url}` and `{run}` put in and ClickHouse's
+/// `{table}`, with the portable profile.
+fn catalog(urls: &Urls<'_>, run: &str, table: &str) -> Catalog {
+    catalog_of(&read("profile.toml"), urls, run, table)
 }
 
 /// `catalog` with `profile` in place of the portable one.
-fn catalog_of(profile: &str, urls: &Urls<'_>, run: &str) -> Catalog {
+fn catalog_of(profile: &str, urls: &Urls<'_>, run: &str, table: &str) -> Catalog {
     let fill = |text: String, url: &str| text.replace("{url}", url).replace("{run}", run);
     let sources = format!(
         "{}\n{}\n{}",
         fill(read("graylog.toml"), urls.graylog),
         fill(read("loki.toml"), urls.loki),
-        fill(read("clickhouse.toml"), urls.clickhouse)
+        fill(read("clickhouse.toml"), urls.clickhouse).replace("{table}", table)
     );
     Catalog::with_presets(
         CONFIG,
@@ -80,7 +85,7 @@ fn catalog_of(profile: &str, urls: &Urls<'_>, run: &str) -> Catalog {
 
 #[test]
 fn the_portable_profile_fits_every_layout_and_names_nothing_protected() {
-    let catalog = catalog(&NOWHERE, "r");
+    let catalog = catalog(&NOWHERE, "r", "otel_logs");
     assert_eq!(catalog.sources.len(), 3);
     let profile = &catalog.profiles["portable"];
     for (name, source) in &catalog.sources {
@@ -115,7 +120,7 @@ fn a_field_no_layout_searches_is_refused_on_every_one_before_any_request() {
         portable.replace(expand, r#"expand = { field = "k8s.pod","#),
     ];
     for profile in &cases {
-        let catalog = catalog_of(profile, &NOWHERE, "r");
+        let catalog = catalog_of(profile, &NOWHERE, "r", "otel_logs");
         let profile = &catalog.profiles["portable"];
         for (name, source) in &catalog.sources {
             let terms =
@@ -404,7 +409,9 @@ fn the_portable_profile_gives_one_report_on_every_engine() {
         loki: &loki_url,
         clickhouse: &clickhouse_url,
     };
-    let catalog = catalog(&urls, &run);
+    // Checked whole before any request.
+    let target = clickhouse_target();
+    let catalog = catalog(&urls, &run, &target.table("otel_logs"));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -461,7 +468,9 @@ fn the_portable_profile_gives_one_report_on_every_engine() {
             .iter()
             .map(|(line, attrs)| otel(line, attrs, &run))
             .collect();
-        urdr_seed::clickhouse_insert(&client, &clickhouse_url, CLICKHOUSE_AUTH, &rows)
+        let create = target.otel_logs("otel_logs");
+        target
+            .insert(&client, &clickhouse_url, &create, "otel_logs", &rows)
             .await
             .unwrap();
 

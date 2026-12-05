@@ -244,21 +244,96 @@ pub fn otel_time(time: Timestamp) -> String {
     time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
-/// `rows`, objects named by the columns of `otel_logs`, inserted into that
-/// table of ClickHouse's HTTP interface at `url`, the table made when
-/// missing. A column a row leaves out takes its default.
-pub async fn clickhouse_insert(
-    client: &reqwest::Client,
-    url: &str,
-    auth: (&str, &str),
-    rows: &[Value],
-) -> Result<(), String> {
-    clickhouse_insert_into(client, url, auth, OTEL_LOGS, "otel_logs", rows).await
+/// Where the tests write and read ClickHouse: the server of deploy/engines
+/// by default; another one when `URDR_ENGINE_CLICKHOUSE_USER` is set, with
+/// `URDR_ENGINE_CLICKHOUSE_PASSWORD` (empty allowed) and
+/// `URDR_ENGINE_CLICKHOUSE_DB`, a database of the tests' own, so nothing
+/// lands in that server's default one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClickhouseTarget {
+    pub user: String,
+    pub password: String,
+    /// The tests' database on another server; none on the engines' own.
+    pub database: Option<String>,
 }
 
-/// `rows` inserted into `table`, made by `create` when missing: the way
-/// `clickhouse_insert` fills `otel_logs`, for a table of other columns.
-/// Times with their zone are parsed best effort.
+impl ClickhouseTarget {
+    /// The target `get` names, `get` reading an environment variable;
+    /// another server's settings are checked whole before any request.
+    pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
+        let Some(user) = get("URDR_ENGINE_CLICKHOUSE_USER") else {
+            return Ok(Self {
+                user: "urdr".into(),
+                password: "test-only-clickhouse".into(),
+                database: None,
+            });
+        };
+        let password = get("URDR_ENGINE_CLICKHOUSE_PASSWORD").ok_or(
+            "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_PASSWORD must be set too; it may be empty",
+        )?;
+        let database = get("URDR_ENGINE_CLICKHOUSE_DB").unwrap_or_default();
+        if !identifier(&database) {
+            return Err(format!(
+                "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own (a letter or _, then letters, digits or _), not '{database}'"
+            ));
+        }
+        Ok(Self {
+            user,
+            password,
+            database: Some(database),
+        })
+    }
+
+    pub fn auth(&self) -> (&str, &str) {
+        (&self.user, &self.password)
+    }
+
+    /// Table `name` of the target: in its database, if it has one.
+    pub fn table(&self, name: &str) -> String {
+        match &self.database {
+            Some(database) => format!("{database}.{name}"),
+            None => name.to_string(),
+        }
+    }
+
+    /// `OTEL_LOGS` for table `name` of the target.
+    pub fn otel_logs(&self, name: &str) -> String {
+        OTEL_LOGS.replacen("otel_logs", &self.table(name), 1)
+    }
+
+    /// `rows` inserted into table `name`, made by `create` when missing,
+    /// and the target's database first.
+    pub async fn insert(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        create: &str,
+        name: &str,
+        rows: &[Value],
+    ) -> Result<(), String> {
+        if let Some(database) = &self.database {
+            let made = client
+                .post(format!("{url}/"))
+                .basic_auth(&self.user, Some(&self.password))
+                .body(format!("CREATE DATABASE IF NOT EXISTS {database}"));
+            answer(made, &format!("create database {database}")).await?;
+        }
+        clickhouse_insert_into(client, url, self.auth(), create, &self.table(name), rows).await
+    }
+}
+
+/// A letter or `_`, then letters, digits or `_`.
+fn identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// `rows` inserted into `table`, made by `create` when missing. A column a
+/// row leaves out takes its default; times with their zone are parsed
+/// best effort.
 pub async fn clickhouse_insert_into(
     client: &reqwest::Client,
     url: &str,
@@ -288,6 +363,55 @@ pub async fn clickhouse_insert_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The target of an environment holding `vars`.
+    fn target(vars: &[(&str, &str)]) -> Result<ClickhouseTarget, String> {
+        ClickhouseTarget::from_env(|name| {
+            vars.iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn another_clickhouse_needs_its_password_and_a_database_of_its_own() {
+        let engines = target(&[]).unwrap();
+        assert_eq!(engines.auth(), ("urdr", "test-only-clickhouse"));
+        assert_eq!(engines.table("otel_logs"), "otel_logs");
+        assert!(
+            engines
+                .otel_logs("otel_logs")
+                .starts_with("CREATE TABLE IF NOT EXISTS otel_logs (")
+        );
+        let user = ("URDR_ENGINE_CLICKHOUSE_USER", "default");
+        let empty = ("URDR_ENGINE_CLICKHOUSE_PASSWORD", "");
+        let other = target(&[user, empty, ("URDR_ENGINE_CLICKHOUSE_DB", "urdr_test")]).unwrap();
+        assert_eq!(other.auth(), ("default", ""));
+        assert_eq!(other.table("otel_logs"), "urdr_test.otel_logs");
+        assert!(
+            other
+                .otel_logs("urdr_zoned_logs")
+                .starts_with("CREATE TABLE IF NOT EXISTS urdr_test.urdr_zoned_logs (")
+        );
+        // An empty password is a password; a missing one is a mistake.
+        assert_eq!(
+            target(&[user, ("URDR_ENGINE_CLICKHOUSE_DB", "urdr_test")]).unwrap_err(),
+            "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_PASSWORD must be set too; it may be empty"
+        );
+        for database in [None, Some(""), Some("urdr test"), Some("1db"), Some("a.b")] {
+            let mut vars = vec![user, empty];
+            if let Some(database) = database {
+                vars.push(("URDR_ENGINE_CLICKHOUSE_DB", database));
+            }
+            let refused = target(&vars).unwrap_err();
+            assert!(
+                refused.starts_with(
+                    "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own"
+                ),
+                "{database:?}: {refused}"
+            );
+        }
+    }
 
     #[test]
     fn a_shift_keeps_order_and_intervals_and_ends_where_asked() {
