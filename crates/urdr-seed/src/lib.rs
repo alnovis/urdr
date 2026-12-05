@@ -250,7 +250,21 @@ pub fn otel_time(time: Timestamp) -> String {
 pub async fn clickhouse_insert(
     client: &reqwest::Client,
     url: &str,
+    auth: (&str, &str),
+    rows: &[Value],
+) -> Result<(), String> {
+    clickhouse_insert_into(client, url, auth, OTEL_LOGS, "otel_logs", rows).await
+}
+
+/// `rows` inserted into `table`, made by `create` when missing: the way
+/// `clickhouse_insert` fills `otel_logs`, for a table of other columns.
+/// Times with their zone are parsed best effort.
+pub async fn clickhouse_insert_into(
+    client: &reqwest::Client,
+    url: &str,
     (user, password): (&str, &str),
+    create: &str,
+    table: &str,
     rows: &[Value],
 ) -> Result<(), String> {
     let post = || {
@@ -260,15 +274,15 @@ pub async fn clickhouse_insert(
     };
     // ClickHouse refuses a POST without a body length, which an empty body
     // does not get: the statement goes as the body.
-    answer(post().body(OTEL_LOGS), "create otel_logs").await?;
+    answer(post().body(create.to_string()), &format!("create {table}")).await?;
     let body: String = rows.iter().map(|row| row.to_string() + "\n").collect();
-    let insert = post()
-        .query(&[(
-            "query",
-            "INSERT INTO otel_logs SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow",
-        )])
-        .body(body);
-    answer(insert, "insert into otel_logs").await.map(|_| ())
+    let query = format!(
+        "INSERT INTO {table} SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow"
+    );
+    let insert = post().query(&[("query", query)]).body(body);
+    answer(insert, &format!("insert into {table}"))
+        .await
+        .map(|_| ())
 }
 
 #[cfg(test)]

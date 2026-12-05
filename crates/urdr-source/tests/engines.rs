@@ -618,25 +618,24 @@ async fn clickhouse_select(url: &str, sql: &str, params: &[(&str, &str)]) -> Vec
 const ZONED: &str = "urdr_zoned_logs";
 const MOSCOW: &str = "Europe/Moscow";
 
-/// `rows` in ZONED, made when missing, inserted as urdr-seed inserts into
-/// `otel_logs`.
+/// `rows` in ZONED, made when missing, through the insert urdr-seed fills
+/// `otel_logs` with.
 async fn zoned_insert(url: &str, rows: &[Value]) {
     let ddl = urdr_seed::OTEL_LOGS.replace("otel_logs", ZONED).replace(
         "Timestamp DateTime64(9),",
         &format!("Timestamp DateTime64(9, '{MOSCOW}'),"),
     );
     assert!(ddl.contains(ZONED) && ddl.contains(MOSCOW), "{ddl}");
-    let post = || {
-        http()
-            .post(format!("{url}/"))
-            .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
-    };
-    sent(post().body(ddl), "create").await;
-    let body: String = rows.iter().map(|row| row.to_string() + "\n").collect();
-    let insert = format!(
-        "INSERT INTO {ZONED} SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow"
-    );
-    sent(post().query(&[("query", insert)]).body(body), "insert").await;
+    urdr_seed::clickhouse_insert_into(
+        &http(),
+        url,
+        (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD),
+        &ddl,
+        ZONED,
+        rows,
+    )
+    .await
+    .unwrap();
 }
 
 /// A row of `otel_logs` with `body` at `at`, as text.
