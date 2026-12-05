@@ -68,6 +68,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Changed
 
+- The `clickhouse` preset searches by `AND {query}` instead of the key in
+  `Body`: a profile's `search` and the expansion work on ClickHouse, a
+  field term of a profile is a column, compared as text, and a profile
+  with an empty `search` reads the whole window. A profile searching
+  `contains = "{key}"` fetches what it did. `param_key` stays for a
+  source's own query that reads `{key:String}`.
 - A group a rule reads from a field keeps that field's protection in the
   report, as the message card has it: a category of the path or a secret
   or person key name prints a token of that category whatever the group's

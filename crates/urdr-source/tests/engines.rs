@@ -466,18 +466,37 @@ async fn clickhouse(url: &str, query: &str, data: Option<String>, what: &str) {
 /// `lines` inserted into `otel_logs` (created when missing) with `run` in
 /// `LogAttributes`; their times.
 async fn clickhouse_insert(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
+    clickhouse_rows(url, run, lines, &[]).await
+}
+
+/// `clickhouse_insert` with, for the line of the same place, a `TraceId`
+/// and more `LogAttributes`: `(trace, [(key, value)])`.
+async fn clickhouse_rows(
+    url: &str,
+    run: &str,
+    lines: &[Line],
+    more: &[(&str, &[(&str, &str)])],
+) -> Vec<Timestamp> {
     clickhouse(url, OTEL_LOGS, None, "create").await;
     let times = times(lines.len());
     let rows: String = lines
         .iter()
         .zip(&times)
-        .map(|(line, time)| {
+        .enumerate()
+        .map(|(i, (line, time))| {
+            let (trace, attributes) = more.get(i).copied().unwrap_or(("", &[]));
+            let mut map = serde_json::Map::new();
+            map.insert("run".into(), json!(run));
+            for (key, value) in attributes {
+                map.insert((*key).into(), json!(value));
+            }
             json!({
                 "Timestamp": time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string(),
                 "ServiceName": line.service,
                 "SeverityText": line.level,
                 "Body": line.text,
-                "LogAttributes": {"run": run},
+                "TraceId": trace,
+                "LogAttributes": map,
             })
             .to_string()
                 + "\n"
@@ -485,7 +504,7 @@ async fn clickhouse_insert(url: &str, run: &str, lines: &[Line]) -> Vec<Timestam
         .collect();
     clickhouse(
         url,
-        "INSERT INTO otel_logs (Timestamp, ServiceName, SeverityText, Body, LogAttributes) FORMAT JSONEachRow",
+        "INSERT INTO otel_logs (Timestamp, ServiceName, SeverityText, Body, TraceId, LogAttributes) FORMAT JSONEachRow",
         Some(rows),
         "insert",
     )
@@ -535,6 +554,93 @@ fn clickhouse_takes_the_key_as_a_parameter_across_pages() {
             expected(&lines, &times, &[0, 1])
         );
         assert_eq!(fetched.messages[0].fields["run"], run.as_str());
+    });
+}
+
+#[test]
+#[ignore = "needs the engines: deploy/engines/README.md"]
+fn clickhouse_searches_a_column_and_a_map_entry_with_bound_values() {
+    let url = engine_url("CLICKHOUSE");
+    let run = run_id();
+    let (t, u, v) = (format!("t-{run}"), format!("u-{run}"), format!("v-{run}"));
+    // Keys of this run alone: a past run's rows never answer.
+    let (order, empty, path) = (
+        format!("1042-{run}"),
+        format!("o-{run}"),
+        format!("p-{run}"),
+    );
+    let lines = [
+        line("checkout", "INFO", format!("order placed {run}")),
+        line("payment", "INFO", format!("charged {run}")),
+        line("checkout", "INFO", format!("order other {run}")),
+        line("checkout", "INFO", format!("order bare {run}")),
+        line("checkout", "INFO", format!(r"path a\b {run}")),
+        line("checkout", "INFO", format!(r"path a\\b {run}")),
+    ];
+    let with_order = [("order.id", order.as_str())];
+    let with_empty = [(empty.as_str(), "")];
+    let one_slash = [(path.as_str(), r"a\b")];
+    let two_slashes = [(path.as_str(), r"a\\b")];
+    let more: [(&str, &[(&str, &str)]); 6] = [
+        (&t, &with_order),
+        (&t, &[]),
+        (&u, &with_empty),
+        (&v, &[]),
+        ("", &one_slash),
+        ("", &two_slashes),
+    ];
+    let column = |value: &str| Term::Field {
+        path: "TraceId".into(),
+        value: value.into(),
+    };
+    let entry = |key: &str, value: &str| Term::Map {
+        column: "LogAttributes".into(),
+        entry: key.into(),
+        value: value.into(),
+    };
+    let cases: Vec<(&str, Vec<Term>, &[usize])> = vec![
+        ("a column", vec![column(&t)], &[0, 1]),
+        (
+            "a batch of values",
+            vec![column(&t), column(&u)],
+            &[0, 1, 2],
+        ),
+        ("an entry", vec![entry("order.id", &order)], &[0]),
+        // The row without the key would read "" too.
+        ("an empty entry", vec![entry(&empty, "")], &[2]),
+        ("one backslash in a map", vec![entry(&path, r"a\b")], &[4]),
+        (
+            "two backslashes in a map",
+            vec![entry(&path, r"a\\b")],
+            &[5],
+        ),
+        (
+            "one backslash in the text",
+            vec![Term::Contains(format!(r"a\b {run}"))],
+            &[4],
+        ),
+        (
+            "two backslashes in the text",
+            vec![Term::Contains(format!(r"a\\b {run}"))],
+            &[5],
+        ),
+    ];
+    block_on(async {
+        let times = clickhouse_rows(&url, &run, &lines, &more).await;
+        let config = source("clickhouse", &url, "");
+        let source = with_secrets(
+            &config,
+            &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
+        );
+        for (what, terms, picked) in cases {
+            let fetched = settled(&source, &request(terms, &run), picked.len()).await;
+            assert_eq!(
+                summary(&fetched.messages),
+                expected(&lines, &times, picked),
+                "{what}"
+            );
+            assert!(fetched.notices.is_empty(), "{what}: {:?}", fetched.notices);
+        }
     });
 }
 

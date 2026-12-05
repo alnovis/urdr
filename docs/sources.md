@@ -760,8 +760,10 @@ map = '''
 '''
 ```
 
-ClickHouse takes the key as a query parameter (`{key:String}` in SQL,
-`param_key=` in the URL), never spliced into SQL text.
+ClickHouse takes the search terms as `{query}`, one condition whose values
+are query parameters (`{urdr_q0:String}` in SQL, `param_urdr_q0=` in the
+URL), and a template's own `{key:String}` as `param_key=`; nothing is
+spliced into SQL text.
 
 ### 2. Built-in file source
 
@@ -1044,7 +1046,7 @@ What each preset needs and where it is limited:
 | `graylog` | `url`; secrets `..._USER` (an API token) and `..._PASSWORD` (`token`); `service_field` (default `source`) | Views search (`POST /api/views/search/sync`), offset paging by 500, `total` and `errors`. Elasticsearch under Graylog serves at most `offset + limit` = 10 000, so `max_messages` should stay at or below it. Reads by `records` and `[mapping]`: time `timestamp`, service `service_field`, level `level`, text `message`; `timestamp`, `level`, `message`, `_id`, `streams` and `gl2_*` are dropped, the service's field stays. A `[mapping]` of the source replaces a list whole, a `map` of its own replaces the reading. |
 | `loki` | `url`; `selector` (default `{job=~".+"}`) | `query_range` with `direction=forward`, time paging by 1000; Loki caps a response at `max_entries_limit_per_query` (5000 by default). The stream labels become fields, less `service_name`, `level` and `detected_level`, already read as service and level; a profile allows the rest (`job`, `namespace`, `pod`) or they count as hidden. |
 | `opensearch` | `url`, `index` | `_search` with `search_after`, sorted by `@timestamp` and `_doc`. `_doc` is unique per shard only, so pages may skip documents that share a timestamp across shards; a point in time with `_shard_doc` needs a request the preset cannot send yet. Shard failures count as errors. The document becomes the fields, less `@timestamp`, `message`, `service.name` and `log.level` (flat or nested) and `level`, already read; an object left empty goes too. |
-| `clickhouse` | `url`; secrets `..._USER`, `..._PASSWORD`; `table` (default `otel_logs`) | The OpenTelemetry exporter's schema; the key and the window go as query parameters, never into the SQL. Another schema rewrites `request.params.query` and `map`. |
+| `clickhouse` | `url`; secrets `..._USER`, `..._PASSWORD`; `table` (default `otel_logs`) | The OpenTelemetry exporter's schema; the search terms come in as `AND {query}` and the window as parameters, never into the SQL; a field term names a column, text is looked for in `Body`. `param_key` stays for a query of a source's own that reads `{key:String}`. Another schema rewrites `request.params.query` and `map`. |
 | `grafana-loki` | `url`; secret `..._TOKEN` (a service account); `datasource`; `selector` | `ds/query` with `maxLines`, time paging; times as strings of epoch milliseconds; frames become rows in the map. Per-query errors count. The labels become fields, less `service_name`, `level` and `detected_level`, as with `loki`. |
 | `files` | `path` | JSONL in the normalized form. |
 

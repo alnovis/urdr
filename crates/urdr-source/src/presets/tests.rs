@@ -333,7 +333,7 @@ fn opensearch_sorts_with_a_tie_breaker_and_counts_shard_failures() {
 }
 
 #[test]
-fn clickhouse_passes_the_key_as_a_query_parameter() {
+fn clickhouse_binds_the_terms_as_query_parameters() {
     run(async {
         let rows = answer(json!({ "data": [
             { "Timestamp": "2026-11-25 10:00:01.000000000", "ServiceName": "orders",
@@ -348,8 +348,16 @@ fn clickhouse_passes_the_key_as_a_query_parameter() {
         let seen = seen.await.unwrap();
         let sql = decoded(&seen[0], "query");
         assert!(sql.contains("FROM app_logs "), "{sql}");
-        assert!(sql.contains("position(Body, {key:String}) > 0"), "{sql}");
+        assert!(
+            sql.contains(") AND (position(Body, {urdr_q0:String}) > 0) ORDER BY "),
+            "{sql}"
+        );
         assert!(!sql.contains(NASTY), "the key never enters the SQL: {sql}");
+        // In ClickHouse's escaped format: the backslash doubled.
+        assert_eq!(
+            decoded(&seen[0], "param_urdr_q0"),
+            NASTY.replace('\\', "\\\\")
+        );
         assert_eq!(decoded(&seen[0], "param_key"), NASTY);
         assert_eq!(decoded(&seen[0], "param_from"), "1795600800000");
         assert_eq!(decoded(&seen[0], "param_offset"), "0");

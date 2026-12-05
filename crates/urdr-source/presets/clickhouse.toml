@@ -1,9 +1,11 @@
 # ClickHouse through its HTTP interface, with the OpenTelemetry exporter's
-# table by default. The key and the window go as query parameters
-# ({{key:String}} in the SQL is ClickHouse's own placeholder, written with
-# doubled braces), never spliced into the SQL. Set url and the auth secrets
-# URDR_SOURCE_<NAME>_USER and URDR_SOURCE_<NAME>_PASSWORD; another schema
-# rewrites request.params.query and map.
+# table by default. The search terms come in as {query}, one condition with
+# every value bound as a query parameter; the window goes as parameters
+# too ({{from:Int64}} in the SQL is ClickHouse's own placeholder, written
+# with doubled braces). Nothing is spliced into the SQL. param_key stays
+# for a source whose own query reads {{key:String}}. Set url and the auth
+# secrets URDR_SOURCE_<NAME>_USER and URDR_SOURCE_<NAME>_PASSWORD; another
+# schema rewrites request.params.query and map.
 type = "http"
 query = "sql"
 time_format = "epoch_ms"
@@ -33,7 +35,7 @@ SELECT Timestamp, ServiceName, SeverityText, Body, LogAttributes \
 FROM {param.table} \
 WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
 AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \
-AND position(Body, {{key:String}}) > 0 \
+AND {query} \
 ORDER BY Timestamp \
 LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}} \
 FORMAT JSON"""
