@@ -357,6 +357,65 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
 }
 
 #[test]
+fn a_data_probe_that_keeps_nothing_says_at_which_step_each_message_went() {
+    run(async {
+        let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
+        let hit = |ago: i64, text: &str, env: &str| {
+            format!(
+                r#"{{"time": "{}", "service": "orders", "text": "{text}", "fields": {{"env": "{env}"}}}}"#,
+                at(ago)
+            )
+        };
+        let outside = hit(120, "Order 1042 placed", "qa");
+        let filtered = hit(10, "Order 1042 placed", "dev");
+        let unmatched = hit(5, "Order 7 placed", "qa");
+        let cases = [
+            (vec![&outside], "mapped 1", "1 outside the window"),
+            (
+                vec![&filtered],
+                "mapped 1",
+                "1 left out by the source's filter",
+            ),
+            (
+                vec![&unmatched],
+                "mapped 1",
+                "1 did not match the search exactly",
+            ),
+            (
+                vec![&unmatched, &outside, &filtered],
+                "mapped 3",
+                "1 outside the window, 1 left out by the source's filter, 1 did not match the search exactly",
+            ),
+        ];
+        for (hits, mapped, why) in cases {
+            let hits: Vec<&str> = hits.iter().map(|h| h.as_str()).collect();
+            let body = format!(r#"{{"hits": [{}]}}"#, hits.join(", "));
+            let (port, _seen) = serve("200 OK", body).await;
+            let catalog = catalog_of(&http_source(
+                port,
+                r#"filter = { field = "env", equals = "qa" }"#,
+            ));
+            let shown = sources(
+                &catalog,
+                Some("remote"),
+                Probe::Data { profile: "orders" },
+                &none(),
+            )
+            .await
+            .unwrap();
+            let text = &shown.text;
+            assert!(shown.ok, "{text}");
+            assert!(
+                text.contains(&format!("  data: {mapped} messages in "))
+                    && text.contains(&format!(", none kept: {why}\n")),
+                "{text}"
+            );
+            assert!(!text.contains("map not exercised"), "{text}");
+        }
+    });
+}
+
+#[test]
 fn a_data_probe_of_logical_names_asks_by_the_backends_and_counts_what_matches() {
     run(async {
         let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
@@ -451,15 +510,24 @@ fn a_data_probe_of_logical_names_that_keeps_nothing_leaves_presence_unchecked() 
             r#"{{"hits": [{{"time": "{}", "service": "orders", "text": "Order 7 placed", "fields": {{"order_ref": "7"}}}}]}}"#,
             at(5)
         );
-        for hits in [r#"{"hits": []}"#.to_string(), other] {
+        let cases = [
+            (
+                r#"{"hits": []}"#.to_string(),
+                "  data: the example key found nothing in the last hour (",
+                "); field presence unchecked\n",
+            ),
+            (
+                other,
+                "  data: mapped 1 messages in ",
+                ", none kept: 1 did not match the search exactly; field presence unchecked\n",
+            ),
+        ];
+        for (hits, start, end) in cases {
             let (port, _seen) = serve("200 OK", hits).await;
             let shown = probe_logical(port, "till = { read = \"till\" }\n").await;
             let text = &shown.text;
-            assert!(
-                text.contains("  data: the example key found nothing in the last hour (")
-                    && text.ends_with("); field presence unchecked\n"),
-                "{text}"
-            );
+            assert!(shown.ok, "{text}");
+            assert!(text.contains(start) && text.ends_with(end), "{text}");
             assert!(
                 !text.contains("map not exercised") && !text.contains("  field "),
                 "{text}"

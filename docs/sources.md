@@ -767,8 +767,18 @@ the last hour, one page, and counts what the map made of the messages:
 `data: mapped 12 messages in 280 ms: level set 9, fields 4 distinct keys;
 2 outside the window`. That catches a map that reads the wrong field or
 unit on real messages, and prints no value, no field name read from a
-message and not the key. When the example finds nothing, it says that the
-map was not exercised.
+message and not the key. When the map gives no message on the page, it
+says that the map was not exercised; the answer itself may still hold
+metadata or empty containers. When the map gave messages and none is
+kept, the line says where they went, in the order the steps run, and
+leaves out a step that dropped none:
+
+```text
+  data: mapped 3 messages in 280 ms, none kept: 1 outside the window, 1 left out by the source's filter, 1 did not match the search exactly
+```
+
+`mapped` there is every message the map gave on the page, those outside
+the window included.
 
 For a profile with `field_names = "logical"` a line follows for every
 field the source declares in `[fields]`, in the order of their names:
@@ -786,8 +796,10 @@ says the field is in neither of those two, nothing about the messages
 left out; a value of `null`, `""` or `false` counts as present. A field
 found as an object or an array is not carried and is counted apart. A
 count of 0 is information, not a failure. When nothing is kept, which a
-search field missing from every message also gives, the line says `field
-presence unchecked` instead of `map not exercised`.
+search field missing from every message also gives, the field lines are
+left out: the line of the empty page says `field presence unchecked`
+instead of `map not exercised`, and the line of `none kept` ends with
+`; field presence unchecked`.
 
 `urd sources NAME --show` prints the settings a source runs with, each
 with where it comes from: the file under `sources/` that defines it, its

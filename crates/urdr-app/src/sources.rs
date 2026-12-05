@@ -718,13 +718,6 @@ fn data(
         Ok(fetched) => fetched,
         Err(e) => return failed(name, "data", e, lines),
     };
-    let kept = asked.plan.keep(
-        fetched.messages,
-        filter,
-        &asked.prepared.local,
-        &mut Scope::default(),
-    );
-    let messages: Vec<&Message> = kept.records.iter().map(|r| &r.message).collect();
     let outside: usize = fetched
         .notices
         .iter()
@@ -733,17 +726,48 @@ fn data(
             _ => 0,
         })
         .sum();
+    // What the map gave on the page, the window's dropped included.
+    let mapped = fetched.messages.len() + outside;
+    let kept = asked.plan.keep(
+        fetched.messages,
+        filter,
+        &asked.prepared.local,
+        &mut Scope::default(),
+    );
+    let messages: Vec<&Message> = kept.records.iter().map(|r| &r.message).collect();
     let declared = asked.plan.declared();
     if messages.is_empty() {
         // The search fields may be what a record lacks: the records left
         // out say nothing of the others.
+        if mapped == 0 {
+            let unchecked = match declared {
+                Some(_) => "field presence unchecked",
+                None => "map not exercised",
+            };
+            lines.line(format!(
+                "  data: the example key found nothing in the last hour ({}); {unchecked}",
+                took(started)
+            ));
+            return;
+        }
+        // In the order the steps run: the window, the filter, the check.
+        let why: Vec<String> = [
+            (outside, "outside the window"),
+            (kept.filtered, "left out by the source's filter"),
+            (kept.unmatched, "did not match the search exactly"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, step)| format!("{count} {step}"))
+        .collect();
         let unchecked = match declared {
-            Some(_) => "field presence unchecked",
-            None => "map not exercised",
+            Some(_) => "; field presence unchecked",
+            None => "",
         };
         lines.line(format!(
-            "  data: the example key found nothing in the last hour ({}); {unchecked}",
-            took(started)
+            "  data: mapped {mapped} messages in {}, none kept: {}{unchecked}",
+            took(started),
+            why.join(", ")
         ));
         return;
     }

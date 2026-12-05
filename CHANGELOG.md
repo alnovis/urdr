@@ -97,6 +97,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   inside a JWT or Basic credentials. The sanitizer never went there, so a
   path could name a value for the engine that output never showed; both
   now follow paths with one matcher.
+- The data probe of `urd sources --check --profile` no longer says the
+  map was not exercised when the map gave messages and none was kept:
+  the line counts them and says how many fell outside the window, were
+  left out by the source's filter or did not match the search exactly.
 
 ## [0.2.0] - 2026-12-01
 
