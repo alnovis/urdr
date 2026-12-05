@@ -8,6 +8,23 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+### Upgrading
+
+Two changes need a look before installing:
+
+- Personal key names: the whole keys `operator`, `cashier` and `buyer`
+  and the endings `inn`, `snils`, `fio`, `patronymic` and `documentdata`
+  are no longer built in, so without config their values reach the model
+  open. Add them to `person_keys` and `person_key_endings` in
+  `config.toml` before updating (see Changed).
+- ClickHouse: the `clickhouse` preset now searches by the profile's
+  `search`, so a profile with an empty `search` reads the whole window
+  and a field term names a column. A source with a query of its own that
+  keeps the preset's `map` adds `toUnixTimestamp64Nano(Timestamp) AS
+  TimestampNs` to its SELECT (see Changed and Fixed).
+
 ### Added
 
 - `service_values` in a profile: the services section shows, per service,
