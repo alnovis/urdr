@@ -3,20 +3,24 @@
 # every value bound as a query parameter; the window goes as parameters
 # too ({{from:Int64}} in the SQL is ClickHouse's own placeholder, written
 # with doubled braces). Nothing is spliced into the SQL. param_key stays
-# for a source whose own query reads {{key:String}}. Set url and the auth
-# secrets URDR_SOURCE_<NAME>_USER and URDR_SOURCE_<NAME>_PASSWORD; another
-# schema rewrites request.params.query and map.
+# for a source whose own query reads {{key:String}}. The time comes back as
+# nanoseconds since the epoch, TimestampNs, whatever the server's or the
+# column's time zone; a query of a source's own that keeps this map adds
+# toUnixTimestamp64Nano(Timestamp) AS TimestampNs, or its Timestamp is read
+# in the source's tz. Set url and the auth secrets URDR_SOURCE_<NAME>_USER
+# and URDR_SOURCE_<NAME>_PASSWORD; another schema rewrites
+# request.params.query and map.
 type = "http"
 query = "sql"
 time_format = "epoch_ms"
-tz = "UTC"
+time_unit = "ns"
 max_window = "7d"
 page_size = 1000
 paging = { kind = "offset" }
 auth = { kind = "basic" }
 map = '''
 .data[]
-| { time: .Timestamp,
+| { time: (.TimestampNs // .Timestamp),
     service: (.ServiceName // "unknown"),
     level: .SeverityText,
     text: (.Body // ""),
@@ -31,7 +35,7 @@ path = "/"
 
 [request.params]
 query = """\
-SELECT Timestamp, ServiceName, SeverityText, Body, LogAttributes \
+SELECT toUnixTimestamp64Nano(Timestamp) AS TimestampNs, ServiceName, SeverityText, Body, LogAttributes \
 FROM {param.table} \
 WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
 AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \

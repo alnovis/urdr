@@ -238,9 +238,10 @@ pub const OTEL_LOGS: &str = "CREATE TABLE IF NOT EXISTS otel_logs (
 PARTITION BY toDate(TimestampTime)
 ORDER BY (ServiceName, TimestampTime, Timestamp)";
 
-/// A time as `otel_logs` takes it in JSON: UTC, in milliseconds.
+/// A time as `otel_logs` takes it in JSON: in milliseconds, with its zone,
+/// so a server in any time zone reads the same moment.
 pub fn otel_time(time: Timestamp) -> String {
-    time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string()
+    time.strftime("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// `rows`, objects named by the columns of `otel_logs`, inserted into that
@@ -262,7 +263,10 @@ pub async fn clickhouse_insert(
     answer(post().body(OTEL_LOGS), "create otel_logs").await?;
     let body: String = rows.iter().map(|row| row.to_string() + "\n").collect();
     let insert = post()
-        .query(&[("query", "INSERT INTO otel_logs FORMAT JSONEachRow")])
+        .query(&[(
+            "query",
+            "INSERT INTO otel_logs SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow",
+        )])
         .body(body);
     answer(insert, "insert into otel_logs").await.map(|_| ())
 }

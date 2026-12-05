@@ -335,19 +335,44 @@ fn opensearch_sorts_with_a_tie_breaker_and_counts_shard_failures() {
 #[test]
 fn clickhouse_binds_the_terms_as_query_parameters() {
     run(async {
+        // Nanoseconds as ClickHouse quotes a 64-bit integer, and as a
+        // number; a row of a query of a source's own, with Timestamp only.
         let rows = answer(json!({ "data": [
-            { "Timestamp": "2026-11-25 10:00:01.000000000", "ServiceName": "orders",
+            { "TimestampNs": "1795600801000123456", "ServiceName": "orders",
               "SeverityText": "INFO", "Body": "order 1042 placed",
-              "LogAttributes": { "store.id": "1042" } }
+              "LogAttributes": { "store.id": "1042" } },
+            { "TimestampNs": 1795600802000000789_u64, "ServiceName": "orders",
+              "SeverityText": "INFO", "Body": "order 1042 paid" },
+            { "Timestamp": "2026-11-25 10:00:03.000000000", "ServiceName": "orders",
+              "SeverityText": "INFO", "Body": "order 1042 sent" }
         ] }));
         let (port, seen) = serve_all(vec![rows]).await;
         let config = source("clickhouse", port, "table = \"app_logs\"\n");
         let fetched = fetch(&config).fetch(&nasty()).await.unwrap();
-        assert_eq!(texts(&fetched), ["order 1042 placed"]);
-        assert_eq!(fetched.messages[0].time.to_string(), "2026-11-25T10:00:01Z");
+        assert_eq!(
+            texts(&fetched),
+            ["order 1042 placed", "order 1042 paid", "order 1042 sent"]
+        );
+        let times: Vec<String> = fetched
+            .messages
+            .iter()
+            .map(|m| m.time.to_string())
+            .collect();
+        assert_eq!(
+            times,
+            [
+                "2026-11-25T10:00:01.000123456Z",
+                "2026-11-25T10:00:02.000000789Z",
+                "2026-11-25T10:00:03Z"
+            ]
+        );
         let seen = seen.await.unwrap();
         let sql = decoded(&seen[0], "query");
         assert!(sql.contains("FROM app_logs "), "{sql}");
+        assert!(
+            sql.starts_with("SELECT toUnixTimestamp64Nano(Timestamp) AS TimestampNs, "),
+            "{sql}"
+        );
         assert!(
             sql.contains(") AND (position(Body, {urdr_q0:String}) > 0) ORDER BY "),
             "{sql}"

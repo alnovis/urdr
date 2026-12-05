@@ -3,14 +3,15 @@
 # column, the pod as a ResourceAttribute. The stand puts in {url} and
 # {run}; the run is a bound parameter of the query, the search comes in as
 # {query}, and the map takes both attribute maps and a trace that is there
-# as fields.
+# as fields, the time as nanoseconds since the epoch, whatever the server's
+# time zone.
 [source.clickhouse]
 preset = "clickhouse"
 url = "{url}"
 transport = "private-network"
 map = '''
 .data[]
-| { time: .Timestamp,
+| { time: .TimestampNs,
     service: (.ServiceName // "unknown"),
     level: .SeverityText,
     text: (.Body // ""),
@@ -20,7 +21,7 @@ map = '''
 
 [source.clickhouse.request.params]
 query = """\
-SELECT Timestamp, ServiceName, SeverityText, Body, TraceId, LogAttributes, ResourceAttributes \
+SELECT toUnixTimestamp64Nano(Timestamp) AS TimestampNs, ServiceName, SeverityText, Body, TraceId, LogAttributes, ResourceAttributes \
 FROM otel_logs \
 WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
 AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \

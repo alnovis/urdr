@@ -110,6 +110,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Fixed
 
+- The `clickhouse` preset reads the time of a message as nanoseconds since
+  the epoch, so a server or a column in any time zone gives the moment
+  itself; before, the time came back as text in the server's zone and was
+  read as UTC, which moved every message of a server outside UTC by its
+  offset. A source with a query of its own that keeps the preset's `map`
+  adds `toUnixTimestamp64Nano(Timestamp) AS TimestampNs` to its SELECT;
+  until then its `Timestamp` is read in the source's `tz`, as before.
 - A field path of a rule (`fields.<group> = { field }`) no longer reads
   inside a JWT or Basic credentials. The sanitizer never went there, so a
   path could name a value for the engine that output never showed; both
