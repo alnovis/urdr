@@ -40,14 +40,9 @@ pub enum AppError {
     KeyNotLocal {
         profile: ConfigText,
     },
-    /// A profile with `field_names = "logical"`, which this version checks
-    /// but does not apply to a fetch yet.
-    LogicalNotApplied {
-        profile: ConfigText,
-    },
-    /// A profile naming logical fields the source does not give as it
-    /// needs them; refused before any request.
-    FieldsNotGiven {
+    /// A profile that cannot run on the source: what `urd profile check
+    /// --source` finds against the pair; refused before any request.
+    PairRefused {
         profile: ConfigText,
         source: ConfigText,
     },
@@ -249,18 +244,13 @@ impl AppError {
                 ": ",
                 SafeText::from(format.clone())
             ),
-            AppError::FieldsNotGiven { profile, source } => safe_format!(
+            AppError::PairRefused { profile, source } => safe_format!(
                 "profile ",
                 SafeText::from(profile.clone()),
-                " names fields source ",
+                " does not fit source ",
                 SafeText::from(source.clone()),
-                " does not give as it needs them: run urd profile check --source ",
+                ": run urd profile check <file> --source ",
                 SafeText::from(source.clone())
-            ),
-            AppError::LogicalNotApplied { profile } => safe_format!(
-                "profile ",
-                SafeText::from(profile.clone()),
-                " uses field_names = \"logical\", which this version checks (urd profile check --source) but does not apply to a fetch yet; it is refused rather than searched by the collector's names"
             ),
             AppError::KeyNotLocal { profile } => safe_format!(
                 "profile ",

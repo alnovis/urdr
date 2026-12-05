@@ -38,16 +38,19 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   takes `--own` for a source's own secret after it moved to a set, and
   `urd secret list` shows a secret of a set once with its sources. A
   source without `credentials` reads its own secrets as before.
-- Logical field names, first part: `[fields]` on an HTTP source names its
-  fields apart from the collector's (`read`, and `search` as a field term
-  or as text), `field_names = "logical"` in a profile uses those names,
-  and `urd profile check --source <name>` checks the pair before any
-  request. A record under logical names holds only the declared scalar
-  fields, each keeping the protection its collector's keys gave it
-  (categories, secret and person key names, a protected key above it).
-  A fetch does not apply them yet: `timeline` and the data probe of
-  `urd sources --check --profile` refuse such a profile instead of
-  searching by the collector's names.
+- Logical field names: `[fields]` on an HTTP source names its fields
+  apart from the collector's (`read`, and `search` as a field term or as
+  text), `field_names = "logical"` in a profile uses those names, and
+  `urd profile check --source <name>` checks the pair before any request.
+  `timeline`, its expansion and the data probe of `urd sources --check
+  --profile` search by the names the source declares for the backend and
+  check every record exactly under logical names; a pair the check
+  refuses, they refuse before the key, the credentials and any request.
+  A field searched as text, as declared, gets a notice in the `timeline`
+  header; the data probe prints counts only. A record under logical
+  names holds only the declared scalar fields, each keeping the
+  protection its collector's keys gave it (categories, secret and person
+  key names, a protected key above it).
 
 ### Changed
 

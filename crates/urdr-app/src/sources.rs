@@ -74,12 +74,6 @@ pub async fn sources(
                     known: catalog.profiles.keys().cloned().collect(),
                 }
             })?;
-            // Its search would go out under the collector's names.
-            if profile.field_names.is_some() {
-                return Err(AppError::LogicalNotApplied {
-                    profile: name.clone(),
-                });
-            }
             Some((name, profile))
         }
         _ => None,
@@ -94,11 +88,12 @@ pub async fn sources(
     for (name, source) in chosen {
         let mut lines = Lines::default();
         // What a data probe sends and checks exactly, as a timeline would;
-        // a profile naming fields the source does not give as it needs
-        // them is refused before any request.
+        // a profile that does not fit the source is refused before any
+        // request.
         let asked = profile.map(
             |(profile_name, profile)| -> Result<DataTerms, &ConfigText> {
-                let plan = Terms::new(profile, name.as_str(), source).map_err(|_| profile_name)?;
+                let plan = Terms::new(&catalog.config, profile, name.as_str(), source)
+                    .map_err(|_| profile_name)?;
                 let prepared = plan
                     .prepare(terms(&profile.search, &profile.example))
                     .map_err(|_| profile_name)?;
@@ -112,7 +107,7 @@ pub async fn sources(
         let (asked, refused) = match asked {
             Some(Err(profile_name)) => {
                 lines.problem(format!(
-                    "{name}: profile {profile_name} names fields this source does not give as it needs them: run urd profile check --source {name}"
+                    "{name}: profile {profile_name} does not fit this source: run urd profile check <file> --source {name}"
                 ));
                 (None, true)
             }

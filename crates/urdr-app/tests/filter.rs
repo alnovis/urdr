@@ -156,7 +156,7 @@ fn a_filter_is_one_of_the_profile_with_a_value_of_its_type() {
 }
 
 #[test]
-fn a_profile_with_logical_field_names_is_refused_before_a_fetch() {
+fn a_profile_with_logical_field_names_on_a_file_source_is_refused_before_a_fetch() {
     run(async {
         let store = store();
         assert!(store.contains("\nkey = "));
@@ -168,7 +168,7 @@ fn a_profile_with_logical_field_names_is_refused_before_a_fetch() {
             .text();
         assert_eq!(
             refused.as_str(),
-            "profile store uses field_names = \"logical\", which this version checks (urd profile check --source) but does not apply to a fetch yet; it is refused rather than searched by the collector's names"
+            "profile store does not fit source app: run urd profile check <file> --source app"
         );
     });
 }

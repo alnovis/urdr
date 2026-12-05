@@ -325,7 +325,7 @@ impl Place<'_> {
     fn prepare(&self, terms: Vec<Term>) -> Result<Prepared, AppError> {
         self.terms
             .prepare(terms)
-            .map_err(|_| AppError::FieldsNotGiven {
+            .map_err(|_| AppError::PairRefused {
                 profile: self.profile.clone(),
                 source: self.name.clone(),
             })
@@ -841,26 +841,6 @@ impl App {
             .ok_or_else(|| AppError::UnknownProfile {
                 known: catalog.profiles.keys().cloned().collect(),
             })?;
-        if profile.field_names.is_some() {
-            return Err(AppError::LogicalNotApplied {
-                profile: name.clone(),
-            });
-        }
-        self.open_profile(request, name, profile, started, id).await
-    }
-
-    /// `open` for a profile found in the catalog: the window, the pair's
-    /// terms, the fetch, the expansion and the analysis, kept as a handle.
-    async fn open_profile(
-        &self,
-        request: &TimelineRequest<'_>,
-        name: &ConfigText,
-        profile: &Profile,
-        started: std::time::Instant,
-        id: u64,
-    ) -> Result<String, AppError> {
-        let shared = Arc::clone(&self.shared);
-        let catalog = &shared.catalog;
         let (source_name, source) =
             catalog
                 .sources
@@ -868,6 +848,15 @@ impl App {
                 .ok_or_else(|| AppError::UnknownSource {
                     known: catalog.sources.keys().cloned().collect(),
                 })?;
+        // Before the key, the credentials and any request: the pair as
+        // urd profile check --source sees it.
+        let terms =
+            Terms::new(&catalog.config, profile, source_name.as_str(), source).map_err(|_| {
+                AppError::PairRefused {
+                    profile: name.clone(),
+                    source: source_name.clone(),
+                }
+            })?;
         let (key, shown_key) = self.key(name, profile, request.key)?;
         let filter = request
             .filter
@@ -916,13 +905,6 @@ impl App {
             SourceConfig::Http(config) => Budget::new(config.max_requests()),
             SourceConfig::File(_) => Budget::unlimited(),
         };
-        // Before any request: the profile's fields as the source gives them.
-        let terms = Terms::new(profile, source_name.as_str(), source).map_err(|_| {
-            AppError::FieldsNotGiven {
-                profile: name.clone(),
-                source: source_name.clone(),
-            }
-        })?;
         let at = Place {
             name: source_name,
             source,

@@ -65,7 +65,13 @@ fn qa() -> Filter {
 #[test]
 fn a_profile_of_the_collectors_names_sends_what_it_checks() {
     let catalog = catalog(&profile("application", false));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     let asked = vec![field("application", "x"), Term::Contains("x".into())];
     let prepared = terms.prepare(asked.clone()).unwrap();
     assert_eq!(prepared.backend, asked);
@@ -77,7 +83,13 @@ fn a_profile_of_the_collectors_names_sends_what_it_checks() {
 #[test]
 fn logical_names_stay_for_the_check_and_the_backend_gets_its_own() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     // A field term renamed; a text search instead of a field, named once
     // however many values ask for it, as an expansion batch does.
     let asked = vec![
@@ -110,7 +122,12 @@ fn logical_names_stay_for_the_check_and_the_backend_gets_its_own() {
 fn a_pair_that_does_not_fit_is_refused_before_any_term() {
     // The profile searches a name the source does not declare.
     let catalog = catalog(&profile("application", true));
-    let refused = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]);
+    let refused = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    );
     let Err(problems) = refused else {
         panic!("a pair that does not fit");
     };
@@ -125,7 +142,13 @@ fn a_pair_that_does_not_fit_is_refused_before_any_term() {
 #[test]
 fn a_term_the_pair_check_did_not_see_is_refused_not_sent() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     // A field the profile never named, from some other way into a fetch.
     let refused = terms.prepare(vec![field("app.name", "x"), field("trace.id", "7")]);
     assert_eq!(refused, Err(NotSearched("trace.id".into())));
@@ -172,7 +195,13 @@ fn a_text_search_is_named_once_for_the_whole_call() {
 #[test]
 fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     let local = [field("app.name", "order-api")];
     let kept = terms.keep(
         vec![
@@ -217,7 +246,13 @@ fn a_page_is_filtered_as_returned_and_checked_under_the_logical_names() {
 #[test]
 fn a_record_keeps_the_id_of_what_the_source_returned() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     let local = [field("app.name", "order-api")];
     // Alike only under the logical names; and one returned twice.
     let a = returned(r#"{"application": "order-api", "trace": "1"}"#);
@@ -245,7 +280,13 @@ fn a_record_keeps_the_id_of_what_the_source_returned() {
 #[test]
 fn records_sort_by_the_ids_of_what_the_source_returned() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     let local = [field("app.name", "order-api")];
     // Two messages at one time; `pad`, declared nowhere, changes their
     // order by the content returned, not by the content kept.
@@ -300,7 +341,13 @@ fn pods(messages: &[(InternalId, Message)], field: &str) -> Vec<String> {
 #[test]
 fn a_copy_left_out_by_one_batch_does_not_move_the_id_another_keeps() {
     let catalog = catalog(&profile("app.name", true));
-    let terms = Terms::new(&catalog.profiles["p"], "logs", &catalog.sources["logs"]).unwrap();
+    let terms = Terms::new(
+        &catalog.config,
+        &catalog.profiles["p"],
+        "logs",
+        &catalog.sources["logs"],
+    )
+    .unwrap();
     let message = returned(r#"{"application": "order-api"}"#);
     // The first fetch keeps it.
     let first = terms.keep(

@@ -356,9 +356,63 @@ fn a_data_probe_counts_what_the_map_made_of_real_messages() {
 }
 
 #[test]
-fn a_data_probe_refuses_a_profile_with_logical_field_names() {
+fn a_data_probe_of_logical_names_asks_by_the_backends_and_counts_what_matches() {
     run(async {
-        let logical = PROFILE.replacen("key = ", "field_names = \"logical\"\nkey = ", 1);
+        let at = |ago: i64| (Timestamp::now() - SignedDuration::from_mins(ago)).to_string();
+        // The backend's answer holds a record of another order too.
+        let hits = format!(
+            r#"{{"hits": [
+              {{"time": "{}", "service": "orders", "text": "Order 1042 placed", "fields": {{"order_ref": "1042"}}}},
+              {{"time": "{}", "service": "orders", "text": "Order 7 placed", "fields": {{"order_ref": "7", "till": 7}}}}
+            ]}}"#,
+            at(10),
+            at(5)
+        );
+        let (port, seen) = serve("200 OK", hits).await;
+        let fields = "[source.remote.fields]\n\"order.id\" = { read = \"order_ref\", search = { field = \"order_id\" } }\n";
+        let logical = PROFILE
+            .replacen("key = ", "field_names = \"logical\"\nkey = ", 1)
+            .replacen(
+                "search = [{ contains = \"{key}\" }]",
+                "search = [{ field = \"order.id\", equals = \"{key}\" }]",
+                1,
+            );
+        let catalog = Catalog::with_presets(
+            "",
+            &http_source(port, fields),
+            &[("orders", &logical)],
+            &urdr_app::presets(),
+        )
+        .unwrap();
+        let shown = sources(
+            &catalog,
+            Some("remote"),
+            Probe::Data { profile: "orders" },
+            &none(),
+        )
+        .await
+        .unwrap();
+        let text = &shown.text;
+        assert!(text.contains("  data: mapped 1 messages in "), "{text}");
+        assert!(text.contains(", fields 1 distinct keys\n"), "{text}");
+        let asked = seen.await.unwrap();
+        assert!(
+            asked.contains("order_id") && !asked.contains("order.id"),
+            "{asked}"
+        );
+    });
+}
+
+#[test]
+fn a_data_probe_refuses_a_profile_that_does_not_fit_the_source() {
+    run(async {
+        let logical = PROFILE
+            .replacen("key = ", "field_names = \"logical\"\nkey = ", 1)
+            .replacen(
+                "search = [{ contains = \"{key}\" }]",
+                "search = [{ field = \"order.id\", equals = \"{key}\" }]",
+                1,
+            );
         let catalog = Catalog::with_presets(
             "",
             &http_source(9, ""),
@@ -366,7 +420,7 @@ fn a_data_probe_refuses_a_profile_with_logical_field_names() {
             &urdr_app::presets(),
         )
         .unwrap();
-        // Refused before any request: nothing listens on port 9.
+        // The source declares no [fields]; nothing listens on port 9.
         let refused = sources(
             &catalog,
             Some("remote"),
@@ -374,15 +428,14 @@ fn a_data_probe_refuses_a_profile_with_logical_field_names() {
             &none(),
         )
         .await
-        .err()
-        .unwrap()
-        .text();
+        .unwrap();
+        assert!(!refused.ok, "{}", refused.text);
         assert!(
-            refused
-                .as_str()
-                .starts_with("profile orders uses field_names = \"logical\""),
+            refused.text.contains(
+                "remote: profile orders does not fit this source: run urd profile check <file> --source remote"
+            ),
             "{}",
-            refused.as_str()
+            refused.text
         );
     });
 }

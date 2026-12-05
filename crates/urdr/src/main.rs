@@ -906,23 +906,13 @@ fn profile_check(
                     ));
                 }
                 Some(found) => {
-                    problems.extend(
-                        urdr_config::logical::check(profile, source, found)
-                            .into_iter()
-                            .map(|p| format!("{shown}: {p}")),
-                    );
-                    // What the declarations alone say against the
-                    // categories; the rest is checked on every record.
-                    if let (Some(config), Some(_), urdr_config::source::Source::Http(http)) =
-                        (&config, profile.field_names, found)
-                        && let Ok(categories) = config.categories_for(profile)
-                    {
-                        problems.extend(
-                            urdr_config::logical::category_conflicts(&categories, source, http)
-                                .into_iter()
-                                .map(|p| format!("{shown}: {p}")),
-                        );
-                    }
+                    // What timeline and the data probe refuse the pair on;
+                    // the rest is checked on every record.
+                    let paired = match &config {
+                        Some(config) => urdr_config::logical::pair(config, profile, source, found),
+                        None => urdr_config::logical::check(profile, source, found),
+                    };
+                    problems.extend(paired.into_iter().map(|p| format!("{shown}: {p}")));
                 }
             },
         }
@@ -942,6 +932,9 @@ fn profile_check(
                 .map(|w| format!("{shown}: warning: {w}")),
         );
     }
+    // The pair and the profile's own check both find a wrong category.
+    let mut seen = std::collections::BTreeSet::new();
+    problems.retain(|p| seen.insert(p.clone()));
     for line in problems.iter().chain(&warnings) {
         eprintln!("{line}");
     }

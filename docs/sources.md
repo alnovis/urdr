@@ -564,11 +564,13 @@ searches) and a JSON line in the style of Fluent Bit in Loki
 app's stand test (deploy/engines/README.md) runs it on both engines and
 checks that the report is one: rows, bindings, Services and tokens.
 
-This version checks logical names but does not apply them to a fetch
-yet: `timeline` and the data probe of `urd sources --check --profile`
-refuse a profile with `field_names = "logical"` instead of searching by
-the collector's names; the connection check without a profile runs as
-before.
+`timeline` and the data probe of `urd sources --check --profile` run a
+profile with `field_names = "logical"` alike: the search goes out under
+the names the source declares for the backend, and every record is put
+under logical names and checked against the terms exactly. A pair `urd
+profile check --source` refuses, both refuse before the key, the
+credentials and any request (`profile P does not fit source S`); the
+check names the reasons. The data probe prints counts only, no notices.
 
 #### Notices
 

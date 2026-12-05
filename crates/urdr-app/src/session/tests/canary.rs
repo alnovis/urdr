@@ -1,6 +1,6 @@
-//! A profile with logical names through the whole way of `timeline` past
-//! its refusal: a backend on a local port, the request it gets, and what
-//! the page and the card show.
+//! A profile with logical names through the whole way of `timeline`: a
+//! backend on a local port, the request it gets, and what the page and
+//! the card show.
 
 use std::io::ErrorKind;
 use std::time::Duration;
@@ -108,21 +108,6 @@ fn request() -> TimelineRequest<'static> {
         now: "2026-12-05T12:00:00Z".parse().unwrap(),
         filter: None,
     }
-}
-
-/// `open` past the refusal of a profile with logical names, as it runs
-/// once the refusal is lifted.
-async fn open(app: &App) -> Result<String, AppError> {
-    let request = request();
-    let shared = Arc::clone(&app.shared);
-    let (name, profile) = shared
-        .catalog
-        .profiles
-        .get_key_value(request.profile)
-        .unwrap();
-    let id = app.next_id();
-    app.open_profile(&request, name, profile, std::time::Instant::now(), id)
-        .await
 }
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -267,7 +252,7 @@ fn a_logical_profile_keeps_the_collectors_protection_through_a_timeline() {
         let detectors = &app.shared.detectors;
         assert!(detectors.is_person_key("payerFullName"));
         assert!(!detectors.is_person_key("party.label"));
-        let handle = open(&app).await.unwrap();
+        let handle = app.open(&request()).await.unwrap();
         let page = app.timeline_page(&handle, 0).unwrap();
         let page = page.as_str();
         let card = app.message(&handle, "m1").unwrap();
@@ -343,11 +328,11 @@ fn a_field_the_source_cannot_search_is_refused_before_any_request() {
         run(async {
             let (port, listener) = silent();
             let app = app(port, search, expand);
-            let opened = tokio::time::timeout(Duration::from_secs(5), open(&app))
+            let opened = tokio::time::timeout(Duration::from_secs(5), app.open(&request()))
                 .await
                 .expect("refused without waiting for a backend");
             assert!(
-                matches!(opened, Err(AppError::FieldsNotGiven { .. })),
+                matches!(opened, Err(AppError::PairRefused { .. })),
                 "{search} / {expand}: {:?}",
                 opened.map_err(|e| e.text().to_string())
             );
@@ -359,4 +344,47 @@ fn a_field_the_source_cannot_search_is_refused_before_any_request() {
             );
         });
     }
+}
+
+#[test]
+fn a_category_the_two_names_disagree_on_is_refused_before_any_request() {
+    run(async {
+        let (port, listener) = silent();
+        let config = format!("{CONFIG}\"buyer.ref\" = \"email\"\n");
+        let catalog = Catalog::from_texts(
+            &config,
+            &source(port),
+            &[("orders", &profile(SEARCH, "trace.id"))],
+        )
+        .unwrap();
+        let probed = crate::sources::sources(
+            &catalog,
+            Some("logs"),
+            crate::sources::Probe::Data { profile: "orders" },
+            &Secrets::environment(Box::new(|_| None)),
+        )
+        .await
+        .unwrap();
+        assert!(!probed.ok, "{}", probed.text);
+        assert!(
+            probed.text.contains(
+                "logs: profile orders does not fit this source: run urd profile check <file> --source logs"
+            ),
+            "{}",
+            probed.text
+        );
+        let app = App::new(catalog, Tokenizer::new(b"master", [7; 8])).unwrap();
+        let opened = tokio::time::timeout(Duration::from_secs(5), app.open(&request()))
+            .await
+            .expect("refused without waiting for a backend");
+        assert_eq!(
+            opened.map_err(|e| e.text().to_string()),
+            Err(
+                "profile orders does not fit source logs: run urd profile check <file> --source logs"
+                    .to_string()
+            )
+        );
+        let accepted = listener.accept().map(|_| ());
+        assert_eq!(accepted.map_err(|e| e.kind()), Err(ErrorKind::WouldBlock));
+    });
 }

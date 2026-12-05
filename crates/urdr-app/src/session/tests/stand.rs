@@ -1,7 +1,6 @@
 //! The portable profile of `profiles/portable` on Graylog and Loki: the
 //! same events in two layouts, one profile in logical names, the same
-//! report. Runs past the refusal of logical names, as `open` will once it
-//! is lifted; the engines as deploy/engines/README.md says.
+//! report. The engines as deploy/engines/README.md says.
 
 use std::path::Path;
 use std::time::Duration;
@@ -57,7 +56,7 @@ fn the_portable_profile_fits_both_layouts_and_names_nothing_protected() {
     let catalog = catalog("http://192.168.0.1:1", "http://192.168.0.1:2", "r");
     let profile = &catalog.profiles["portable"];
     for (name, source) in &catalog.sources {
-        let terms = crate::pipeline::Terms::new(profile, name.as_str(), source);
+        let terms = crate::pipeline::Terms::new(&catalog.config, profile, name.as_str(), source);
         assert!(terms.is_ok(), "{name}: {:?}", terms.err());
     }
     // Only the collectors' names say whose value it is.
@@ -91,7 +90,8 @@ fn a_field_neither_layout_searches_is_refused_on_both_before_any_request() {
         let catalog = catalog_of(profile, "http://192.168.0.1:1", "http://192.168.0.1:2", "r");
         let profile = &catalog.profiles["portable"];
         for (name, source) in &catalog.sources {
-            let terms = crate::pipeline::Terms::new(profile, name.as_str(), source);
+            let terms =
+                crate::pipeline::Terms::new(&catalog.config, profile, name.as_str(), source);
             let Err(problems) = terms else {
                 panic!("{name}: a field with no search was let through");
             };
@@ -229,20 +229,8 @@ async fn timeline(
         now: window.1,
         filter: None,
     };
-    let shared = Arc::clone(&app.shared);
-    let (name, profile) = shared
-        .catalog
-        .profiles
-        .get_key_value(request.profile)
-        .unwrap();
     let handle = app
-        .open_profile(
-            &request,
-            name,
-            profile,
-            std::time::Instant::now(),
-            app.next_id(),
-        )
+        .open(&request)
         .await
         .unwrap_or_else(|e| panic!("{source}: {}", e.text().as_str()));
     let page = app.timeline_page(&handle, 0).unwrap().to_string();

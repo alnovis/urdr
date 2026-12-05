@@ -184,6 +184,24 @@ fn a_logical_profile_is_checked_against_the_source_named() {
         "{}",
         text(&out.stderr)
     );
+    // The pair and the profile's own check both find it; shown once.
+    let undeclared = file(
+        "logical-undeclared.toml",
+        &format!(
+            "{}[categories]\n\"app.name\" = \"nosuch\"\n",
+            std::fs::read_to_string(&good).unwrap()
+        ),
+    );
+    let out = check(&undeclared, "apps");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        text(&out.stderr)
+            .matches("categories: 'app.name': category 'nosuch' is not declared")
+            .count(),
+        1,
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]

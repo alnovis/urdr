@@ -82,10 +82,11 @@ fn a_carried_field_keeps_its_collectors_protection_in_card_services_and_row() {
         )
         .unwrap(),
     };
-    // A page as a fetch keeps it; timeline still refuses the profile.
-    let profile = &app.shared.catalog.profiles["orders"];
-    let source = &app.shared.catalog.sources["logs"];
-    let terms = Terms::new(profile, "logs", source).unwrap();
+    // A page as a fetch keeps it.
+    let catalog = &app.shared.catalog;
+    let profile = &catalog.profiles["orders"];
+    let source = &catalog.sources["logs"];
+    let terms = Terms::new(&catalog.config, profile, "logs", source).unwrap();
     let kept = terms.keep(vec![returned], None, &[], &mut Scope::default());
     let page = Page {
         records: kept.records,

@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use urdr_model::message::Message;
 
+use crate::config::Config;
 use crate::http::{FieldSearch, HttpSource, LogicalField, QueryLanguage};
 use crate::path::{Part, Path};
 use crate::profile::{FieldNames, FieldValue, Profile, Search};
@@ -64,7 +65,7 @@ pub fn normalize(fields: &BTreeMap<String, LogicalField>, mut message: Message) 
 /// categories, and one read inside a field a category keeps whole. Paths
 /// with `*` or `[]`, and keys a record writes otherwise, are checked on
 /// every record by the sanitizer.
-pub fn category_conflicts(
+fn category_conflicts(
     categories: &BTreeMap<Path, String>,
     name: &str,
     http: &HttpSource,
@@ -95,6 +96,21 @@ pub fn category_conflicts(
                     "source {name}: logical field {logical} reads inside {path}, which category {category} keeps whole; read the whole field or none of it"
                 ));
             }
+        }
+    }
+    problems
+}
+
+/// Every problem of `profile` on source `name` known before a request:
+/// those of [`check`], then the categories of the config against the
+/// source's declarations. `urd profile check --source`, `timeline` and the
+/// data probe refuse the pair on the same list.
+pub fn pair(config: &Config, profile: &Profile, name: &str, source: &Source) -> Vec<String> {
+    let mut problems = check(profile, name, source);
+    if let (Some(FieldNames::Logical), Source::Http(http)) = (profile.field_names, source) {
+        match config.categories_for(profile) {
+            Ok(categories) => problems.extend(category_conflicts(&categories, name, http)),
+            Err(found) => problems.extend(found),
         }
     }
     problems

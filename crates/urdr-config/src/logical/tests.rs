@@ -285,6 +285,31 @@ fn categories_named_on_both_names_must_agree_and_never_cover_the_read() {
 }
 
 #[test]
+fn a_pair_is_refused_on_the_categories_of_the_config_too() {
+    let paired = |config: &str, old: &str, new: &str| {
+        assert!(PROFILE.contains(old), "{old}");
+        let profile = Profile::from_toml(&PROFILE.replacen(old, new, 1)).unwrap();
+        let config = Config::from_toml(config).unwrap();
+        pair(&config, &profile, "logs", &source(SOURCE))
+    };
+    assert!(paired("", "", "").is_empty());
+    assert_eq!(
+        paired("[categories]\n\"email\" = \"phone\"\n", "", ""),
+        [
+            "source logs: logical field user.email is category email, but email is category phone; one value takes one category"
+        ]
+    );
+    assert_eq!(
+        paired(
+            "",
+            "\"user.email\" = \"email\"",
+            "\"user.email\" = \"nosuch\""
+        ),
+        ["categories: 'user.email': category 'nosuch' is not declared"]
+    );
+}
+
+#[test]
 fn a_file_source_has_no_logical_fields() {
     let file = "[source.logs]\ntype = \"file\"\npath = \"a.jsonl\"\nformat = \"jsonl\"\n";
     assert_eq!(

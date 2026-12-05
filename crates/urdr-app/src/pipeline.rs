@@ -3,6 +3,7 @@
 //! against exactly, the same for the first fetch, a row filter's search,
 //! every expansion batch and the data probe.
 
+use urdr_config::config::Config;
 use urdr_config::http::{FieldSearch, Filter, HttpSource};
 use urdr_config::logical::{self, Carried};
 use urdr_config::profile::{FieldNames, Profile};
@@ -93,13 +94,14 @@ pub(crate) struct Prepared {
 impl<'a> Terms<'a> {
     /// The terms of `profile` on source `name`, after the pair is checked,
     /// before any request: the problems `urd profile check --source` names
-    /// when the profile asks for logical fields the source does not give.
+    /// for the pair.
     pub(crate) fn new(
+        config: &Config,
         profile: &Profile,
         name: &str,
         source: &'a SourceConfig,
     ) -> Result<Self, Vec<String>> {
-        let problems = logical::check(profile, name, source);
+        let problems = logical::pair(config, profile, name, source);
         if !problems.is_empty() {
             return Err(problems);
         }

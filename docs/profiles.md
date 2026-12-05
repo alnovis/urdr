@@ -274,9 +274,9 @@ profile names the collector's fields, as before. With it:
   never under a `[[json_root]]`.
 
 `urd profile check --source <name>` checks these against one source
-before any request. This version checks logical names but does not apply
-them to a fetch yet: `timeline` and the data probe of `urd sources
---check --profile` refuse such a profile.
+before any request. `timeline` and the data probe of `urd sources
+--check --profile` search by the names the source declares for the
+backend and refuse, before any request, a pair this check refuses.
 
 ## Service values
 
