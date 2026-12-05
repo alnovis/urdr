@@ -9,12 +9,13 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+/// No options: the index read and the registry cargo publishes to are
+/// crates.io's both, so they can never part.
 #[derive(clap::Args)]
-pub struct Args {
-    /// The sparse index the versions are looked up in.
-    #[arg(long, default_value = "https://index.crates.io")]
-    index: String,
-}
+pub struct Args {}
+
+/// The sparse index of crates.io, the registry `cargo publish` uploads to.
+const INDEX: &str = "https://index.crates.io";
 
 /// How long a version may take to appear in the index after an upload,
 /// or after an upload that failed half way.
@@ -261,14 +262,14 @@ impl Registry for Index {
     }
 }
 
-pub fn run(args: &Args) -> Result<ExitCode, String> {
+pub fn run(_args: &Args) -> Result<ExitCode, String> {
     let crates = order(&crate::metadata()?)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start a runtime: {e}"))?;
     let mut index = Index {
-        url: args.index.clone(),
+        url: INDEX.into(),
         client: urdr_seed::client(),
         runtime,
     };
@@ -444,7 +445,7 @@ mod tests {
     #[ignore = "reads index.crates.io"]
     fn the_crates_io_index_tells_a_published_version_from_one_never_made() {
         let mut index = Index {
-            url: "https://index.crates.io".into(),
+            url: INDEX.into(),
             client: urdr_seed::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
