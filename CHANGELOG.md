@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
 ### Changed
 
 - Times in output carry their date by the days of the handle's messages,

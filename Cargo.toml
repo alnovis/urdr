@@ -5,7 +5,7 @@ members = ["crates/*", "xtask"]
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -13,17 +13,17 @@ authors = ["Alexander Novikov <dev@alnovis.io>"]
 repository = "https://github.com/alnovis/urdr"
 
 [workspace.dependencies]
-urdr-app = { path = "crates/urdr-app", version = "0.3.1" }
-urdr-config = { path = "crates/urdr-config", version = "0.3.1" }
-urdr-decode = { path = "crates/urdr-decode", version = "0.3.1" }
-urdr-engine = { path = "crates/urdr-engine", version = "0.3.1" }
-urdr-mcp = { path = "crates/urdr-mcp", version = "0.3.1" }
-urdr-model = { path = "crates/urdr-model", version = "0.3.1" }
-urdr-render = { path = "crates/urdr-render", version = "0.3.1" }
-urdr-sanitize = { path = "crates/urdr-sanitize", version = "0.3.1" }
+urdr-app = { path = "crates/urdr-app", version = "0.3.2" }
+urdr-config = { path = "crates/urdr-config", version = "0.3.2" }
+urdr-decode = { path = "crates/urdr-decode", version = "0.3.2" }
+urdr-engine = { path = "crates/urdr-engine", version = "0.3.2" }
+urdr-mcp = { path = "crates/urdr-mcp", version = "0.3.2" }
+urdr-model = { path = "crates/urdr-model", version = "0.3.2" }
+urdr-render = { path = "crates/urdr-render", version = "0.3.2" }
+urdr-sanitize = { path = "crates/urdr-sanitize", version = "0.3.2" }
 # Unpublished, so no version: cargo publish drops it from dev-dependencies.
 urdr-seed = { path = "crates/urdr-seed" }
-urdr-source = { path = "crates/urdr-source", version = "0.3.1" }
+urdr-source = { path = "crates/urdr-source", version = "0.3.2" }
 
 base64 = "0.22.1"
 flate2 = "1.1.11"
