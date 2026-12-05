@@ -75,7 +75,7 @@ fn timeline_prints_the_page_and_how_to_go_on() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert!(stdout.starts_with("handle: h-"), "{stdout}");
     assert!(
-        stdout.contains(" | 19 messages (fetch complete)\n"),
+        stdout.contains(" | 19 messages on 2026-11-25 (fetch complete)\n"),
         "{stdout}"
     );
     assert!(

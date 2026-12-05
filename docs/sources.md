@@ -668,7 +668,8 @@ one `notice:` line each, from fixed templates:
   differs from the backend's own is explained.
 
 The message count in the header is what went into the report, after these
-drops. It reads `N messages (fetch complete)`: limits refuse a fetch rather
+drops. It reads `N messages (fetch complete)`, with `on <date>` after
+`messages` when all fall on one day (mcp.md, "Budget"): limits refuse a fetch rather
 than cut it short. Only with the `page is full` notice the mark is left out,
 since that page may have lost messages.
 

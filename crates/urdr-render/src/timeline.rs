@@ -15,7 +15,7 @@ use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::SafeNode;
 use urdr_sanitize::token::{LongTokens, Token, Widths};
 
-use crate::text::{dated, delay, duration, joined, padded, time, value, width};
+use crate::text::{Days, delay, duration, joined, padded, time, value, width};
 
 /// What a `timeline` page shows.
 pub struct Timeline<'a> {
@@ -29,7 +29,9 @@ pub struct Timeline<'a> {
     pub row_links: Vec<RowLink>,
     /// Values of the profile's `service_values`, by service and field.
     pub service_values: Vec<FieldValues>,
-    pub window: (Timestamp, Timestamp),
+    /// The days of the handle's messages, which decide whether times carry
+    /// their date.
+    pub days: Days,
     /// The first row shown in the trace and rows.
     pub offset: usize,
     /// The most characters of the response.
@@ -433,7 +435,7 @@ fn visible<'r>(page: &Timeline<'r>) -> impl Iterator<Item = (usize, &'r SafeRow)
 }
 
 fn trace(page: &Timeline, widths: &Widths) -> Section {
-    let dated = crate::text::dated(page.window);
+    let dated = page.days.dated();
     let mut head = vec![SafeText::literal("row"), SafeText::literal("received")];
     head.extend(page.report.report.columns.iter().map(|c| value(c, widths)));
     let mut table_rows = vec![head];
@@ -597,7 +599,7 @@ fn services(page: &Timeline, widths: &Widths) -> Section {
                 .map(|s| safe_format!(value(&s.service, widths), " ", SafeText::from(s.messages))),
             " | ",
         ));
-        let dated = dated(page.window);
+        let dated = page.days.dated();
         for field in &page.service_values {
             let (Some(service), Some(name)) = (
                 services.get(field.service),

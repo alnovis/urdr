@@ -175,12 +175,45 @@ pub(crate) fn time(time: Timestamp, dated: bool) -> SafeText {
     }
 }
 
-/// Whether times of a window need their date: longer than a day, or
-/// crossing midnight (UTC).
-pub(crate) fn dated(window: (Timestamp, Timestamp)) -> bool {
-    let (from, to) = window;
-    to.duration_since(from) > SignedDuration::from_hours(24)
-        || from.strftime("%Y-%m-%d").to_string() != to.strftime("%Y-%m-%d").to_string()
+/// The days (UTC) the messages of a handle fall on, which decide whether
+/// their times carry a date; the window asked for decides nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Days {
+    /// No message.
+    None,
+    /// Every message on one day, given by one of its moments: the date is
+    /// said once, times are times of day.
+    One(Timestamp),
+    /// Messages on several days: every absolute time has its date.
+    Many,
+}
+
+impl Days {
+    pub fn of(times: impl IntoIterator<Item = Timestamp>) -> Self {
+        let day = |t: Timestamp| t.strftime("%Y-%m-%d").to_string();
+        let mut days = Days::None;
+        for time in times {
+            days = match days {
+                Days::None => Days::One(time),
+                Days::One(first) if day(first) == day(time) => days,
+                _ => return Days::Many,
+            };
+        }
+        days
+    }
+
+    /// Whether an absolute time needs its date.
+    pub(crate) fn dated(self) -> bool {
+        self == Days::Many
+    }
+
+    /// The one day, as `2026-12-05`.
+    pub fn date(self) -> Option<SafeText> {
+        match self {
+            Days::One(moment) => Some(SafeText::time(moment, "%Y-%m-%d")),
+            Days::None | Days::Many => None,
+        }
+    }
 }
 
 /// A fence of backticks longer than any run of backticks in `content`, so

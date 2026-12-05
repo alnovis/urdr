@@ -8,6 +8,18 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Changed
+
+- Times in output carry their date by the days of the handle's messages,
+  the expansion's included, no longer by the window asked: a day's data
+  asked from midnight to midnight no longer repeats the date in every
+  line. All messages on one day: the header says `N messages on
+  2026-11-25`, a page of `messages` starts with `messages on 2026-11-25
+  UTC`, and times are times of day. Several days: every absolute time has
+  its date, in `messages` cards too, which showed none before. A page or
+  a filter never changes how times read; a `message` card keeps its date,
+  and the window in the header stays the one asked.
+
 ## [0.3.1] - 2026-12-05
 
 ### Changed

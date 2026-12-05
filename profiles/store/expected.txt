@@ -1,5 +1,5 @@
 handle: h-0000000000000001 | epoch 0000000000000000 | tokens 2
-key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 19 messages (fetch complete)
+key 1042 | profile store | source fixture | 2026-11-25 10:00:00..10:07:11 UTC | 19 messages on 2026-11-25 (fetch complete)
 sanitized: links dropped 2
 
 ## Checks

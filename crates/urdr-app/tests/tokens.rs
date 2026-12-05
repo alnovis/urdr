@@ -170,7 +170,10 @@ fn contains_takes_a_token_as_it_is_printed() {
         })
         .unwrap()
         .to_string();
-    let cards: Vec<&str> = found.lines().filter(|l| l.starts_with('m')).collect();
+    let cards: Vec<&str> = found
+        .lines()
+        .filter(|l| l.starts_with('m') && !l.starts_with("messages on "))
+        .collect();
     assert_eq!(cards.len(), 2, "{found}");
     assert!(cards.iter().all(|card| card.contains(token)), "{found}");
 }

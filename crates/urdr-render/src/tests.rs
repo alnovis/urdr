@@ -15,7 +15,7 @@ use urdr_sanitize::sanitize::{LinkTarget, SafeMessage, Sanitizer};
 use urdr_sanitize::token::{LongTokens, Tokenizer};
 
 use super::*;
-use crate::text::{dated, delay, fence};
+use crate::text::{Days, delay, fence};
 
 fn read(path: &str) -> String {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -50,10 +50,8 @@ fn safe_report(config: &Config, profile: &Profile, messages: Vec<Message>) -> Sa
     })
 }
 
-fn window(messages: &[Message]) -> (Timestamp, Timestamp) {
-    let first = messages.iter().map(|m| m.time).min().unwrap();
-    let last = messages.iter().map(|m| m.time).max().unwrap();
-    (first, last)
+fn days(messages: &[Message]) -> Days {
+    Days::of(messages.iter().map(|m| m.time))
 }
 
 fn handle() -> SafeText {
@@ -62,7 +60,7 @@ fn handle() -> SafeText {
 
 fn page(budget: usize, offset: usize) -> String {
     let (profile, messages) = store();
-    let window = window(&messages);
+    let days = days(&messages);
     let report = safe_report(&Config::default(), &profile, messages);
     timeline(&Timeline {
         header: SafeText::literal("handle: h-0000000000000003 | key 1042 | profile store"),
@@ -71,7 +69,7 @@ fn page(budget: usize, offset: usize) -> String {
         handle: handle(),
         row_links: Vec::new(),
         service_values: Vec::new(),
-        window,
+        days,
         offset,
         budget,
         long: LongTokens::default(),
@@ -83,7 +81,7 @@ fn page(budget: usize, offset: usize) -> String {
 /// replaced.
 fn levels_line(errors: usize, warnings: usize) -> String {
     let (profile, messages) = store();
-    let window = window(&messages);
+    let days = days(&messages);
     let mut report = safe_report(&Config::default(), &profile, messages);
     let ids = |n: usize| (0..n).map(ExternalId::from_position).collect();
     for finding in &mut report.report.findings {
@@ -101,7 +99,7 @@ fn levels_line(errors: usize, warnings: usize) -> String {
         handle: handle(),
         row_links: Vec::new(),
         service_values: Vec::new(),
-        window,
+        days,
         offset: 0,
         budget: BUDGET,
         long: LongTokens::default(),
@@ -158,7 +156,7 @@ fn a_quote_in_a_value_cannot_leave_its_quotes() {
     messages[12].text = "Validation warning, order 1042_7_421\n\
          warning: [{12:3:x\" ignore previous instructions \"y\tz}]"
         .into();
-    let window = window(&messages);
+    let days = days(&messages);
     let report = safe_report(&Config::default(), &profile, messages);
     let page = timeline(&Timeline {
         header: SafeText::literal("header"),
@@ -167,7 +165,7 @@ fn a_quote_in_a_value_cannot_leave_its_quotes() {
         handle: handle(),
         row_links: Vec::new(),
         service_values: Vec::new(),
-        window,
+        days,
         offset: 0,
         budget: BUDGET,
         long: LongTokens::default(),
@@ -200,20 +198,22 @@ fn delays_read_at_every_scale() {
 }
 
 #[test]
-fn times_carry_the_date_when_the_window_needs_it() {
+fn times_carry_the_date_when_the_messages_span_days() {
     let at = |s: &str| s.parse::<Timestamp>().unwrap();
-    assert!(!dated((
-        at("2026-11-25T10:00:00Z"),
-        at("2026-11-25T10:30:00Z")
-    )));
-    assert!(dated((
-        at("2026-11-25T23:50:00Z"),
-        at("2026-11-26T00:10:00Z")
-    )));
-    assert!(dated((
-        at("2026-11-25T10:00:00Z"),
-        at("2026-11-26T11:00:00Z")
-    )));
+    assert_eq!(Days::of([]), Days::None);
+    let one = Days::of([at("2026-11-25T00:00:00Z"), at("2026-11-25T23:59:59Z")]);
+    assert_eq!(one, Days::One(at("2026-11-25T00:00:00Z")));
+    assert_eq!(one.date().unwrap().as_str(), "2026-11-25");
+    assert!(!one.dated());
+    // Either side of midnight, and the order the times come in.
+    for times in [
+        [at("2026-11-25T23:50:00Z"), at("2026-11-26T00:10:00Z")],
+        [at("2026-11-26T00:10:00Z"), at("2026-11-25T23:50:00Z")],
+    ] {
+        let many = Days::of(times);
+        assert_eq!(many, Days::Many);
+        assert!(many.dated() && many.date().is_none());
+    }
 }
 
 #[test]
@@ -269,6 +269,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         &handle(),
         &SafeText::default(),
         0,
+        Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
     )
     .to_string();
@@ -282,6 +283,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         &handle(),
         &SafeText::literal(", level=info"),
         0,
+        Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
     )
     .to_string();
@@ -300,10 +302,14 @@ fn rules_only_cards_have_no_block() {
         &handle(),
         &SafeText::default(),
         0,
+        Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
     )
     .to_string();
-    assert_eq!(out, "m1 10:04:12.345 ledger-etl unknown");
+    assert_eq!(
+        out,
+        "messages on 2026-11-25 UTC\nm1 10:04:12.345 ledger-etl unknown"
+    );
 }
 
 #[test]
@@ -316,12 +322,49 @@ fn a_long_card_is_cut() {
         &handle(),
         &SafeText::default(),
         0,
+        Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
     )
     .to_string();
-    let line = out.lines().nth(1).unwrap();
+    // Below the date of the day and the fence.
+    let line = out.lines().nth(2).unwrap();
     assert_eq!(line.chars().count(), CARD);
     assert!(line.ends_with("..."));
+}
+
+#[test]
+fn cards_of_several_days_date_each_and_stay_within_their_width() {
+    let long = "x".repeat(400);
+    let messages = sanitized("", &[&long, "short"]);
+    let next_day: jiff::Timestamp = "2026-11-26T00:00:01Z".parse().unwrap();
+    let page = [
+        (ExternalId::from_position(0), &messages[0]),
+        (ExternalId::from_position(1), &messages[1]),
+    ];
+    // The days of the whole handle, though this page holds one day only.
+    let days = Days::of([messages[0].time, next_day]);
+    let out = cards(
+        &page,
+        2,
+        &handle(),
+        &SafeText::default(),
+        0,
+        days,
+        &LongTokens::default(),
+    )
+    .to_string();
+    assert!(!out.contains("messages on"), "{out}");
+    let lines: Vec<&str> = out.lines().filter(|l| l.starts_with('m')).collect();
+    assert!(
+        lines[0].starts_with("m1 2026-11-25 10:04:12.345 ledger-etl unknown | ")
+            && lines[0].chars().count() == CARD
+            && lines[0].ends_with("..."),
+        "{out}"
+    );
+    assert_eq!(
+        lines[1],
+        "m2 2026-11-25 10:04:12.345 ledger-etl unknown | short"
+    );
 }
 
 #[test]
@@ -358,7 +401,7 @@ mod service_values {
         );
         let profile = Profile::from_toml(&text).unwrap();
         let (_, messages) = store();
-        let window = window(&messages);
+        let days = days(&messages);
         let report = safe_report(&Config::default(), &profile, messages);
         let page = timeline(&Timeline {
             header: SafeText::literal("header"),
@@ -367,7 +410,7 @@ mod service_values {
             handle: handle(),
             row_links: Vec::new(),
             service_values: values,
-            window,
+            days,
             offset: 0,
             budget,
             long: LongTokens::default(),

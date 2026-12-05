@@ -197,7 +197,9 @@ fn messages_the_search_does_not_match_are_counted_in_a_notice() {
         let page = app.timeline(&request("1042")).await.unwrap();
         let page = page.as_str();
         assert!(
-            page.contains(&format!("| {kept} messages (fetch complete)\n")),
+            page.contains(&format!(
+                "| {kept} messages on 2026-11-25 (fetch complete)\n"
+            )),
             "{page}"
         );
         assert!(

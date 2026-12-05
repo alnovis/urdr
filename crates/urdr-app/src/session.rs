@@ -1083,6 +1083,9 @@ impl App {
                 safe
             })
             .collect();
+        // Once, over every message the handle keeps, the expansion's too:
+        // no page or filter changes how times read.
+        let days = urdr_render::Days::of(safe.iter().map(|m| m.time));
         // What protects a field a value of the report was read from: its
         // record by id, the field found in it as the engine found it.
         let position: HashMap<InternalId, usize> = sorted
@@ -1190,6 +1193,9 @@ impl App {
             " | ",
             SafeText::from(safe.len()),
             " messages",
+            // The day of the messages found, apart from the window asked.
+            days.date()
+                .map_or(SafeText::default(), |date| safe_format!(" on ", date)),
             // Limits refuse a fetch rather than cut it; only a full page of
             // a source without paging may have lost some.
             SafeText::literal(
@@ -1299,6 +1305,7 @@ impl App {
             messages: safe,
             rows,
             window,
+            days,
             row_links: links,
             service_values: values,
             rerun,
@@ -1341,7 +1348,7 @@ impl App {
             handle: handle.name.clone(),
             row_links: handle.row_links.clone(),
             service_values: handle.service_values.clone(),
-            window: handle.window,
+            days: handle.days,
             offset,
             budget: BUDGET,
             long: self.shared.tokens.long_tokens(),
@@ -1432,6 +1439,7 @@ impl App {
             &handle.name,
             &next_filters(request, first.as_ref()),
             request.offset,
+            handle.days,
             &long,
         ))
     }

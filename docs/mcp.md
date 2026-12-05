@@ -191,8 +191,16 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   page to go on from.
 - `message`: up to 20 000 characters of text.
 - Delays: `+80 ms` below a second, `+1.1 s` below a minute, `+2m 05s` below
-  an hour, `+3h 12m` above. Times are `HH:MM:SS` UTC, with the date when the
-  window is longer than a day or crosses midnight.
+  an hour, `+3h 12m` above. Times are UTC; the days of the handle's
+  messages, the expansion's included, decide once how every page of it
+  reads them, whatever page or filter is asked. All on one day: the header
+  says `N messages on 2026-11-25`, a page of `messages` starts with
+  `messages on 2026-11-25 UTC`, and times are times of day (`HH:MM:SS`).
+  Several days: every absolute time has its date, and an interval of
+  Services dates its end only when the day changes. No message: the
+  header shows the window asked alone. A `message` card always has its
+  date. The window in the header is the one asked, the bound of the
+  fetch, never narrowed to the messages found.
 
 ### Sanitizing
 
@@ -275,7 +283,7 @@ Not in v1: the consumer is a model, and it needs text. `structuredContent` with
 
 ```
 handle: h-3fa91c0e7b2d4f18 | epoch 7c41a2d9e0b35f18 | tokens 2
-key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages (fetch complete)
+key 1042 | profile orders | source graylog-dev | 2026-11-25 10:00:00..10:30:00 UTC | 312 messages on 2026-11-25 (fetch complete)
 
 ## Checks
 Repeated receipt numbers: till 7, seq 418 received 2 times (10:04:12, 10:04:13); differ: total

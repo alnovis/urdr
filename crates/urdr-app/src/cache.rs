@@ -28,7 +28,10 @@ pub(crate) struct Handle {
     pub messages: Vec<SafeMessage>,
     /// The positions of each row's messages.
     pub rows: Vec<Vec<usize>>,
+    /// The window asked for.
     pub window: (Timestamp, Timestamp),
+    /// The days of `messages`, which decide how every page dates times.
+    pub days: urdr_render::Days,
     pub row_links: Vec<urdr_render::RowLink>,
     pub service_values: Vec<urdr_render::FieldValues>,
     /// The `timeline(...)` call that fetches it again.

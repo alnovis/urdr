@@ -138,7 +138,8 @@ fn messages_filter_on_sanitized_text() {
         handle: &h,
         ..MessagesRequest::default()
     }));
-    assert!(all.starts_with("```"), "{all}");
+    // The day of every message once, then the block of cards.
+    assert!(all.starts_with("messages on 2026-11-25 UTC\n```"), "{all}");
     let errors = text(app.messages(&MessagesRequest {
         handle: &h,
         level: Some("warn"),
@@ -214,7 +215,8 @@ fn the_next_page_of_filtered_messages_keeps_the_filters() {
     );
     // The hint leads to the next card of the same selection.
     let second = cards(1);
-    assert_ne!(first.lines().nth(1), second.lines().nth(1), "{second}");
+    // Below the day and the fence, the card.
+    assert_ne!(first.lines().nth(2), second.lines().nth(2), "{second}");
     assert!(second.contains(" order-api info | "), "{second}");
     // A filter nothing matched is never said back.
     let none = text(app.messages(&MessagesRequest {

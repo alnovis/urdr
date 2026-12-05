@@ -146,7 +146,7 @@ fn a_session_answers_from_memory_and_ends_on_exit() {
     let mut answers = output.split("urd> ");
     let first = answers.next().unwrap();
     assert!(
-        first.contains("| 19 messages (fetch complete)\n"),
+        first.contains("| 19 messages on 2026-11-25 (fetch complete)\n"),
         "{first}"
     );
     let answers: Vec<&str> = answers.collect();

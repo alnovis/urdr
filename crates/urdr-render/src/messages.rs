@@ -9,7 +9,7 @@ use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{SafeMessage, SafeNode};
 use urdr_sanitize::token::{LongTokens, Widths};
 
-use crate::text::{block, level, node, width};
+use crate::text::{Days, block, level, node, width};
 
 /// The most characters of a card line.
 pub const CARD: usize = 200;
@@ -68,22 +68,30 @@ fn head(id: ExternalId, message: &SafeMessage, widths: &Widths, format: &'static
 
 /// A page of cards; `next` is the handle, the filters of the request
 /// (`, row=r2, level=error`) and the offset to go on with when `total`
-/// cards exist past this page. `long`: the session's tokens printed with
-/// sixteen digits.
+/// cards exist past this page. `days`: those of all the handle's messages,
+/// whatever a filter leaves, so a page never changes how times read: one
+/// day is said above the cards, several put the date in each. `long`: the
+/// session's tokens printed with sixteen digits.
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
     handle: &SafeText,
     filters: &SafeText,
     offset: usize,
+    days: Days,
     long: &LongTokens,
 ) -> SafeText {
     if cards.is_empty() {
         return SafeText::literal("no messages match");
     }
+    let format = if days.dated() {
+        "%Y-%m-%d %H:%M:%S%.3f"
+    } else {
+        "%H:%M:%S%.3f"
+    };
     let widths = widths(cards.iter().map(|(_, m)| *m), long);
     let lines = cards.iter().map(|(id, message)| {
-        let mut line = head(*id, message, &widths, "%H:%M:%S%.3f");
+        let mut line = head(*id, message, &widths, format);
         if let Some(text) = &message.text {
             line = safe_format!(line, " | ", node(text, &widths).escaped_newlines());
         }
@@ -96,6 +104,9 @@ pub fn cards(
     // In rules-only mode there is no text, so no block is needed.
     let has_text = cards.iter().any(|(_, m)| m.text.is_some());
     let mut out = if has_text { block(&body) } else { body };
+    if let Some(date) = days.date() {
+        out = safe_format!("messages on ", date, " UTC\n", out);
+    }
     if offset + cards.len() < total {
         out = safe_format!(
             out,
