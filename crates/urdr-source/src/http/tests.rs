@@ -386,6 +386,59 @@ fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
 }
 
 #[test]
+fn a_logql_message_loses_the_labels_the_json_search_keeps_for_itself() {
+    run(async {
+        let body = br#"{"data": {"result": [{"stream": {"app": "orders", "urdr_search_0": "x",
+            "urdr_search_12_extracted": "y", "urdr_search_x": "z", "urdr_search_": "w"},
+            "values": [["1795600801000000000", "order 1042 placed"]]}]}}"#;
+        for (query, kept) in [
+            ("logql", &["app", "urdr_search_", "urdr_search_x"][..]),
+            (
+                "lucene",
+                &[
+                    "app",
+                    "urdr_search_",
+                    "urdr_search_0",
+                    "urdr_search_12_extracted",
+                    "urdr_search_x",
+                ][..],
+            ),
+        ] {
+            let (port, _seen) = serve(ok(body)).await;
+            let text = format!(
+                r#"
+[source.labelled]
+type = "http"
+url = "http://127.0.0.1:{port}"
+query = "{query}"
+time_format = "epoch_ns"
+time_unit = "ns"
+map = '.data.result[] | .stream as $s | .values[] | {{time: .[0], service: $s.app, text: .[1], fields: $s}}'
+request = {{ path = "/query_range", params = {{ q = "{{query}}" }} }}
+"#
+            );
+            let config = match sources_from_toml(&text).unwrap().remove("labelled") {
+                Some(Source::Http(http)) => *http,
+                _ => panic!("an http source"),
+            };
+            let fetched = fetcher(&config)
+                .fetch(&Request {
+                    terms: vec![Term::Contains("1042".into())],
+                    ..window_request(100)
+                })
+                .await
+                .unwrap();
+            let keys: Vec<&str> = fetched.messages[0]
+                .fields
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(keys, kept, "{query}");
+        }
+    });
+}
+
+#[test]
 fn map_errors_come_back_as_fetch_errors() {
     run(async {
         let (port, _seen) = serve(ok(

@@ -524,15 +524,19 @@ search with its one term and an expansion batch searches one field, so a
 search by `json` and an expansion in the text go together. Each path is
 extracted under a label of its own, `urdr_search_N` with `N` from 0; Loki
 names it `urdr_search_N_extracted` when a stream already has that label,
-so the query drops both names before the parser and compares both after
-it:
+so the query drops both names before the parser, compares both after it,
+and drops them again so the answer carries neither:
 
 ```text
-{job="shop"} | drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042"
+{job="shop"} | drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042" | drop urdr_search_0, urdr_search_0_extracted
 ```
 
-These names are kept for the JSON search: a stream label of one of them
-is not in the answer of such a query.
+These names are kept for the JSON search. A message of every query to a
+`logql` source loses a field of one of them at the top level, as the
+built-in presets put stream labels, so a record has the same fields, and
+one id, whether a JSON search or a text search brought it. A `map` that
+puts stream labels deeper keeps such a label in a text search: a record
+of a stream carrying one may then appear twice.
 
 Under a profile with logical names a message holds only the declared
 fields, each as one key named by its logical name (`k8s.pod.name` is one

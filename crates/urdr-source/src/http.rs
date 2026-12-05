@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use std::net::{IpAddr, SocketAddr};
 
 use urdr_config::http::{
-    Auth, HttpSource, Method, Paging, Piece, Slot, TimeFormat, TlsVerify, Transport, private,
-    secret_name, template,
+    Auth, HttpSource, Method, Paging, Piece, QueryLanguage, Slot, TimeFormat, TlsVerify, Transport,
+    private, secret_name, template,
 };
 use urdr_config::text::ConfigText;
 use urdr_model::id::{InternalId, identify};
@@ -541,13 +541,16 @@ impl HttpFetch {
     }
 
     /// `map`, and `cursor` when paging has one, over one page: jq on a
-    /// whole page is CPU work, done off the runtime's threads.
+    /// whole page is CPU work, done off the runtime's threads. A LogQL
+    /// message loses the labels the JSON search keeps for itself, so one
+    /// record has one id whichever query brought it.
     async fn map(&self, body: Vec<u8>, room: usize) -> Result<Mapped, MapError> {
         let (jq, tz, unit) = (
             Arc::clone(&self.jq),
             self.tz.clone(),
             self.client.config.time_unit,
         );
+        let logql = self.client.config.query == QueryLanguage::Logql;
         tokio::task::spawn_blocking(move || {
             let input = map::parse(&body)?;
             if let Some(errors) = &jq.errors {
@@ -565,10 +568,17 @@ impl HttpFetch {
                 None => None,
             };
             // A total over the limit refuses before the page is mapped.
-            let messages = match total {
+            let mut messages = match total {
                 Some(total) if total > room => Vec::new(),
                 _ => jq.map.messages(input, room, &Times { unit, tz: &tz })?,
             };
+            if logql {
+                for message in &mut messages {
+                    message
+                        .fields
+                        .retain(|name, _| !query::reserved_label(name));
+                }
+            }
             Ok(Mapped {
                 messages,
                 cursor,

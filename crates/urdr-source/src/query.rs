@@ -90,12 +90,24 @@ pub fn render(
     Ok(Rendered { query, fallbacks })
 }
 
+/// Whether `name` is a label the JSON search keeps for itself,
+/// `urdr_search_N` or `urdr_search_N_extracted`: such a query drops it
+/// from its streams, so a message of every LogQL query goes without it.
+pub fn reserved_label(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("urdr_search_") else {
+        return false;
+    };
+    let n = rest.strip_suffix("_extracted").unwrap_or(rest);
+    !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// JSON fields of the line, joined with OR: each path extracted under a
 /// label of its own, `urdr_search_N`, then compared. No line filter
 /// before: the raw line may write a value with JSON escapes. A stream
 /// label of that name would win over the extracted one, which Loki then
 /// names `urdr_search_N_extracted`: both are dropped first, and both
-/// compared.
+/// compared. Dropped again after, so the answer carries neither and a
+/// message has the fields a text search would give it.
 fn logql_json(terms: &[Term]) -> String {
     let mut paths: Vec<&str> = Vec::new();
     let mut compared: Vec<String> = Vec::new();
@@ -123,9 +135,9 @@ fn logql_json(terms: &[Term]) -> String {
         .enumerate()
         .map(|(n, path)| format!("urdr_search_{n}={}", logql_string(path)))
         .collect();
+    let dropped = dropped.join(", ");
     format!(
-        "| drop {} | json {} | {}",
-        dropped.join(", "),
+        "| drop {dropped} | json {} | {} | drop {dropped}",
         extracted.join(", "),
         compared.join(" or ")
     )
@@ -268,7 +280,7 @@ mod tests {
         assert_eq!(
             one.query.as_deref(),
             Some(
-                r#"| drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042""#
+                r#"| drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042" | drop urdr_search_0, urdr_search_0_extracted"#
             )
         );
         assert!(one.fallbacks.is_empty());
@@ -291,8 +303,26 @@ mod tests {
                 r#" | urdr_search_0 = "t1" or urdr_search_0_extracted = "t1""#,
                 r#" or urdr_search_0 = "a\"b\\c|d.e" or urdr_search_0_extracted = "a\"b\\c|d.e""#,
                 r#" or urdr_search_1 = "7" or urdr_search_1_extracted = "7""#,
+                r#" | drop urdr_search_0, urdr_search_0_extracted, urdr_search_1, urdr_search_1_extracted"#,
             ))
         );
+    }
+
+    #[test]
+    fn the_labels_of_the_json_search_are_its_numbered_names_alone() {
+        for name in ["urdr_search_0", "urdr_search_17", "urdr_search_0_extracted"] {
+            assert!(reserved_label(name), "{name}");
+        }
+        for name in [
+            "urdr_search_",
+            "urdr_search__extracted",
+            "urdr_search_x",
+            "urdr_search_0_extracted_extracted",
+            "urdr_search_1a",
+            "my_urdr_search_0",
+        ] {
+            assert!(!reserved_label(name), "{name}");
+        }
     }
 
     #[test]
