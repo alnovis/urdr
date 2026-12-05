@@ -4,6 +4,7 @@
 //! (`cargo xtask sample`).
 
 mod parity;
+mod publish;
 mod sample;
 mod seed;
 
@@ -35,6 +36,8 @@ enum Task {
     Sample(sample::Args),
     /// A JSONL fixture into Loki, moved to now, under a label of its own.
     SeedLoki(seed::Args),
+    /// The workspace's crates to crates.io, those already there skipped.
+    Publish(publish::Args),
 }
 
 const NETWORK: &[&str] = &[
@@ -159,6 +162,7 @@ fn main() -> ExitCode {
         Task::Parity(args) => ("parity", parity::run(&args)),
         Task::Sample(args) => ("sample", sample::run(&args)),
         Task::SeedLoki(args) => ("seed-loki", seed::run(&args)),
+        Task::Publish(args) => ("publish", publish::run(&args)),
     };
     result.unwrap_or_else(|error| {
         eprintln!("{name}: {error}");

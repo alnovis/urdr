@@ -154,7 +154,9 @@ jobs:
   # Step 4: the crates on crates.io, through trusted publishing (no stored
   # token). Runs once the repository variable PUBLISH_CRATES is true, which
   # needs every published crate to exist and trust this workflow
-  # (docs/releasing.md).
+  # (docs/releasing.md). One crate at a time, a version already in the
+  # index skipped: a run that stopped half way, run again once the cause is
+  # fixed, goes on from where it stopped.
   publish:
     name: Publish to crates.io
     needs: release
@@ -174,6 +176,6 @@ jobs:
         uses: rust-lang/crates-io-auth-action@v1
 
       - name: Publish
-        run: cargo publish --workspace --locked
+        run: cargo run --locked --quiet --package xtask -- publish
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

@@ -50,11 +50,17 @@ edited. The GitHub release notes are the version's section, copied as is.
    `## [Unreleased]`, so the unreleased entries move into the new version.
 3. Run the checks from [development.md](development.md#checks), and
    `cargo publish --workspace --dry-run --allow-dirty`, which takes minutes.
-4. Commit as `chore: release vX.Y.Z`, push `main`, wait for CI, then tag and
-   push the tag:
+4. Commit as `chore: release vX.Y.Z`, push `main`, and note the commit's
+   SHA.
+5. Before the tag, check on crates.io that every published crate trusts
+   the workflow (see "crates.io" below): a crate that does not stops the
+   publish job half way. Nothing checks it for you: a token the job gets
+   says nothing about which crates crates.io will take from it.
+6. Once CI passed on the release commit, tag that commit, by its SHA, as
+   `main` may have moved on, and push the tag:
 
 ```bash
-git tag -a vX.Y.Z -m "urdr X.Y.Z"
+git tag -a vX.Y.Z <sha> -m "urdr X.Y.Z"
 git push origin vX.Y.Z
 ```
 
@@ -71,20 +77,40 @@ git push origin vX.Y.Z
 - when the repository variable `PUBLISH_CRATES` is `true`, publishes the
   workspace to crates.io through trusted publishing: the job gets a
   short-lived token from crates.io over OIDC, so no API token is stored in
-  the repository.
+  the repository. `cargo xtask publish` uploads the crates one at a time,
+  in the order of their dependencies, and skips a version already in the
+  index.
 
 A failed release is fixed with a new patch version. A tag that has been
 pushed is never moved or reused.
 
 ## crates.io
 
-The crates are published together, in dependency order:
-`cargo publish --workspace` skips those marked `publish = false` (`xtask`,
-`urdr-seed`).
+The crates are published together, in dependency order, by `cargo xtask
+publish`: the workspace's crates but those marked `publish = false`
+(`xtask`, `urdr-seed`), each skipped when its version is in the index
+already. An upload counts once the index has the version; a yanked one,
+an index it cannot read, or a version that does not show stops the run
+with what was published, the crate it stopped at and what is left. Run
+the same again once the cause is fixed: it goes on from that crate. Run
+it again on the release's commit, never on a later `main`, so every crate
+of the version is built from one commit: rerun the publish job of the
+release workflow, or by hand from a worktree on the tag:
+
+```bash
+git worktree add ../urdr-X.Y.Z vX.Y.Z
+cd ../urdr-X.Y.Z && cargo run --locked -p xtask -- publish
+```
 
 Trusted publishing is set up once per crate on crates.io, in the crate's
 Settings -> Trusted Publishing -> Add -> GitHub: owner `alnovis`,
-repository `urdr`, workflow `release.yml`, no environment. It works only for
+repository `urdr`, workflow `release.yml`, no environment. Every one of
+these must have it before a tag: `urdr-model`, `urdr-config`,
+`urdr-decode`, `urdr-engine`, `urdr-sanitize`, `urdr-source`,
+`urdr-render`, `urdr-app`, `urdr-mcp`, `urdr`. crates.io answers a crate
+without it `403 Forbidden: The provided access token is not valid for
+crate`, and the job stops there; which setting differs shows only on
+crates.io. It works only for
 a crate that already exists: the first version of a new crate is
 published by hand, with an API token limited to `urdr*` and
 `publish-new`, `publish-update`, typed into `cargo login` by the person who
@@ -94,11 +120,9 @@ rest with `cargo publish -p <crate> ...` after the time it names.
 
 Set `PUBLISH_CRATES` to `true` (GitHub: Settings -> Secrets and variables
 -> Actions -> Variables) once every published crate trusts the workflow.
-Until then, publish by hand after the release workflow has passed:
-
-```bash
-cargo publish --workspace
-```
+Until then, publish by hand after the release workflow has passed, from
+a worktree on the tag as above, with `cargo run --locked -p xtask --
+publish` and an API token in `cargo login`.
 
 ## Archives
 
