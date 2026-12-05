@@ -166,26 +166,26 @@ fn json_line(text: &str, attrs: &Map<String, Value>) -> String {
     put("pod", &["kubernetes", "pod_name"]);
     put("operator", &["meta", "operator"]);
     put("payer", &["payer", "fullName"]);
-    // The order the profile looks for with a JSON escape in the raw line:
-    // a parser reads 1042, a line filter would not find it.
-    Value::Object(line)
-        .to_string()
-        .replace(r#""id":"1042""#, ESCAPED_ORDER)
+    // The key the profile looks for with a JSON escape wherever the raw
+    // line holds it, the text too: a parser reads 1042, a line filter
+    // would find it nowhere.
+    Value::Object(line).to_string().replace("1042", ESCAPED_KEY)
 }
 
-/// `"id":"1042"` with the 4 written as a JSON escape of code point U+0034.
-const ESCAPED_ORDER: &str = concat!(r#""id":"10"#, '\\', r#"u00342""#);
+/// 1042 with the 4 written as a JSON escape of code point U+0034.
+const ESCAPED_KEY: &str = concat!("10", '\\', "u00342");
 
 #[test]
 fn the_line_of_the_order_1042_escapes_it_and_parses_back() {
     let attrs: Map<String, Value> = serde_json::from_str(r#"{"order": "1042"}"#).unwrap();
     let line = json_line("Order 1042 placed", &attrs);
     assert!(
-        line.contains(ESCAPED_ORDER) && !line.contains("\"1042\""),
+        line.contains(&format!(r#""id":"{ESCAPED_KEY}""#)) && !line.contains("1042"),
         "{line}"
     );
     let parsed: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(parsed["order"]["id"], "1042");
+    assert_eq!(parsed["log"], "Order 1042 placed");
 }
 
 /// The source `name` of the stand as a bare fetch, for reading what was
@@ -415,15 +415,17 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
                 assert_eq!(message.fields["order"]["id"], *order);
             }
         }
-        // The trace stands in the line as a text search finds it; the
-        // order 1042 only as a JSON parser reads it.
+        // The trace stands in the line as a text search finds it; 1042 is
+        // nowhere in the raw line of either order 1042, the text included,
+        // so only a JSON parser finds them.
         for (i, line) in lines.iter().enumerate() {
             if let Some(trace) = attr(i, "trace") {
                 assert!(line.text.contains(&format!("\"{trace}\"")), "{}", line.text);
             }
             if attr(i, "order") == Some("1042") {
                 assert!(
-                    line.text.contains(ESCAPED_ORDER) && !line.text.contains("\"1042\""),
+                    line.text.contains(&format!(r#""id":"{ESCAPED_KEY}""#))
+                        && !line.text.contains("1042"),
                     "{}",
                     line.text
                 );
