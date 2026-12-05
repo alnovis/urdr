@@ -14,7 +14,7 @@ use urdr_config::catalog::Catalog;
 use urdr_config::http::{Auth, env_name, env_prefix, secret_name};
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
-use urdr_source::http::secrets;
+use urdr_source::http::{may_be_empty, secrets};
 
 /// The name of the master secret in the key store and among systemd
 /// credentials; source secrets go by their environment variable names.
@@ -95,6 +95,16 @@ pub struct Found {
     pub value: Option<String>,
     pub from: Option<Place>,
     pub shadowed: Vec<Place>,
+    /// The first place that holds it empty, when none holds a value.
+    pub empty: Option<Place>,
+}
+
+impl Found {
+    /// What a source is given: the value, or an empty one set as such,
+    /// which only the password of basic auth may be.
+    pub fn for_source(self) -> Option<String> {
+        self.value.or(self.empty.map(|_| String::new()))
+    }
 }
 
 impl Place {
@@ -191,7 +201,8 @@ impl Secrets {
         self.store.as_ref()
     }
 
-    /// The secret `name` from the first place that holds a non-empty one.
+    /// The secret `name` from the first place that holds a non-empty one;
+    /// with none, the first that holds it empty.
     pub fn find(&self, name: &str) -> Found {
         let held = [
             (Place::Store, self.store.get(name).ok().flatten()),
@@ -199,16 +210,24 @@ impl Secrets {
             (Place::Environment, (self.env)(name)),
         ];
         let mut found = Found::default();
+        let mut empty = None;
         for (place, value) in held {
-            let Some(value) = value.filter(|v| !v.is_empty()) else {
+            let Some(value) = value else {
                 continue;
             };
+            if value.is_empty() {
+                empty = empty.or(Some(place));
+                continue;
+            }
             if found.value.is_none() {
                 found.value = Some(value);
                 found.from = Some(place);
             } else {
                 found.shadowed.push(place);
             }
+        }
+        if found.value.is_none() {
+            found.empty = empty;
         }
         found
     }
@@ -521,6 +540,16 @@ pub(crate) fn taken(prefix: &str, auth: Option<&Auth>) -> Vec<(&'static str, Con
         .collect()
 }
 
+/// Where secret `kind` of `auth` comes from, as a list says it: the place,
+/// the place of an empty one marked so when that may be empty, or missing.
+pub(crate) fn found_text(found: &Found, auth: &Auth, kind: &str) -> String {
+    match (found.from, found.empty) {
+        (Some(place), _) => place.text().to_string(),
+        (None, Some(place)) if may_be_empty(auth, kind) => format!("{} (empty)", place.text()),
+        _ => "missing".to_string(),
+    }
+}
+
 /// `urd secret list`: where each secret of every source comes from, and
 /// the master secret; never a value.
 pub fn list(catalog: &Catalog, secrets: &Secrets, dir: &Path) -> String {
@@ -530,22 +559,25 @@ pub fn list(catalog: &Catalog, secrets: &Secrets, dir: &Path) -> String {
     };
     // A secret of a set shows once, with the sources that read it; the
     // order is that of sources and kinds.
-    let mut held: Vec<(ConfigText, (String, &'static str))> = Vec::new();
+    let mut held: Vec<(ConfigText, (String, &'static str, &Auth))> = Vec::new();
     for (source, config) in &catalog.sources {
         let owner = match credentials(config) {
             Some(set) => format!("{set} (credentials: {})", users(catalog, set).join(", ")),
             None => source.to_string(),
         };
-        for (kind, name) in taken(&prefix(source, config), auth(config)) {
+        let Some(source_auth) = auth(config) else {
+            continue;
+        };
+        for (kind, name) in taken(&prefix(source, config), Some(source_auth)) {
             if !held.iter().any(|(known, _)| *known == name) {
-                held.push((name, (owner.clone(), kind)));
+                held.push((name, (owner.clone(), kind, source_auth)));
             }
         }
     }
     let mut rows: Vec<[String; 4]> = Vec::new();
-    for (name, (owner, kind)) in held {
+    for (name, (owner, kind, auth)) in held {
         let found = secrets.find(name.as_str());
-        let mut from = found.from.map_or("missing", Place::text).to_string();
+        let mut from = found_text(&found, auth, kind);
         if !found.shadowed.is_empty() {
             let shadowed: Vec<&str> = found.shadowed.iter().map(|p| p.text()).collect();
             from.push_str(&format!(", shadows {}", shadowed.join(", ")));

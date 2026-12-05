@@ -8,6 +8,17 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Changed
+
+- The password of `basic` auth set empty, in the environment or as a
+  systemd credential, is no longer taken for missing: it goes to the
+  server, and whether the server accepts it depends on its settings, so a
+  user without a password, such as ClickHouse's `default`, can be used.
+  A password not set at all, and any other secret set empty, are missing
+  as before. `urd sources` and `urd secret list` show such a password as
+  `environment (empty)` or `systemd credential (empty)`; `urd secret set`
+  still takes no empty value.
+
 ## [0.3.0] - 2026-12-05
 
 ### Upgrading

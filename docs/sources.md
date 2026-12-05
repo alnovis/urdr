@@ -227,8 +227,11 @@ as `_`. Each is looked up under that name in the system key store, then
 among systemd credentials, then in the environment (see "Secrets"). Two
 sources whose names give the same variables (`graylog-qa` and
 `graylog_qa`) are refused at load: credentials of one environment must never
-reach another. An empty value counts as missing; every missing one is
-named in the error, never a value: `no credentials for source logs-qa
+reach another. An empty value counts as missing, but for the password of
+`basic`: a server's user without one, such as ClickHouse's `default`,
+takes it set empty, and the server decides whether it accepts that. A
+password not set at all is still missing. Every missing one is named in
+the error, never a value: `no credentials for source logs-qa
 (URDR_SOURCE_LOGS_QA_USER, URDR_SOURCE_LOGS_QA_PASSWORD not in the key
 store, systemd credentials or the environment): see urd secret list`.
 Credentials over plain `http` are
@@ -248,7 +251,11 @@ not seen by any check; it is a configuration error all the same, and
 A secret goes by one name in every place it can live:
 `URDR_SOURCE_QA_TOKEN` is the key store entry, the systemd credential and
 the environment variable alike. The first place that holds a non-empty
-value wins:
+value wins; with none, a place that holds it empty gives the empty
+password of `basic`, which `urd sources` and `urd secret list` show as
+`environment (empty)` or `systemd credential (empty)`. `urd secret set`
+takes no empty value, so an empty password is set in the environment or
+as a systemd credential:
 
 1. The system key store, through `keyring`: Keychain on macOS, the Secret
    Service (GNOME Keyring, KWallet) on Linux, Credential Manager on

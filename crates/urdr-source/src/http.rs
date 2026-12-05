@@ -161,12 +161,17 @@ impl HttpClient {
         env: impl Fn(&str) -> Option<String>,
         lookup: Lookup,
     ) -> Result<Self, HttpError> {
-        // Every missing variable is named at once; an empty one is missing.
+        // Every missing variable is named at once; an empty one is missing,
+        // but for the password of basic auth.
         let prefix = config.secret_prefix(source);
         if let Some(auth) = &config.auth {
-            let names: Vec<ConfigText> = secrets(&prefix, auth)
-                .into_iter()
-                .filter(|name| env(name).is_none_or(|value| value.is_empty()))
+            let names: Vec<ConfigText> = parts(auth)
+                .iter()
+                .filter(|what| {
+                    env(&secret_name(&prefix, what))
+                        .is_none_or(|value| value.is_empty() && !may_be_empty(auth, what))
+                })
+                .map(|what| secret_name(&prefix, what))
                 .collect();
             if !names.is_empty() {
                 return Err(HttpError::Variables { names });
@@ -653,11 +658,25 @@ fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
 /// The environment variables an auth reads under a prefix of secrets
 /// (`HttpSource::secret_prefix`).
 pub fn secrets(prefix: &str, auth: &Auth) -> Vec<ConfigText> {
-    let parts: &[&str] = match auth {
+    parts(auth)
+        .iter()
+        .map(|what| secret_name(prefix, what))
+        .collect()
+}
+
+/// The secrets `auth` takes, by kind.
+fn parts(auth: &Auth) -> &'static [&'static str] {
+    match auth {
         Auth::Basic => &["USER", "PASSWORD"],
         Auth::Bearer | Auth::Header { .. } | Auth::Cookie { .. } => &["TOKEN"],
-    };
-    parts.iter().map(|what| secret_name(prefix, what)).collect()
+    }
+}
+
+/// Whether secret `kind` (`user`, `password`, `token`, any case) of `auth`
+/// may be set empty: the password of basic auth alone, for a server's user
+/// that has none. Missing is never allowed.
+pub fn may_be_empty(auth: &Auth, kind: &str) -> bool {
+    matches!(auth, Auth::Basic) && kind.eq_ignore_ascii_case("PASSWORD")
 }
 
 /// The certificates of a CA file, as `ca` names it.

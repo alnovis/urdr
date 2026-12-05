@@ -25,7 +25,7 @@ use urdr_source::{Budget, FetchError, Fetched, Notice, Request, Source, Term, te
 
 use crate::error::AppError;
 use crate::pipeline::{Prepared, Terms};
-use crate::secrets::{Place, Secrets, taken};
+use crate::secrets::{Place, Secrets, found_text, taken};
 use crate::session::{random_id, source_error};
 
 /// What to send to each source besides describing it.
@@ -495,11 +495,9 @@ async fn http(
             let mut states = Vec::new();
             for (kind, variable) in taken(&config.secret_prefix(name), Some(auth)) {
                 let found = secrets.find(variable.as_str());
-                missing |= found.from.is_none();
-                states.push(format!(
-                    "{variable} {}",
-                    found.from.map_or("missing", Place::text)
-                ));
+                let from = found_text(&found, auth, kind);
+                missing |= from == "missing";
+                states.push(format!("{variable} {from}"));
                 if found.shadowed.contains(&Place::Environment) {
                     warnings.push(format!(
                         "  warning: {variable} in the environment is shadowed by the {}; unset it",
@@ -577,7 +575,7 @@ async fn http(
         lines.problem("  check: skipped, the jq does not compile");
         return;
     };
-    let fetch = match HttpFetch::new(name, config, compiled, |var| secrets.find(var).value) {
+    let fetch = match HttpFetch::new(name, config, compiled, |var| secrets.find(var).for_source()) {
         Ok(fetch) => fetch,
         // The auth line above names them already.
         Err(HttpError::Variables { .. }) => {

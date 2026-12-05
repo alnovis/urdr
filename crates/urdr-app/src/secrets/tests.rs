@@ -96,7 +96,7 @@ fn the_store_wins_and_the_places_below_it_are_shadowed() {
 }
 
 #[test]
-fn an_absent_or_refusing_store_is_skipped_and_an_empty_value_is_none() {
+fn an_absent_or_refusing_store_is_skipped_and_an_empty_value_is_no_value() {
     for (error, state) in [(ABSENT, Err(ABSENT)), (REFUSED, Ok(()))] {
         let all = secrets(&Memory::down(error), None, &[(TOKEN, "from-env")]);
         assert_eq!(all.store_state(), state);
@@ -104,8 +104,29 @@ fn an_absent_or_refusing_store_is_skipped_and_an_empty_value_is_none() {
         assert_eq!(found.value.as_deref(), Some("from-env"));
         assert_eq!(found.from, Some(Place::Environment));
     }
+    // Empty, it is no value, but where it was set empty is kept.
     let empty = secrets(&Memory::default(), None, &[(TOKEN, "")]).find(TOKEN);
-    assert_eq!(empty, Found::default());
+    assert_eq!(
+        empty,
+        Found {
+            empty: Some(Place::Environment),
+            ..Found::default()
+        }
+    );
+    assert_eq!(empty.for_source().as_deref(), Some(""));
+    assert_eq!(
+        secrets(&Memory::default(), None, &[])
+            .find(TOKEN)
+            .for_source(),
+        None
+    );
+    // A value anywhere wins over an empty one above it.
+    let store = Memory::default();
+    store.set(TOKEN, "").unwrap();
+    let below = secrets(&store, None, &[(TOKEN, "from-env")]).find(TOKEN);
+    assert_eq!(below.value.as_deref(), Some("from-env"));
+    assert_eq!(below.from, Some(Place::Environment));
+    assert_eq!(below.empty, None);
 }
 
 #[test]
@@ -312,4 +333,25 @@ fn the_list_shows_a_secret_of_a_set_once_with_its_sources() {
         !list.contains("PLANTED") && !list.contains(" u\n"),
         "{list}"
     );
+}
+
+#[test]
+fn the_list_marks_an_empty_password_of_basic_auth_and_no_other_empty_secret() {
+    let env = [
+        ("URDR_SOURCE_TEAM_USER", ""),
+        ("URDR_SOURCE_TEAM_PASSWORD", ""),
+        ("URDR_SOURCE_OLD_TOKEN", ""),
+    ];
+    let list = list(
+        &shared(),
+        &secrets(&Memory::default(), None, &env),
+        &dir("list-empty"),
+    );
+    let from = |name: &str| -> String {
+        let line = list.lines().find(|l| l.contains(name)).unwrap();
+        line.split(name).nth(1).unwrap().trim().to_string()
+    };
+    assert_eq!(from("URDR_SOURCE_TEAM_PASSWORD"), "environment (empty)");
+    assert_eq!(from("URDR_SOURCE_TEAM_USER"), "missing");
+    assert_eq!(from("URDR_SOURCE_OLD_TOKEN"), "missing");
 }

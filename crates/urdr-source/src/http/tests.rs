@@ -308,6 +308,53 @@ fn a_missing_secret_names_its_variable() {
     );
 }
 
+#[test]
+fn the_password_of_basic_auth_alone_may_be_set_empty() {
+    run(async {
+        let (port, seen) = serve(ok(b"{}")).await;
+        let mut basic = source(&format!("http://127.0.0.1:{port}"), "");
+        basic.auth = Some(Auth::Basic);
+        let client = HttpClient::new("qa", &basic, |name| match name {
+            "URDR_SOURCE_QA_USER" => Some("default".into()),
+            "URDR_SOURCE_QA_PASSWORD" => Some(String::new()),
+            _ => None,
+        })
+        .unwrap();
+        client
+            .page(&fill(&[Term::Contains("1042".into())]))
+            .await
+            .unwrap();
+        let header = &seen.await.unwrap().unwrap().headers["authorization"];
+        let encoded = header.strip_prefix("Basic ").unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        assert_eq!(decoded, b"default:");
+    });
+    // Set empty, the user and a token are missing; a password not set is.
+    let mut basic = source("https://graylog.example", "");
+    basic.auth = Some(Auth::Basic);
+    let error = HttpClient::new("qa", &basic, |name| match name {
+        "URDR_SOURCE_QA_USER" => Some(String::new()),
+        "URDR_SOURCE_QA_PASSWORD" => Some(String::new()),
+        _ => None,
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.to_string(), "URDR_SOURCE_QA_USER not set");
+    let error = HttpClient::new("qa", &basic, |name| {
+        (name == "URDR_SOURCE_QA_USER").then(|| "default".to_string())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.to_string(), "URDR_SOURCE_QA_PASSWORD not set");
+    let bearer = source("https://graylog.example", "");
+    let error = HttpClient::new("qa", &bearer, |_| Some(String::new()))
+        .err()
+        .unwrap();
+    assert_eq!(error.to_string(), "URDR_SOURCE_QA_TOKEN not set");
+}
+
 /// A Loki-like source on `port`: LogQL, nanosecond times, a page size.
 fn streams(port: u16) -> HttpSource {
     let text = format!(

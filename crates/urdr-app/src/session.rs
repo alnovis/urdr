@@ -565,7 +565,7 @@ impl App {
                 .get(name)
                 .expect("App::new compiles every HTTP source's jq"),
         );
-        let client = HttpFetch::new(name, config, jq, |var| self.secrets.find(var).value)
+        let client = HttpFetch::new(name, config, jq, |var| self.secrets.find(var).for_source())
             .map_err(|e| source_error(name, e.into()))?;
         let _ = slot.set(Arc::new(client));
         Ok(Arc::clone(slot.get().expect("set above")))

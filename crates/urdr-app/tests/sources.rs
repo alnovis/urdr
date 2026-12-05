@@ -157,16 +157,34 @@ request = { path = "/search", params = { q = "{query}" } }
         text.contains("  limits: max_messages 10000, max_window none, retention not set, timeout "),
         "{text}"
     );
-    // An empty variable is missing; no value is ever printed.
+    // The password of basic auth may be set empty, and then is no advice
+    // for the key store, which takes no empty value; no value is ever
+    // printed.
     assert!(
         text.contains(
-            "  auth basic: URDR_SOURCE_QA_USER environment, URDR_SOURCE_QA_PASSWORD missing\n"
+            "  auth basic: URDR_SOURCE_QA_USER environment, URDR_SOURCE_QA_PASSWORD environment (empty)\n"
         ),
         "{text}"
     );
+    assert!(!text.contains("urd secret set qa password"), "{text}");
     assert!(
         !text.contains("a-token") && !text.contains("secret"),
         "{text}"
+    );
+    // Any other secret set empty is missing.
+    let empty_user = report(
+        &catalog,
+        Some("qa"),
+        Probe::None,
+        &[("URDR_SOURCE_QA_USER", ""), ("URDR_SOURCE_QA_PASSWORD", "")],
+    );
+    assert!(!empty_user.ok, "{}", empty_user.text);
+    assert!(
+        empty_user.text.contains(
+            "  auth basic: URDR_SOURCE_QA_USER missing, URDR_SOURCE_QA_PASSWORD environment (empty)\n"
+        ),
+        "{}",
+        empty_user.text
     );
     assert!(
         text.contains("  jq: map, total, errors compile\n"),
