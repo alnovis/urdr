@@ -190,7 +190,9 @@ parentheses, joined with OR, `(true)` when there are none, so `AND
 {query}` keeps every branch inside the template's other conditions. No
 value is written into the SQL: each is bound as a ClickHouse query
 parameter, `{urdr_q0:String}` in the query and `param_urdr_q0` in the URL,
-and a request parameter of such a name is refused at load. A field term
+and a request parameter of such a name is refused at load. ClickHouse reads
+a parameter in its escaped format, so a value's backslash, tab, line
+break, carriage return and NUL go as escapes, before the URL encoding. A field term
 names a column, an identifier (a letter or `_`, then letters, digits or
 `_`), compared as text as the core compares a field; any other name is
 refused before the request. Text, `contains` and `prefix` alike, is looked

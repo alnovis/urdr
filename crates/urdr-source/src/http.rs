@@ -259,7 +259,7 @@ impl HttpClient {
         }
         // ClickHouse's HTTP interface takes a bound value as param_<name>.
         for (name, value) in bindings {
-            params.push((format!("param_{name}"), value));
+            params.push((format!("param_{name}"), escaped_parameter(&value)));
         }
         request = request.query(&params);
         for (name, value) in &self.config.request.headers {
@@ -597,6 +597,25 @@ impl HttpFetch {
         .await
         .unwrap_or_else(|e| std::panic::resume_unwind(e.into_panic()))
     }
+}
+
+/// `value` as ClickHouse reads a query parameter, in its escaped format:
+/// a backslash starts an escape there, so a value's own backslash, tab,
+/// line break, carriage return and NUL are written as escapes; the URL
+/// encoding comes after.
+fn escaped_parameter(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\0' => out.push_str("\\0"),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// The ids of a page's messages, in order, to compare pages.

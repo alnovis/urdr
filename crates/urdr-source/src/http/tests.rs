@@ -460,6 +460,47 @@ fn a_sql_template_with_query_gets_the_terms_with_their_values_bound() {
 }
 
 #[test]
+fn a_bound_value_goes_in_the_escaped_format_clickhouse_reads_it_in() {
+    run(async {
+        let (port, seen) = serve(ok(br#"{"data": []}"#)).await;
+        let config = sql_on(port, "SELECT b, t FROM logs WHERE {query} FORMAT JSON", "");
+        let request = Request {
+            terms: vec![
+                Term::Contains(r"a\b".into()),
+                Term::Contains(r"a\\b".into()),
+                Term::Contains("a\tb".into()),
+                Term::Map {
+                    column: "LogAttributes".into(),
+                    entry: r"k\1".into(),
+                    value: "v\nx\ry\0z".into(),
+                },
+            ],
+            key: "1042".into(),
+            ..window_request(100)
+        };
+        fetcher(&config).fetch(&request).await.unwrap();
+        let pairs = query_pairs(&seen.await.unwrap().unwrap().line);
+        let bound: Vec<(&str, &str)> = pairs
+            .iter()
+            .filter(|(n, _)| n.starts_with("param_urdr_q"))
+            .map(|(n, v)| (n.as_str(), v.as_str()))
+            .collect();
+        assert_eq!(
+            bound,
+            [
+                ("param_urdr_q0", r"a\\b"),
+                ("param_urdr_q1", r"a\\\\b"),
+                ("param_urdr_q2", r"a\tb"),
+                ("param_urdr_q3", r"k\\1"),
+                ("param_urdr_q4", r"v\nx\ry\0z"),
+            ]
+        );
+        // The key of a template keeps its own way.
+        assert!(pairs.contains(&("param_key".into(), "1042".into())));
+    });
+}
+
+#[test]
 fn a_sql_template_without_query_sends_the_key_alone_as_it_did() {
     run(async {
         let (port, seen) = serve(ok(br#"{"data": []}"#)).await;
