@@ -621,20 +621,42 @@ const MOSCOW: (&str, &str) = ("session_timezone", "Europe/Moscow");
 fn clickhouse_takes_a_time_with_its_zone_in_any_session() {
     let url = engine_url("CLICKHOUSE");
     let run = run_id();
-    let lines = [line("checkout", "INFO", format!("written {run}"))];
+    let time = times(1)[0];
+    let (zoned, bare) = (format!("with a zone {run}"), format!("without one {run}"));
+    let row = |body: &str, at: String| {
+        json!({
+            "Timestamp": at,
+            "ServiceName": "checkout",
+            "SeverityText": "INFO",
+            "Body": body,
+            "LogAttributes": {"run": run},
+        })
+    };
+    // The same moment as urdr-seed writes it, and as text without a zone.
+    let rows = [
+        row(&zoned, urdr_seed::otel_time(time)),
+        row(&bare, time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string()),
+    ];
+    let sql = "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM otel_logs \
+               WHERE Body = {b:String} FORMAT JSON";
+    let ns = |at: Timestamp| json!({ "ns": at.as_nanosecond().to_string() });
     block_on(async {
-        let times = clickhouse_insert(&url, &run, &lines).await;
-        let sql = "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM otel_logs \
-                   WHERE Body = {b:String} FORMAT JSON";
-        let body = ("param_b", lines[0].text.as_str());
-        for session in [&[body][..], &[body, MOSCOW][..]] {
-            let rows = clickhouse_select(&url, sql, session).await;
-            assert_eq!(
-                rows,
-                [json!({"ns": times[0].as_nanosecond().to_string()})],
-                "{session:?}"
-            );
-        }
+        // A session in Moscow writes both.
+        urdr_seed::clickhouse_insert_with(
+            &http(),
+            &url,
+            (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD),
+            &rows,
+            &[MOSCOW],
+        )
+        .await
+        .unwrap();
+        let zoned_at = clickhouse_select(&url, sql, &[("param_b", &zoned)]).await;
+        assert_eq!(zoned_at, [ns(time)]);
+        // Text without a zone is Moscow time there, three hours ahead of
+        // UTC all year: the session's zone took effect.
+        let bare_at = clickhouse_select(&url, sql, &[("param_b", &bare)]).await;
+        assert_eq!(bare_at, [ns(time - SignedDuration::from_hours(3))]);
     });
 }
 

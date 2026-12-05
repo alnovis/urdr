@@ -250,8 +250,20 @@ pub fn otel_time(time: Timestamp) -> String {
 pub async fn clickhouse_insert(
     client: &reqwest::Client,
     url: &str,
+    auth: (&str, &str),
+    rows: &[Value],
+) -> Result<(), String> {
+    clickhouse_insert_with(client, url, auth, rows, &[]).await
+}
+
+/// `clickhouse_insert` with `settings` of the session in the URL of the
+/// insert, such as `session_timezone`.
+pub async fn clickhouse_insert_with(
+    client: &reqwest::Client,
+    url: &str,
     (user, password): (&str, &str),
     rows: &[Value],
+    settings: &[(&str, &str)],
 ) -> Result<(), String> {
     let post = || {
         client
@@ -267,6 +279,7 @@ pub async fn clickhouse_insert(
             "query",
             "INSERT INTO otel_logs SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow",
         )])
+        .query(settings)
         .body(body);
     answer(insert, "insert into otel_logs").await.map(|_| ())
 }
