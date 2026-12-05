@@ -8,7 +8,7 @@ use std::time::Duration;
 use jiff::SignedDuration;
 use serde_json::{Map, Value, json};
 use urdr_source::http::{Compiled, HttpFetch};
-use urdr_source::{Budget, Request, Source};
+use urdr_source::{Budget, Request, Source, Term};
 
 use super::super::*;
 use crate::golden;
@@ -166,7 +166,26 @@ fn json_line(text: &str, attrs: &Map<String, Value>) -> String {
     put("pod", &["kubernetes", "pod_name"]);
     put("operator", &["meta", "operator"]);
     put("payer", &["payer", "fullName"]);
-    Value::Object(line).to_string()
+    // The order the profile looks for with a JSON escape in the raw line:
+    // a parser reads 1042, a line filter would not find it.
+    Value::Object(line)
+        .to_string()
+        .replace(r#""id":"1042""#, ESCAPED_ORDER)
+}
+
+/// `"id":"1042"` with the 4 written as a JSON escape of code point U+0034.
+const ESCAPED_ORDER: &str = concat!(r#""id":"10"#, '\\', r#"u00342""#);
+
+#[test]
+fn the_line_of_the_order_1042_escapes_it_and_parses_back() {
+    let attrs: Map<String, Value> = serde_json::from_str(r#"{"order": "1042"}"#).unwrap();
+    let line = json_line("Order 1042 placed", &attrs);
+    assert!(
+        line.contains(ESCAPED_ORDER) && !line.contains("\"1042\""),
+        "{line}"
+    );
+    let parsed: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(parsed["order"]["id"], "1042");
 }
 
 /// The source `name` of the stand as a bare fetch, for reading what was
@@ -182,6 +201,30 @@ fn bare(catalog: &Catalog, name: &str) -> HttpFetch {
         _ => None,
     })
     .unwrap()
+}
+
+/// The times of what `source` returns for `terms` in `window`, in order:
+/// the backend's own selection, before any check of the core.
+async fn selected(
+    source: &HttpFetch,
+    window: (Timestamp, Timestamp),
+    terms: Vec<Term>,
+) -> Vec<Timestamp> {
+    let request = Request {
+        terms,
+        key: String::new(),
+        from: window.0,
+        to: window.1,
+        max_messages: 1000,
+        budget: Budget::unlimited(),
+    };
+    let fetched = source
+        .fetch(&request)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let mut times: Vec<Timestamp> = fetched.messages.iter().map(|m| m.time).collect();
+    times.sort();
+    times
 }
 
 /// Every message of this run once the engine shows all `count`, or a
@@ -328,37 +371,82 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
                 ..line.clone()
             })
             .collect();
-        urdr_seed::loki_push(
-            &client,
-            &loki_url,
-            &[("job", "urdr-stand"), ("run", &run)],
-            &lines,
-        )
-        .await
-        .unwrap();
+        // e1 and e2 the order 1042, e1 with the trace; e3 the order 7; e4
+        // and e5 the charges of the trace.
+        let attr = |i: usize, name: &str| events[i].1.get(name).and_then(Value::as_str);
+        assert_eq!(
+            (0..5).map(|i| attr(i, "order")).collect::<Vec<_>>(),
+            [Some("1042"), Some("1042"), Some("7"), None, None]
+        );
+        assert_eq!(
+            (0..5).map(|i| attr(i, "trace")).collect::<Vec<_>>(),
+            [Some("tf3a9c1"), None, None, Some("tf3a9c1"), Some("tf3a9c1")]
+        );
+        // Streams with the labels the JSON search keeps for itself: taken
+        // by other values (e1, the extracted one renamed), equal to the
+        // key (e3), none (e2, e4, e5).
+        let rival = [("urdr_search_0", "x"), ("urdr_search_0_extracted", "y")];
+        let equal = [("urdr_search_0", "1042"), ("urdr_search_0_extracted", "1042")];
+        for (labels, at) in [
+            (&rival[..], &[0][..]),
+            (&equal[..], &[2][..]),
+            (&[][..], &[1, 3, 4][..]),
+        ] {
+            let mut all = vec![("job", "urdr-stand"), ("run", run.as_str())];
+            all.extend_from_slice(labels);
+            let some: Vec<urdr_seed::Line> = at.iter().map(|&i| lines[i].clone()).collect();
+            urdr_seed::loki_push(&client, &loki_url, &all, &some)
+                .await
+                .unwrap();
+        }
 
         // All of the run is there, read by the run alone.
         let on_graylog = ready(&bare(&catalog, "graylog"), window, events.len()).await;
-        let mut on_loki = ready(&bare(&catalog, "loki"), window, events.len()).await;
+        let loki_fetch = bare(&catalog, "loki");
+        let mut on_loki = ready(&loki_fetch, window, events.len()).await;
         // Loki answers stream by stream; every event has a time of its own.
         on_loki.sort_by_key(|m| m.time);
         assert_eq!(on_graylog[0].fields["order_id"], "1042");
         // Loki's map took the line apart: the text is the event's, the
-        // values are fields and stand in the line as a text search finds
-        // them.
+        // values are fields, the escaped order read as 1042.
         for (message, (line, attrs)) in on_loki.iter().zip(&events) {
             assert_eq!(message.text, line.text);
             if let Some(order) = attrs.get("order") {
                 assert_eq!(message.fields["order"]["id"], *order);
             }
         }
-        for (line, (_, attrs)) in lines.iter().zip(&events) {
-            for attr in ["order", "trace"] {
-                if let Some(value) = attrs.get(attr).and_then(Value::as_str) {
-                    assert!(line.text.contains(&format!("\"{value}\"")), "{}", line.text);
-                }
+        // The trace stands in the line as a text search finds it; the
+        // order 1042 only as a JSON parser reads it.
+        for (i, line) in lines.iter().enumerate() {
+            if let Some(trace) = attr(i, "trace") {
+                assert!(line.text.contains(&format!("\"{trace}\"")), "{}", line.text);
+            }
+            if attr(i, "order") == Some("1042") {
+                assert!(
+                    line.text.contains(ESCAPED_ORDER) && !line.text.contains("\"1042\""),
+                    "{}",
+                    line.text
+                );
             }
         }
+
+        // What Loki itself selects, before the core checks anything: the
+        // JSON search finds both orders 1042 and leaves out the order 7,
+        // whose labels equal the key; the text search of the trace brings
+        // e1 again.
+        let at = |indices: &[usize]| -> Vec<Timestamp> {
+            indices.iter().map(|&i| events[i].0.time).collect()
+        };
+        let by_json = Term::Json {
+            path: "order.id".into(),
+            value: "1042".into(),
+        };
+        assert_eq!(selected(&loki_fetch, window, vec![by_json]).await, at(&[0, 1]));
+        let by_text = Term::Contains("tf3a9c1".into());
+        assert_eq!(
+            selected(&loki_fetch, window, vec![by_text]).await,
+            at(&[0, 3, 4])
+        );
 
         let app = golden::app(catalog.clone()).unwrap().with_secrets(Arc::new(
             Secrets::environment(Box::new(|name| match name {
@@ -371,8 +459,12 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
         let (loki, loki_cards) = timeline(&app, "loki", window).await;
 
         for (page, cards) in [(&graylog, &graylog_cards), (&loki, &loki_cards)] {
-            // Two orders placed, two charges by the trace of the first.
+            // Two orders placed, two charges by the trace of the first. On
+            // Loki e1 is one stream, brought by the JSON search and the
+            // text expansion with different labels: the stages of each
+            // query differ, the record is one.
             assert!(page.contains("| 4 messages"), "{page}");
+            assert_eq!(cards.len(), 4, "{page}");
             assert!(
                 page.contains("notice: expanded by trace.id: 1 values, 2 messages"),
                 "{page}"
@@ -411,21 +503,20 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
         };
         assert_eq!(card_fields(&graylog_cards), card_fields(&loki_cards));
 
-        // What differs, and why: Loki searches the fields as text, and the
-        // line of the order 7 holds 1042 too.
-        for field in ["order.id", "trace.id"] {
-            let declared = format!(
+        // What differs, and why: Loki searches the trace as text, the order
+        // in the JSON line, so nothing it returns is left to drop.
+        let declared = |field: &str| {
+            format!(
                 "notice: source loki searched field {field} as text, as configured; the core checked the field exactly"
-            );
-            assert_eq!(loki.matches(&declared).count(), 1, "{loki}");
+            )
+        };
+        assert_eq!(loki.matches(&declared("trace.id")).count(), 1, "{loki}");
+        assert!(!loki.contains("field order.id as text"), "{loki}");
+        for field in ["order.id", "trace.id"] {
             assert!(!graylog.contains(&format!("field {field} as text")), "{graylog}");
         }
-        assert!(
-            loki.contains("notice: 1 messages from the source did not match the search exactly"),
-            "{loki}"
-        );
-        assert!(!graylog.contains("did not match the search exactly"), "{graylog}");
         for page in [&graylog, &loki] {
+            assert!(!page.contains("did not match the search exactly"), "{page}");
             assert!(!page.contains("has no field search"), "{page}");
         }
     });

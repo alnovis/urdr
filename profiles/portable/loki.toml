@@ -1,7 +1,8 @@
 # The events of events.jsonl as a JSON line in the style of Fluent Bit,
 # nested under kubernetes, the text in log. The stand puts in {url} and
-# {run}; the selector keeps one run apart. LogQL has no field search, so
-# the fields are searched in the line as text.
+# {run}; the selector keeps one run apart. The order is searched as a
+# value of the JSON line, which Loki extracts; the trace in the line as
+# text.
 [source.loki]
 preset = "loki"
 url = "{url}"
@@ -18,7 +19,7 @@ map = '''
 '''
 
 [source.loki.fields]
-"order.id" = { read = "order.id", search = { text = true } }
+"order.id" = { read = "order.id", search = { json = "order.id" } }
 "trace.id" = { read = "trace", search = { text = true } }
 "k8s.pod" = { read = "kubernetes.pod_name" }
 "op.ref" = { read = "meta.operator" }
