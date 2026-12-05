@@ -542,8 +542,9 @@ impl HttpFetch {
 
     /// `map`, and `cursor` when paging has one, over one page: jq on a
     /// whole page is CPU work, done off the runtime's threads. A LogQL
-    /// message loses the labels the JSON search keeps for itself, so one
-    /// record has one id whichever query brought it.
+    /// answer loses the labels the JSON search keeps for itself before any
+    /// expression reads it, so one record has one id whichever query
+    /// brought it, whatever the map does with labels.
     async fn map(&self, body: Vec<u8>, room: usize) -> Result<Mapped, MapError> {
         let (jq, tz, unit) = (
             Arc::clone(&self.jq),
@@ -552,7 +553,10 @@ impl HttpFetch {
         );
         let logql = self.client.config.query == QueryLanguage::Logql;
         tokio::task::spawn_blocking(move || {
-            let input = map::parse(&body)?;
+            let mut input = map::parse(&body)?;
+            if logql {
+                map::drop_keys(&mut input, query::reserved_label);
+            }
             if let Some(errors) = &jq.errors {
                 let count = errors.count(input.clone(), "errors")?;
                 if count > 0 {
@@ -568,17 +572,10 @@ impl HttpFetch {
                 None => None,
             };
             // A total over the limit refuses before the page is mapped.
-            let mut messages = match total {
+            let messages = match total {
                 Some(total) if total > room => Vec::new(),
                 _ => jq.map.messages(input, room, &Times { unit, tz: &tz })?,
             };
-            if logql {
-                for message in &mut messages {
-                    message
-                        .fields
-                        .retain(|name, _| !query::reserved_label(name));
-                }
-            }
             Ok(Mapped {
                 messages,
                 cursor,

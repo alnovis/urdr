@@ -385,56 +385,83 @@ fn a_fetch_maps_cuts_to_the_window_and_says_what_it_did() {
     });
 }
 
-#[test]
-fn a_logql_message_loses_the_labels_the_json_search_keeps_for_itself() {
-    run(async {
-        let body = br#"{"data": {"result": [{"stream": {"app": "orders", "urdr_search_0": "x",
-            "urdr_search_12_extracted": "y", "urdr_search_x": "z", "urdr_search_": "w"},
-            "values": [["1795600801000000000", "order 1042 placed"]]}]}}"#;
-        for (query, kept) in [
-            ("logql", &["app", "urdr_search_", "urdr_search_x"][..]),
-            (
-                "lucene",
-                &[
-                    "app",
-                    "urdr_search_",
-                    "urdr_search_0",
-                    "urdr_search_12_extracted",
-                    "urdr_search_x",
-                ][..],
-            ),
-        ] {
-            let (port, _seen) = serve(ok(body)).await;
-            let text = format!(
-                r#"
+/// The messages of a source in `query` whose `map` reads `body` as it is
+/// served.
+async fn labelled(query: &str, map: &str, body: &'static [u8]) -> Vec<Message> {
+    let (port, _seen) = serve(ok(body)).await;
+    let text = format!(
+        r#"
 [source.labelled]
 type = "http"
 url = "http://127.0.0.1:{port}"
 query = "{query}"
 time_format = "epoch_ns"
 time_unit = "ns"
-map = '.data.result[] | .stream as $s | .values[] | {{time: .[0], service: $s.app, text: .[1], fields: $s}}'
+map = '{map}'
 request = {{ path = "/query_range", params = {{ q = "{{query}}" }} }}
 "#
-            );
-            let config = match sources_from_toml(&text).unwrap().remove("labelled") {
-                Some(Source::Http(http)) => *http,
-                _ => panic!("an http source"),
-            };
-            let fetched = fetcher(&config)
-                .fetch(&Request {
-                    terms: vec![Term::Contains("1042".into())],
-                    ..window_request(100)
-                })
-                .await
-                .unwrap();
-            let keys: Vec<&str> = fetched.messages[0]
-                .fields
-                .keys()
-                .map(String::as_str)
-                .collect();
-            assert_eq!(keys, kept, "{query}");
-        }
+    );
+    let config = match sources_from_toml(&text).unwrap().remove("labelled") {
+        Some(Source::Http(http)) => *http,
+        _ => panic!("an http source"),
+    };
+    fetcher(&config)
+        .fetch(&Request {
+            terms: vec![Term::Contains("1042".into())],
+            ..window_request(100)
+        })
+        .await
+        .unwrap()
+        .messages
+}
+
+/// Reads a label into a field of its own and carries all labels deeper.
+const BY_LABELS: &str = ".data.result[] | .stream as $s | .values[] | {time: .[0], service: $s.app, text: .[1], fields: {owner: $s.urdr_search_0, nested: {labels: $s}}}";
+
+#[test]
+fn a_logql_answer_loses_the_labels_of_the_json_search_before_the_map() {
+    run(async {
+        let body = br#"{"data": {"result": [{"stream": {"app": "orders", "urdr_search_0": "x",
+            "urdr_search_12_extracted": "y", "urdr_search_x": "z", "urdr_search_": "w"},
+            "values": [["1795600801000000000", "order 1042 urdr_search_0"]]}]}}"#;
+        let logql = labelled("logql", BY_LABELS, body).await;
+        assert_eq!(
+            Value::Object(logql[0].fields.clone().into_iter().collect()),
+            serde_json::json!({"owner": null, "nested": {"labels":
+                {"app": "orders", "urdr_search_x": "z", "urdr_search_": "w"}}})
+        );
+        // A string keeps the name: the line is not a key.
+        assert_eq!(logql[0].text, "order 1042 urdr_search_0");
+        let lucene = labelled("lucene", BY_LABELS, body).await;
+        assert_eq!(lucene[0].fields["owner"], "x");
+        assert_eq!(
+            lucene[0].fields["nested"]["labels"]["urdr_search_12_extracted"],
+            "y"
+        );
+        // Labels as a column of a Grafana frame.
+        let frames = br#"{"results": {"A": {"frames": [{"data": {"values": [
+            [{"app": "orders", "urdr_search_0": "x"}], ["order 1042 placed"], ["1795600801000000000"]]}}]}}}"#;
+        let by_frame = ".results.A.frames[] | .data.values as $v | {time: $v[2][0], service: $v[0][0].app, text: $v[1][0], fields: $v[0][0]}";
+        let framed = labelled("logql", by_frame, frames).await;
+        assert_eq!(framed[0].fields.keys().collect::<Vec<_>>(), ["app"]);
+    });
+}
+
+#[test]
+fn a_record_has_one_id_whatever_labels_of_the_json_search_came_with_it() {
+    run(async {
+        let first = br#"{"data": {"result": [{"stream": {"app": "orders", "urdr_search_0": "x"},
+            "values": [["1795600801000000000", "order 1042 placed"]]}]}}"#;
+        let second = br#"{"data": {"result": [{"stream": {"app": "orders",
+            "urdr_search_0_extracted": "1042", "urdr_search_3": "y"},
+            "values": [["1795600801000000000", "order 1042 placed"]]}]}}"#;
+        let ids = |messages: Vec<Message>| -> Vec<InternalId> {
+            identify(messages).into_iter().map(|(id, _)| id).collect()
+        };
+        let one = ids(labelled("logql", BY_LABELS, first).await);
+        let other = ids(labelled("logql", BY_LABELS, second).await);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one, other);
     });
 }
 

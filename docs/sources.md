@@ -531,12 +531,12 @@ and drops them again so the answer carries neither:
 {job="shop"} | drop urdr_search_0, urdr_search_0_extracted | json urdr_search_0="order.id" | urdr_search_0 = "1042" or urdr_search_0_extracted = "1042" | drop urdr_search_0, urdr_search_0_extracted
 ```
 
-These names are kept for the JSON search. A message of every query to a
-`logql` source loses a field of one of them at the top level, as the
-built-in presets put stream labels, so a record has the same fields, and
-one id, whether a JSON search or a text search brought it. A `map` that
-puts stream labels deeper keeps such a label in a text search: a record
-of a stream carrying one may then appear twice.
+These names are kept for the JSON search. Every answer of a `logql`
+source loses the keys of objects named so, at any depth, before `map`,
+`errors`, `total` and `cursor` read it; the log line, a string, stays as
+it is. No `map` sees such a label, to carry it or to compute another
+field from it, so a record has the same fields, and one id, whether a
+JSON search or a text search brought it.
 
 Under a profile with logical names a message holds only the declared
 fields, each as one key named by its logical name (`k8s.pod.name` is one

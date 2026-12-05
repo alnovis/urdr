@@ -92,7 +92,7 @@ pub fn render(
 
 /// Whether `name` is a label the JSON search keeps for itself,
 /// `urdr_search_N` or `urdr_search_N_extracted`: such a query drops it
-/// from its streams, so a message of every LogQL query goes without it.
+/// from its streams, so every LogQL answer loses it before the map.
 pub fn reserved_label(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("urdr_search_") else {
         return false;

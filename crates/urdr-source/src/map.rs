@@ -187,6 +187,29 @@ pub(crate) fn parse(body: &[u8]) -> Result<Val, MapError> {
     })
 }
 
+/// `value` without the keys `dropped` names, in objects at any depth; a
+/// string value stays as it is. The depth is the parser's, at most 128.
+pub(crate) fn drop_keys(value: &mut Val, dropped: fn(&str) -> bool) {
+    match value {
+        Val::Obj(object) => {
+            let object = std::rc::Rc::make_mut(object);
+            object.retain(|key, _| match key {
+                Val::TStr(bytes) => !std::str::from_utf8(bytes).is_ok_and(dropped),
+                _ => true,
+            });
+            for inner in object.values_mut() {
+                drop_keys(inner, dropped);
+            }
+        }
+        Val::Arr(items) => {
+            for inner in std::rc::Rc::make_mut(items).iter_mut() {
+                drop_keys(inner, dropped);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// ` at line L, column C` of a slice of the expression, or nothing when the
 /// slice is elsewhere (a library definition).
 fn at(code: &str, slice: &str) -> String {
