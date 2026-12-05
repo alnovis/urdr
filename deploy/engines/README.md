@@ -79,12 +79,14 @@ URDR_ENGINE_CLICKHOUSE_URL=http://<node address>:31002 \
 ### Another ClickHouse
 
 The ClickHouse tests and the stand also run against a ClickHouse of your
-own, a server in another time zone or of another version. Setting
-`URDR_ENGINE_CLICKHOUSE_USER` switches to it, and then two more are
-required before any request: `URDR_ENGINE_CLICKHOUSE_PASSWORD`, which may
-be empty, and `URDR_ENGINE_CLICKHOUSE_DB`, a database for the tests alone
-(a letter or `_`, then letters, digits or `_`), so nothing lands in the
-server's default one:
+own, a server in another time zone or of another version. Any one of
+three variables switches to it, and then all three are required before
+any request: `URDR_ENGINE_CLICKHOUSE_USER`,
+`URDR_ENGINE_CLICKHOUSE_PASSWORD`, which may be empty, and
+`URDR_ENGINE_CLICKHOUSE_DB`, a database for the tests alone (a letter or
+`_`, then letters, digits or `_`; not `default`, `system` or
+`information_schema`), so nothing lands in a database of the server's
+own:
 
 ```sh
 URDR_ENGINE_CLICKHOUSE_URL=http://<server>:8123 \

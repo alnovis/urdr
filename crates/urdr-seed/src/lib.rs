@@ -245,10 +245,10 @@ pub fn otel_time(time: Timestamp) -> String {
 }
 
 /// Where the tests write and read ClickHouse: the server of deploy/engines
-/// by default; another one when `URDR_ENGINE_CLICKHOUSE_USER` is set, with
+/// when none of `URDR_ENGINE_CLICKHOUSE_USER`,
 /// `URDR_ENGINE_CLICKHOUSE_PASSWORD` (empty allowed) and
-/// `URDR_ENGINE_CLICKHOUSE_DB`, a database of the tests' own, so nothing
-/// lands in that server's default one.
+/// `URDR_ENGINE_CLICKHOUSE_DB` is set; another one when all are, the last
+/// a database of the tests' own, so nothing lands in one of the server's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClickhouseTarget {
     pub user: String,
@@ -261,20 +261,38 @@ impl ClickhouseTarget {
     /// The target `get` names, `get` reading an environment variable;
     /// another server's settings are checked whole before any request.
     pub fn from_env(get: impl Fn(&str) -> Option<String>) -> Result<Self, String> {
-        let Some(user) = get("URDR_ENGINE_CLICKHOUSE_USER") else {
-            return Ok(Self {
-                user: "urdr".into(),
-                password: "test-only-clickhouse".into(),
-                database: None,
-            });
-        };
-        let password = get("URDR_ENGINE_CLICKHOUSE_PASSWORD").ok_or(
-            "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_PASSWORD must be set too; it may be empty",
-        )?;
-        let database = get("URDR_ENGINE_CLICKHOUSE_DB").unwrap_or_default();
-        if !identifier(&database) {
+        const NAMES: [&str; 3] = [
+            "URDR_ENGINE_CLICKHOUSE_USER",
+            "URDR_ENGINE_CLICKHOUSE_PASSWORD",
+            "URDR_ENGINE_CLICKHOUSE_DB",
+        ];
+        let values = NAMES.map(get);
+        // Any one of them means another server: a forgotten one never
+        // falls back to the engines' server and its default database.
+        let [Some(user), Some(password), Some(database)] = values else {
+            if values.iter().all(Option::is_none) {
+                return Ok(Self {
+                    user: "urdr".into(),
+                    password: "test-only-clickhouse".into(),
+                    database: None,
+                });
+            }
+            let missing: Vec<&str> = NAMES
+                .iter()
+                .zip(&values)
+                .filter(|(_, value)| value.is_none())
+                .map(|(name, _)| *name)
+                .collect();
             return Err(format!(
-                "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own (a letter or _, then letters, digits or _), not '{database}'"
+                "another ClickHouse needs {} all set (the password may be empty); missing: {}",
+                NAMES.join(", "),
+                missing.join(", ")
+            ));
+        };
+        if !identifier(&database) || SYSTEM_DATABASES.contains(&database.as_str()) {
+            return Err(format!(
+                "URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own (a letter or _, then letters, digits or _, and not {}), not '{database}'",
+                SYSTEM_DATABASES.join(", ")
             ));
         }
         Ok(Self {
@@ -321,6 +339,15 @@ impl ClickhouseTarget {
         clickhouse_insert_into(client, url, self.auth(), create, &self.table(name), rows).await
     }
 }
+
+/// The databases a server has of its own, names case-sensitive as
+/// ClickHouse takes them: never the tests'.
+const SYSTEM_DATABASES: [&str; 4] = [
+    "default",
+    "system",
+    "information_schema",
+    "INFORMATION_SCHEMA",
+];
 
 /// A letter or `_`, then letters, digits or `_`.
 fn identifier(name: &str) -> bool {
@@ -393,21 +420,49 @@ mod tests {
                 .otel_logs("urdr_zoned_logs")
                 .starts_with("CREATE TABLE IF NOT EXISTS urdr_test.urdr_zoned_logs (")
         );
-        // An empty password is a password; a missing one is a mistake.
-        assert_eq!(
-            target(&[user, ("URDR_ENGINE_CLICKHOUSE_DB", "urdr_test")]).unwrap_err(),
-            "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_PASSWORD must be set too; it may be empty"
-        );
-        for database in [None, Some(""), Some("urdr test"), Some("1db"), Some("a.b")] {
-            let mut vars = vec![user, empty];
-            if let Some(database) = database {
-                vars.push(("URDR_ENGINE_CLICKHOUSE_DB", database));
-            }
-            let refused = target(&vars).unwrap_err();
+        // Any one of the three means another server, which needs them all;
+        // an empty password is a password, a missing one a mistake.
+        let db = ("URDR_ENGINE_CLICKHOUSE_DB", "urdr_test");
+        let needs = "another ClickHouse needs URDR_ENGINE_CLICKHOUSE_USER, URDR_ENGINE_CLICKHOUSE_PASSWORD, URDR_ENGINE_CLICKHOUSE_DB all set (the password may be empty); missing: ";
+        for (vars, missing) in [
+            (&[user, db][..], "URDR_ENGINE_CLICKHOUSE_PASSWORD"),
+            (
+                &[user][..],
+                "URDR_ENGINE_CLICKHOUSE_PASSWORD, URDR_ENGINE_CLICKHOUSE_DB",
+            ),
+            (
+                &[db][..],
+                "URDR_ENGINE_CLICKHOUSE_USER, URDR_ENGINE_CLICKHOUSE_PASSWORD",
+            ),
+            (
+                &[empty][..],
+                "URDR_ENGINE_CLICKHOUSE_USER, URDR_ENGINE_CLICKHOUSE_DB",
+            ),
+            (&[empty, db][..], "URDR_ENGINE_CLICKHOUSE_USER"),
+        ] {
+            assert_eq!(
+                target(vars).unwrap_err(),
+                format!("{needs}{missing}"),
+                "{vars:?}"
+            );
+        }
+        // Not an identifier, or a database the server has of its own.
+        for database in [
+            "",
+            "urdr test",
+            "1db",
+            "a.b",
+            "default",
+            "system",
+            "information_schema",
+            "INFORMATION_SCHEMA",
+        ] {
+            let refused =
+                target(&[user, empty, ("URDR_ENGINE_CLICKHOUSE_DB", database)]).unwrap_err();
             assert!(
                 refused.starts_with(
-                    "URDR_ENGINE_CLICKHOUSE_USER is set, so URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own"
-                ),
+                    "URDR_ENGINE_CLICKHOUSE_DB must name a database of the tests' own"
+                ) && refused.ends_with(&format!("not '{database}'")),
                 "{database:?}: {refused}"
             );
         }
