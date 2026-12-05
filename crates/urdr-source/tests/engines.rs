@@ -601,8 +601,8 @@ fn clickhouse_searches_a_column_and_a_map_entry_with_bound_values() {
     });
 }
 
-/// The rows of `sql` (ending in FORMAT JSON) with `params` in the URL:
-/// settings such as `session_timezone`, and `param_<name>` values.
+/// The rows of `sql`, ending in FORMAT JSON, with `param_<name>` values in
+/// the URL.
 async fn clickhouse_select(url: &str, sql: &str, params: &[(&str, &str)]) -> Vec<Value> {
     let request = http()
         .post(format!("{url}/"))
@@ -613,81 +613,103 @@ async fn clickhouse_select(url: &str, sql: &str, params: &[(&str, &str)]) -> Vec
     answer["data"].as_array().cloned().unwrap_or_default()
 }
 
-/// A server in Moscow, as a session sees it.
-const MOSCOW: (&str, &str) = ("session_timezone", "Europe/Moscow");
+/// `otel_logs` with its time in Moscow, as a server there keeps it: a
+/// column's zone is what a server's zone gives a column without one.
+const ZONED: &str = "urdr_zoned_logs";
+const MOSCOW: &str = "Europe/Moscow";
+
+/// `rows` in ZONED, made when missing, inserted as urdr-seed inserts into
+/// `otel_logs`.
+async fn zoned_insert(url: &str, rows: &[Value]) {
+    let ddl = urdr_seed::OTEL_LOGS.replace("otel_logs", ZONED).replace(
+        "Timestamp DateTime64(9),",
+        &format!("Timestamp DateTime64(9, '{MOSCOW}'),"),
+    );
+    assert!(ddl.contains(ZONED) && ddl.contains(MOSCOW), "{ddl}");
+    let post = || {
+        http()
+            .post(format!("{url}/"))
+            .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD))
+    };
+    sent(post().body(ddl), "create").await;
+    let body: String = rows.iter().map(|row| row.to_string() + "\n").collect();
+    let insert = format!(
+        "INSERT INTO {ZONED} SETTINGS date_time_input_format = 'best_effort' FORMAT JSONEachRow"
+    );
+    sent(post().query(&[("query", insert)]).body(body), "insert").await;
+}
+
+/// A row of `otel_logs` with `body` at `at`, as text.
+fn otel_row(body: &str, at: String, run: &str) -> Value {
+    json!({
+        "Timestamp": at,
+        "ServiceName": "checkout",
+        "SeverityText": "INFO",
+        "Body": body,
+        "LogAttributes": {"run": run},
+    })
+}
 
 #[test]
 #[ignore = "needs the engines: deploy/engines/README.md"]
-fn clickhouse_takes_a_time_with_its_zone_in_any_session() {
+fn clickhouse_takes_a_time_with_its_zone_in_a_column_outside_utc() {
     let url = engine_url("CLICKHOUSE");
     let run = run_id();
     let time = times(1)[0];
     let (zoned, bare) = (format!("with a zone {run}"), format!("without one {run}"));
-    let row = |body: &str, at: String| {
-        json!({
-            "Timestamp": at,
-            "ServiceName": "checkout",
-            "SeverityText": "INFO",
-            "Body": body,
-            "LogAttributes": {"run": run},
-        })
-    };
     // The same moment as urdr-seed writes it, and as text without a zone.
     let rows = [
-        row(&zoned, urdr_seed::otel_time(time)),
-        row(&bare, time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string()),
+        otel_row(&zoned, urdr_seed::otel_time(time), &run),
+        otel_row(
+            &bare,
+            time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+            &run,
+        ),
     ];
-    let sql = "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM otel_logs \
-               WHERE Body = {b:String} FORMAT JSON";
+    let sql = format!(
+        "SELECT toString(toUnixTimestamp64Nano(Timestamp)) AS ns FROM {ZONED} \
+         WHERE Body = {{b:String}} FORMAT JSON"
+    );
     let ns = |at: Timestamp| json!({ "ns": at.as_nanosecond().to_string() });
     block_on(async {
-        // A session in Moscow writes both.
-        urdr_seed::clickhouse_insert_with(
-            &http(),
-            &url,
-            (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD),
-            &rows,
-            &[MOSCOW],
-        )
-        .await
-        .unwrap();
-        let zoned_at = clickhouse_select(&url, sql, &[("param_b", &zoned)]).await;
+        zoned_insert(&url, &rows).await;
+        let zoned_at = clickhouse_select(&url, &sql, &[("param_b", &zoned)]).await;
         assert_eq!(zoned_at, [ns(time)]);
         // Text without a zone is Moscow time there, three hours ahead of
-        // UTC all year: the session's zone took effect.
-        let bare_at = clickhouse_select(&url, sql, &[("param_b", &bare)]).await;
+        // UTC all year: the column's zone took effect.
+        let bare_at = clickhouse_select(&url, &sql, &[("param_b", &bare)]).await;
         assert_eq!(bare_at, [ns(time - SignedDuration::from_hours(3))]);
     });
 }
 
 #[test]
 #[ignore = "needs the engines: deploy/engines/README.md"]
-fn clickhouse_preset_reads_the_moment_in_any_session_time_zone() {
+fn clickhouse_preset_reads_the_moment_from_a_column_outside_utc() {
     let url = engine_url("CLICKHOUSE");
     let run = run_id();
     let lines = [line("checkout", "INFO", format!("zoned {run}"))];
+    let times = times(1);
     block_on(async {
-        let times = clickhouse_insert(&url, &run, &lines).await;
-        // What the preset read before: the column as text, in the
-        // session's zone, with no zone in it.
+        let row = otel_row(&lines[0].text, urdr_seed::otel_time(times[0]), &run);
+        zoned_insert(&url, &[row]).await;
+        // What the preset read before: the column as text, in its zone,
+        // with no zone in it.
         let local = clickhouse_select(
             &url,
-            "SELECT toString(Timestamp) AS t FROM otel_logs WHERE Body = {b:String} FORMAT JSON",
-            &[("param_b", lines[0].text.as_str()), MOSCOW],
+            &format!(
+                "SELECT toString(Timestamp) AS t FROM {ZONED} WHERE Body = {{b:String}} FORMAT JSON"
+            ),
+            &[("param_b", lines[0].text.as_str())],
         )
         .await;
-        let moscow = jiff::tz::TimeZone::get(MOSCOW.1).unwrap();
-        let shifted = moscow
+        let shifted = jiff::tz::TimeZone::get(MOSCOW)
+            .unwrap()
             .to_datetime(times[0])
             .strftime("%Y-%m-%d %H:%M:%S%.9f")
             .to_string();
         assert_eq!(local, [json!({ "t": shifted })]);
-        // The preset in the same session reads the moment itself.
-        let config = source(
-            "clickhouse",
-            &url,
-            "[source.engine.request.params]\nsession_timezone = \"Europe/Moscow\"\n",
-        );
+        // The preset over that table reads the moment itself.
+        let config = source("clickhouse", &url, &format!("table = \"{ZONED}\"\n"));
         let source = with_secrets(
             &config,
             &[("USER", CLICKHOUSE_USER), ("PASSWORD", CLICKHOUSE_PASSWORD)],
