@@ -112,9 +112,10 @@ jobs:
         run: cargo test --locked -p urdr-app --test loki_golden -- --ignored --nocapture
 
       # After the preset tests, which make the GELF input on a fresh Graylog.
-      - name: The portable profile on Graylog and Loki
+      - name: The portable profile on Graylog, Loki and ClickHouse
         env:
           URDR_ENGINE_LOKI_URL: http://127.0.0.1:31000
+          URDR_ENGINE_CLICKHOUSE_URL: http://127.0.0.1:31002
           URDR_ENGINE_GRAYLOG_URL: http://127.0.0.1:31004
           URDR_ENGINE_GRAYLOG_GELF_URL: http://127.0.0.1:31005
         run: "cargo test --locked -p urdr-app --lib session::tests::stand:: -- --ignored --nocapture"

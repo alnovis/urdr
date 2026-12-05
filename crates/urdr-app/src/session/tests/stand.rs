@@ -1,6 +1,6 @@
-//! The portable profile of `profiles/portable` on Graylog and Loki: the
-//! same events in two layouts, one profile in logical names, the same
-//! report. The engines as deploy/engines/README.md says.
+//! The portable profile of `profiles/portable` on Graylog, Loki and
+//! ClickHouse: the same events in three layouts, one profile in logical
+//! names, the same report. The engines as deploy/engines/README.md says.
 
 use std::path::Path;
 use std::time::Duration;
@@ -15,6 +15,18 @@ use crate::golden;
 use crate::secrets::Secrets;
 
 const GRAYLOG_AUTH: (&str, &str) = ("admin", "test-only-graylog");
+const CLICKHOUSE_AUTH: (&str, &str) = ("urdr", "test-only-clickhouse");
+
+/// The secrets of the stand's sources, by the names a source reads them.
+fn secret(name: &str) -> Option<String> {
+    match name {
+        "URDR_SOURCE_GRAYLOG_USER" => Some(GRAYLOG_AUTH.0.into()),
+        "URDR_SOURCE_GRAYLOG_PASSWORD" => Some(GRAYLOG_AUTH.1.into()),
+        "URDR_SOURCE_CLICKHOUSE_USER" => Some(CLICKHOUSE_AUTH.0.into()),
+        "URDR_SOURCE_CLICKHOUSE_PASSWORD" => Some(CLICKHOUSE_AUTH.1.into()),
+        _ => None,
+    }
+}
 
 fn root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
@@ -28,19 +40,34 @@ fn read(name: &str) -> String {
 const CONFIG: &str =
     "[categories]\n\"operator_code\" = \"opaque\"\n\"meta.operator\" = \"opaque\"\n";
 
-/// Both sources of the stand, `{url}` and `{run}` put in, with the
+/// The addresses of the stand's engines.
+struct Urls<'a> {
+    graylog: &'a str,
+    loki: &'a str,
+    clickhouse: &'a str,
+}
+
+/// Addresses no test reaches.
+const NOWHERE: Urls<'static> = Urls {
+    graylog: "http://192.168.0.1:1",
+    loki: "http://192.168.0.1:2",
+    clickhouse: "http://192.168.0.1:3",
+};
+
+/// Every source of the stand, `{url}` and `{run}` put in, with the
 /// portable profile.
-fn catalog(graylog: &str, loki: &str, run: &str) -> Catalog {
-    catalog_of(&read("profile.toml"), graylog, loki, run)
+fn catalog(urls: &Urls<'_>, run: &str) -> Catalog {
+    catalog_of(&read("profile.toml"), urls, run)
 }
 
 /// `catalog` with `profile` in place of the portable one.
-fn catalog_of(profile: &str, graylog: &str, loki: &str, run: &str) -> Catalog {
+fn catalog_of(profile: &str, urls: &Urls<'_>, run: &str) -> Catalog {
     let fill = |text: String, url: &str| text.replace("{url}", url).replace("{run}", run);
     let sources = format!(
-        "{}\n{}",
-        fill(read("graylog.toml"), graylog),
-        fill(read("loki.toml"), loki)
+        "{}\n{}\n{}",
+        fill(read("graylog.toml"), urls.graylog),
+        fill(read("loki.toml"), urls.loki),
+        fill(read("clickhouse.toml"), urls.clickhouse)
     );
     Catalog::with_presets(
         CONFIG,
@@ -52,8 +79,9 @@ fn catalog_of(profile: &str, graylog: &str, loki: &str, run: &str) -> Catalog {
 }
 
 #[test]
-fn the_portable_profile_fits_both_layouts_and_names_nothing_protected() {
-    let catalog = catalog("http://192.168.0.1:1", "http://192.168.0.1:2", "r");
+fn the_portable_profile_fits_every_layout_and_names_nothing_protected() {
+    let catalog = catalog(&NOWHERE, "r");
+    assert_eq!(catalog.sources.len(), 3);
     let profile = &catalog.profiles["portable"];
     for (name, source) in &catalog.sources {
         let terms = crate::pipeline::Terms::new(&catalog.config, profile, name.as_str(), source);
@@ -72,8 +100,8 @@ fn the_portable_profile_fits_both_layouts_and_names_nothing_protected() {
 }
 
 #[test]
-fn a_field_neither_layout_searches_is_refused_on_both_before_any_request() {
-    // k8s.pod is declared on both sources, with no search: in the search,
+fn a_field_no_layout_searches_is_refused_on_every_one_before_any_request() {
+    // k8s.pod is declared on every source, with no search: in the search,
     // and as the expansion's field.
     let portable = read("profile.toml");
     let search = r#"search = [{ field = "order.id", equals = "{key}" }]"#;
@@ -87,7 +115,7 @@ fn a_field_neither_layout_searches_is_refused_on_both_before_any_request() {
         portable.replace(expand, r#"expand = { field = "k8s.pod","#),
     ];
     for profile in &cases {
-        let catalog = catalog_of(profile, "http://192.168.0.1:1", "http://192.168.0.1:2", "r");
+        let catalog = catalog_of(profile, &NOWHERE, "r");
         let profile = &catalog.profiles["portable"];
         for (name, source) in &catalog.sources {
             let terms =
@@ -123,6 +151,35 @@ fn events() -> Vec<(urdr_seed::Line, Map<String, Value>)> {
         value["attrs"].as_object().unwrap().clone()
     });
     lines.into_iter().zip(attrs).collect()
+}
+
+/// The event as a row of `otel_logs`: the trace in its column, the pod a
+/// resource attribute, the rest log attributes with the run.
+fn otel(line: &urdr_seed::Line, attrs: &Map<String, Value>, run: &str) -> Value {
+    let mut log = Map::new();
+    log.insert("run".into(), json!(run));
+    for (attr, key) in [
+        ("order", "order.id"),
+        ("operator", "operator_code"),
+        ("payer", "payer_full_name"),
+    ] {
+        if let Some(value) = attrs.get(attr) {
+            log.insert(key.into(), value.clone());
+        }
+    }
+    let mut resource = Map::new();
+    if let Some(pod) = attrs.get("pod") {
+        resource.insert("k8s.pod.name".into(), pod.clone());
+    }
+    json!({
+        "Timestamp": urdr_seed::otel_time(line.time),
+        "ServiceName": line.service,
+        "SeverityText": line.level,
+        "Body": line.text,
+        "TraceId": attrs.get("trace").cloned().unwrap_or(json!("")),
+        "LogAttributes": log,
+        "ResourceAttributes": resource,
+    })
 }
 
 /// The attributes as flat GELF fields, under the collector's names.
@@ -195,12 +252,7 @@ fn bare(catalog: &Catalog, name: &str) -> HttpFetch {
         panic!("{name} is an http source");
     };
     let jq = Arc::new(Compiled::new(config).unwrap());
-    HttpFetch::new(name, config, jq, |secret| match secret {
-        "URDR_SOURCE_GRAYLOG_USER" => Some(GRAYLOG_AUTH.0.into()),
-        "URDR_SOURCE_GRAYLOG_PASSWORD" => Some(GRAYLOG_AUTH.1.into()),
-        _ => None,
-    })
-    .unwrap()
+    HttpFetch::new(name, config, jq, secret).unwrap()
 }
 
 /// The times of what `source` returns for `terms` in `window`, in order:
@@ -334,10 +386,11 @@ fn row_cells<'t>(page: &'t str, row: &str) -> Vec<&'t str> {
 
 #[test]
 #[ignore = "needs the engines: deploy/engines/README.md"]
-fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
+fn the_portable_profile_gives_one_report_on_every_engine() {
     let graylog_url = engine_url("GRAYLOG");
     let gelf_url = engine_url("GRAYLOG_GELF");
     let loki_url = engine_url("LOKI");
+    let clickhouse_url = engine_url("CLICKHOUSE");
     let run = format!("{:x}", Timestamp::now().as_nanosecond());
     let events = events();
     let first = events.iter().map(|(l, _)| l.time).min().unwrap();
@@ -346,7 +399,12 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
         first - SignedDuration::from_secs(1),
         last + SignedDuration::from_secs(1),
     );
-    let catalog = catalog(&graylog_url, &loki_url, &run);
+    let urls = Urls {
+        graylog: &graylog_url,
+        loki: &loki_url,
+        clickhouse: &clickhouse_url,
+    };
+    let catalog = catalog(&urls, &run);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -399,9 +457,24 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
                 .await
                 .unwrap();
         }
+        let rows: Vec<Value> = events
+            .iter()
+            .map(|(line, attrs)| otel(line, attrs, &run))
+            .collect();
+        urdr_seed::clickhouse_insert(&client, &clickhouse_url, CLICKHOUSE_AUTH, &rows)
+            .await
+            .unwrap();
 
         // All of the run is there, read by the run alone.
         let on_graylog = ready(&bare(&catalog, "graylog"), window, events.len()).await;
+        let clickhouse_fetch = bare(&catalog, "clickhouse");
+        let on_clickhouse = ready(&clickhouse_fetch, window, events.len()).await;
+        // The map took both attribute maps and a trace that is there.
+        for (message, (_, attrs)) in on_clickhouse.iter().zip(&events) {
+            assert_eq!(message.fields.get("order.id"), attrs.get("order"));
+            assert_eq!(message.fields.get("trace_id"), attrs.get("trace"));
+            assert_eq!(message.fields.get("k8s.pod.name"), attrs.get("pod"));
+        }
         let loki_fetch = bare(&catalog, "loki");
         let mut on_loki = ready(&loki_fetch, window, events.len()).await;
         // Loki answers stream by stream; every event has a time of its own.
@@ -449,21 +522,41 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
             selected(&loki_fetch, window, vec![by_text]).await,
             at(&[0, 3, 4])
         );
+        // What ClickHouse selects: the order by an entry of LogAttributes,
+        // the trace by its column, e1 by both.
+        let by_entry = Term::Map {
+            column: "LogAttributes".into(),
+            entry: "order.id".into(),
+            value: "1042".into(),
+        };
+        assert_eq!(
+            selected(&clickhouse_fetch, window, vec![by_entry]).await,
+            at(&[0, 1])
+        );
+        let by_column = Term::Field {
+            path: "TraceId".into(),
+            value: "tf3a9c1".into(),
+        };
+        assert_eq!(
+            selected(&clickhouse_fetch, window, vec![by_column]).await,
+            at(&[0, 3, 4])
+        );
 
-        let app = golden::app(catalog.clone()).unwrap().with_secrets(Arc::new(
-            Secrets::environment(Box::new(|name| match name {
-                "URDR_SOURCE_GRAYLOG_USER" => Some(GRAYLOG_AUTH.0.into()),
-                "URDR_SOURCE_GRAYLOG_PASSWORD" => Some(GRAYLOG_AUTH.1.into()),
-                _ => None,
-            })),
-        ));
+        let app = golden::app(catalog.clone())
+            .unwrap()
+            .with_secrets(Arc::new(Secrets::environment(Box::new(secret))));
         let (graylog, graylog_cards) = timeline(&app, "graylog", window).await;
         let (loki, loki_cards) = timeline(&app, "loki", window).await;
+        let (clickhouse, clickhouse_cards) = timeline(&app, "clickhouse", window).await;
 
-        for (page, cards) in [(&graylog, &graylog_cards), (&loki, &loki_cards)] {
+        for (page, cards) in [
+            (&graylog, &graylog_cards),
+            (&loki, &loki_cards),
+            (&clickhouse, &clickhouse_cards),
+        ] {
             // Two orders placed, two charges by the trace of the first. On
-            // Loki e1 is one stream, brought by the JSON search and the
-            // text expansion with different labels: the stages of each
+            // Loki and ClickHouse e1 comes by the search and again by the
+            // expansion, on Loki with different labels: the stages of each
             // query differ, the record is one.
             assert!(page.contains("| 4 messages"), "{page}");
             assert_eq!(cards.len(), 4, "{page}");
@@ -496,14 +589,20 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
             }
         }
 
-        // One report on both: what was found, bound and protected.
+        // One report on all three: what was found, bound and protected.
         for title in ["Trace", "Rows", "Services"] {
             assert_eq!(section(&graylog, title), section(&loki, title), "{title}");
+            assert_eq!(
+                section(&graylog, title),
+                section(&clickhouse, title),
+                "{title}"
+            );
         }
         let card_fields = |cards: &[String]| -> Vec<String> {
             cards.iter().map(|c| fields(c).to_string()).collect()
         };
         assert_eq!(card_fields(&graylog_cards), card_fields(&loki_cards));
+        assert_eq!(card_fields(&graylog_cards), card_fields(&clickhouse_cards));
 
         // What differs, and why: Loki searches the trace as text, the order
         // in the JSON line, so nothing it returns is left to drop.
@@ -515,9 +614,11 @@ fn the_portable_profile_gives_one_report_on_graylog_and_loki() {
         assert_eq!(loki.matches(&declared("trace.id")).count(), 1, "{loki}");
         assert!(!loki.contains("field order.id as text"), "{loki}");
         for field in ["order.id", "trace.id"] {
-            assert!(!graylog.contains(&format!("field {field} as text")), "{graylog}");
+            for page in [&graylog, &clickhouse] {
+                assert!(!page.contains(&format!("field {field} as text")), "{page}");
+            }
         }
-        for page in [&graylog, &loki] {
+        for page in [&graylog, &loki, &clickhouse] {
             assert!(!page.contains("did not match the search exactly"), "{page}");
             assert!(!page.contains("has no field search"), "{page}");
         }

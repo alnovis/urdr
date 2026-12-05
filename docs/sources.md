@@ -613,13 +613,18 @@ that would name both is refused; a rule's `fields.<group>` names a
 declared field or JSON under the rule's own `root` (profiles.md,
 "Logical field names"). A file source has no `[fields]`.
 
-`profiles/portable` holds one profile in logical names over two layouts
-of the same events: flat GELF fields in Graylog (`graylog.toml`, field
-searches) and a JSON line in the style of Fluent Bit in Loki
+`profiles/portable` holds one profile in logical names over three
+layouts of the same events: flat GELF fields in Graylog (`graylog.toml`,
+field searches), a JSON line in the style of Fluent Bit in Loki
 (`loki.toml`, its own `map` taking the line apart, the order searched in
-the JSON line, the trace as text). The app's stand test
-(deploy/engines/README.md) runs it on both engines and checks that the
-report is one: rows, bindings, Services and tokens. On Loki it also
+the JSON line, the trace as text), and the OpenTelemetry exporter's
+`otel_logs` in ClickHouse (`clickhouse.toml`, the order an entry of
+`LogAttributes`, the trace the `TraceId` column, the pod a resource
+attribute, the run a bound parameter of its own query). The app's stand
+test (deploy/engines/README.md) runs it on all three engines and checks
+that the report is one: rows, bindings, Services and tokens, and on
+ClickHouse that the entry and the column select what they should and a
+record both the search and the expansion bring is one. On Loki it also
 checks the JSON search: the order written with a JSON escape is found,
 stream labels of the reserved names taken by other values do not hide
 it, labels equal to the key do not bring another order, and a record

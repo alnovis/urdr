@@ -215,6 +215,58 @@ pub async fn graylog_send(
     Ok(())
 }
 
+/// The OpenTelemetry exporter's `otel_logs` columns, without its indexes
+/// and TTL.
+pub const OTEL_LOGS: &str = "CREATE TABLE IF NOT EXISTS otel_logs (
+    Timestamp DateTime64(9),
+    TimestampTime DateTime DEFAULT toDateTime(Timestamp),
+    TraceId String,
+    SpanId String,
+    TraceFlags UInt8,
+    SeverityText LowCardinality(String),
+    SeverityNumber UInt8,
+    ServiceName LowCardinality(String),
+    Body String,
+    ResourceSchemaUrl LowCardinality(String),
+    ResourceAttributes Map(LowCardinality(String), String),
+    ScopeSchemaUrl LowCardinality(String),
+    ScopeName String,
+    ScopeVersion LowCardinality(String),
+    ScopeAttributes Map(LowCardinality(String), String),
+    LogAttributes Map(LowCardinality(String), String)
+) ENGINE = MergeTree
+PARTITION BY toDate(TimestampTime)
+ORDER BY (ServiceName, TimestampTime, Timestamp)";
+
+/// A time as `otel_logs` takes it in JSON: UTC, in milliseconds.
+pub fn otel_time(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string()
+}
+
+/// `rows`, objects named by the columns of `otel_logs`, inserted into that
+/// table of ClickHouse's HTTP interface at `url`, the table made when
+/// missing. A column a row leaves out takes its default.
+pub async fn clickhouse_insert(
+    client: &reqwest::Client,
+    url: &str,
+    (user, password): (&str, &str),
+    rows: &[Value],
+) -> Result<(), String> {
+    let post = || {
+        client
+            .post(format!("{url}/"))
+            .basic_auth(user, Some(password))
+    };
+    // ClickHouse refuses a POST without a body length, which an empty body
+    // does not get: the statement goes as the body.
+    answer(post().body(OTEL_LOGS), "create otel_logs").await?;
+    let body: String = rows.iter().map(|row| row.to_string() + "\n").collect();
+    let insert = post()
+        .query(&[("query", "INSERT INTO otel_logs FORMAT JSONEachRow")])
+        .body(body);
+    answer(insert, "insert into otel_logs").await.map(|_| ())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,0 +1,39 @@
+# The events of events.jsonl in the OpenTelemetry exporter's otel_logs:
+# the order, the operator and the payer as LogAttributes, the trace in its
+# column, the pod as a ResourceAttribute. The stand puts in {url} and
+# {run}; the run is a bound parameter of the query, the search comes in as
+# {query}, and the map takes both attribute maps and a trace that is there
+# as fields.
+[source.clickhouse]
+preset = "clickhouse"
+url = "{url}"
+transport = "private-network"
+map = '''
+.data[]
+| { time: .Timestamp,
+    service: (.ServiceName // "unknown"),
+    level: .SeverityText,
+    text: (.Body // ""),
+    fields: ((.LogAttributes // {}) + (.ResourceAttributes // {})
+      + (if (.TraceId // "") == "" then {} else {trace_id: .TraceId} end)) }
+'''
+
+[source.clickhouse.request.params]
+query = """\
+SELECT Timestamp, ServiceName, SeverityText, Body, TraceId, LogAttributes, ResourceAttributes \
+FROM otel_logs \
+WHERE Timestamp >= fromUnixTimestamp64Milli({{from:Int64}}) \
+AND Timestamp < fromUnixTimestamp64Milli({{to:Int64}}) \
+AND LogAttributes['run'] = {{run:String}} \
+AND {query} \
+ORDER BY Timestamp \
+LIMIT {{limit:UInt32}} OFFSET {{offset:UInt32}} \
+FORMAT JSON"""
+param_run = "{run}"
+
+[source.clickhouse.fields]
+"order.id" = { read = "order.id", search = { field = "LogAttributes", entry = "order.id" } }
+"trace.id" = { read = "trace_id", search = { field = "TraceId" } }
+"k8s.pod" = { read = "k8s.pod.name" }
+"op.ref" = { read = "operator_code" }
+"party.label" = { read = "payer_full_name" }

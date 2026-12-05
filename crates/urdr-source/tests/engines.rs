@@ -427,42 +427,6 @@ fn opensearch_finds_phrases_prefixes_and_fields_across_pages() {
 const CLICKHOUSE_USER: &str = "urdr";
 const CLICKHOUSE_PASSWORD: &str = "test-only-clickhouse";
 
-/// The OpenTelemetry exporter's `otel_logs` columns, without its indexes
-/// and TTL.
-const OTEL_LOGS: &str = "CREATE TABLE IF NOT EXISTS otel_logs (
-    Timestamp DateTime64(9),
-    TimestampTime DateTime DEFAULT toDateTime(Timestamp),
-    TraceId String,
-    SpanId String,
-    TraceFlags UInt8,
-    SeverityText LowCardinality(String),
-    SeverityNumber UInt8,
-    ServiceName LowCardinality(String),
-    Body String,
-    ResourceSchemaUrl LowCardinality(String),
-    ResourceAttributes Map(LowCardinality(String), String),
-    ScopeSchemaUrl LowCardinality(String),
-    ScopeName String,
-    ScopeVersion LowCardinality(String),
-    ScopeAttributes Map(LowCardinality(String), String),
-    LogAttributes Map(LowCardinality(String), String)
-) ENGINE = MergeTree
-PARTITION BY toDate(TimestampTime)
-ORDER BY (ServiceName, TimestampTime, Timestamp)";
-
-/// `query` with `data` for it, or alone in the body: ClickHouse refuses a
-/// POST without a body length, which an empty body does not get.
-async fn clickhouse(url: &str, query: &str, data: Option<String>, what: &str) {
-    let request = http()
-        .post(format!("{url}/"))
-        .basic_auth(CLICKHOUSE_USER, Some(CLICKHOUSE_PASSWORD));
-    let request = match data {
-        Some(data) => request.query(&[("query", query)]).body(data),
-        None => request.body(query.to_string()),
-    };
-    sent(request, what).await;
-}
-
 /// `lines` inserted into `otel_logs` (created when missing) with `run` in
 /// `LogAttributes`; their times.
 async fn clickhouse_insert(url: &str, run: &str, lines: &[Line]) -> Vec<Timestamp> {
@@ -477,9 +441,8 @@ async fn clickhouse_rows(
     lines: &[Line],
     more: &[(&str, &[(&str, &str)])],
 ) -> Vec<Timestamp> {
-    clickhouse(url, OTEL_LOGS, None, "create").await;
     let times = times(lines.len());
-    let rows: String = lines
+    let rows: Vec<Value> = lines
         .iter()
         .zip(&times)
         .enumerate()
@@ -491,24 +454,18 @@ async fn clickhouse_rows(
                 map.insert((*key).into(), json!(value));
             }
             json!({
-                "Timestamp": time.strftime("%Y-%m-%d %H:%M:%S%.3f").to_string(),
+                "Timestamp": urdr_seed::otel_time(*time),
                 "ServiceName": line.service,
                 "SeverityText": line.level,
                 "Body": line.text,
                 "TraceId": trace,
                 "LogAttributes": map,
             })
-            .to_string()
-                + "\n"
         })
         .collect();
-    clickhouse(
-        url,
-        "INSERT INTO otel_logs (Timestamp, ServiceName, SeverityText, Body, TraceId, LogAttributes) FORMAT JSONEachRow",
-        Some(rows),
-        "insert",
-    )
-    .await;
+    urdr_seed::clickhouse_insert(&http(), url, (CLICKHOUSE_USER, CLICKHOUSE_PASSWORD), &rows)
+        .await
+        .unwrap();
     times
 }
 
