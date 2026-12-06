@@ -1,0 +1,5 @@
+# The demo's shipping address has no form a detector could find, so its
+# category has no regex: it applies only where a profile's path names it.
+[[category]]
+name = "address"
+canonical = "lower"

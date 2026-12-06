@@ -267,6 +267,32 @@ fn golden_copy() -> PathBuf {
     dir
 }
 
+/// A config directory whose store profile has an example the fixture
+/// lacks, and a scenario directory over the store fixture with key 1042
+/// and the store's expected output.
+fn scenario_copy(name: &str) -> (PathBuf, PathBuf) {
+    let base = scratch().join("scenario").join(name);
+    let config = base.join("config");
+    let dir = base.join("fixtures/one");
+    std::fs::create_dir_all(config.join("profiles")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = root().join("profiles/store");
+    let profile = std::fs::read_to_string(store.join("profile.toml"))
+        .unwrap()
+        .replacen("example = \"1042\"", "example = \"9999\"", 1);
+    assert!(profile.contains("example = \"9999\""));
+    std::fs::write(config.join("profiles/store.toml"), profile).unwrap();
+    for name in ["fixture.jsonl", "expected.txt"] {
+        std::fs::copy(store.join(name), dir.join(name)).unwrap();
+    }
+    std::fs::write(
+        dir.join("scenario.toml"),
+        "profile = \"store\"\nkey = \"1042\"\n",
+    )
+    .unwrap();
+    (config, dir)
+}
+
 fn profile_test(dir: &Path, update: bool) -> std::process::Output {
     let mut args = vec!["profile", "test", dir.to_str().unwrap()];
     if update {
@@ -306,6 +332,92 @@ fn a_difference_names_the_first_line_and_update_accepts_it() {
     let out = profile_test(&dir, true);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(profile_test(&dir, false).status.code(), Some(0));
+}
+
+#[test]
+fn the_demo_scenarios_match_their_golden_output() {
+    let config = root().join("demo");
+    let mut ran = 0;
+    for entry in std::fs::read_dir(config.join("fixtures")).unwrap() {
+        let dir = entry.unwrap().path();
+        let out = urd(&[
+            "profile",
+            "test",
+            "--config-dir",
+            config.to_str().unwrap(),
+            dir.to_str().unwrap(),
+        ]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}: {}",
+            dir.display(),
+            text(&out.stderr)
+        );
+        ran += 1;
+    }
+    assert!(ran > 0);
+}
+
+#[test]
+fn a_scenario_runs_the_shared_profile_with_its_own_key() {
+    let (config, dir) = scenario_copy("own-key");
+    let out = urd(&[
+        "profile",
+        "test",
+        "--config-dir",
+        config.to_str().unwrap(),
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).ends_with("fixtures/one: ok\n"));
+}
+
+#[test]
+fn a_directory_of_both_modes_or_neither_or_a_scenario_without_config_dir_is_refused() {
+    let (config, dir) = scenario_copy("refused");
+    let expected = dir.join("expected.txt");
+    std::fs::write(&expected, "unchanged\n").unwrap();
+    let with_config = [
+        "profile",
+        "test",
+        "--config-dir",
+        config.to_str().unwrap(),
+        dir.to_str().unwrap(),
+        "--update",
+    ];
+    let shown = dir.display();
+    std::fs::copy(
+        root().join("profiles/store/profile.toml"),
+        dir.join("profile.toml"),
+    )
+    .unwrap();
+    let out = urd(&with_config);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        stderr(&out),
+        format!("{shown}: holds both of profile.toml and scenario.toml; a golden test takes one\n")
+    );
+    std::fs::remove_file(dir.join("profile.toml")).unwrap();
+    let out = urd(&["profile", "test", dir.to_str().unwrap(), "--update"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "{}: a scenario takes its profile from --config-dir, which is not set\n",
+            dir.join("scenario.toml").display()
+        )
+    );
+    std::fs::remove_file(dir.join("scenario.toml")).unwrap();
+    let out = urd(&with_config);
+    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(
+        stderr(&out),
+        format!(
+            "{shown}: holds neither of profile.toml and scenario.toml; a golden test takes one\n"
+        )
+    );
+    assert_eq!(std::fs::read_to_string(&expected).unwrap(), "unchanged\n");
 }
 
 #[test]

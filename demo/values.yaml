@@ -1,0 +1,21 @@
+# Values for the OpenTelemetry demo Helm chart 0.42.8 (demo 3.1.0) on a
+# shared node. The chart sets memory limits only, so requests equal limits,
+# about 9.1Gi in all. Left out: the LLM features (agent, chatbot, mcp),
+# which have nothing to do with an order, and Grafana, since urdr reads
+# OpenSearch directly. The load generator asks for less than its limit.
+components:
+  agent:
+    enabled: false
+  chatbot:
+    enabled: false
+  mcp:
+    enabled: false
+  load-generator:
+    resources:
+      requests:
+        memory: 512Mi
+      limits:
+        memory: 1500Mi
+
+grafana:
+  enabled: false

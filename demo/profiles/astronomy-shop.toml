@@ -1,0 +1,116 @@
+description = "one order of the OpenTelemetry demo shop: checkout, payment, the email, accounting and fraud detection"
+key = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+example = "bb4b00d7-f0f8-11f1-b1c3-020000000002"
+search = [{ contains = "{key}" }]
+expand = { field = "traceId", match = '^[0-9a-f]{32}$', max_values = 50 }
+stages = ["checkout", "email", "accounting", "fraud-detection"]
+layout = ["rows", "trace", "checks", "services"]
+allow = [
+  "traceId",
+  "attributes.demo.order.id",
+  "attributes.demo.shipping.tracking.id",
+  "attributes.transaction_id",
+  "attributes.cardType",
+  "attributes.@OrderResult.orderId",
+  "attributes.@OrderResult.items[].item.productId",
+  "attributes.@OrderResult.items[].item.quantity",
+]
+
+[row]
+identity = ["order"]
+create = "origin"
+
+[categories]
+"attributes.@OrderResult.shippingAddress.streetAddress" = "address"
+"attributes.@OrderResult.shippingAddress.city" = "address"
+"attributes.@OrderResult.shippingAddress.zipCode" = "address"
+
+[types]
+items = "int"
+total = "decimal"
+tracking = "text"
+card = "text"
+count = "int"
+
+[[rule]]
+service = "checkout"
+match = '^order placed$'
+role = "origin"
+fields.order = { field = "attributes.demo.order.id" }
+fields.items = { field = "attributes.demo.order.items.count" }
+fields.total = { field = "attributes.demo.order.amount" }
+fields.tracking = { field = "attributes.demo.shipping.tracking.id" }
+
+[[rule]]
+service = "checkout"
+match = '^payment went through$'
+bind = "expand"
+outcome = "passed"
+label = "payment went through"
+
+[[rule]]
+service = "payment"
+match = '^Transaction complete\.'
+fields.card = { field = "attributes.cardType" }
+bind = "expand"
+outcome = "note"
+label = "transaction complete, card type {card}"
+
+[[rule]]
+service = "email"
+match = '^Order confirmation email sent'
+fields.order = { field = "attributes.demo.order.id" }
+bind = "group"
+outcome = "passed"
+label = "confirmation email sent"
+
+[[rule]]
+service = "accounting"
+match = '^Order details: '
+fields.order = { field = "attributes.@OrderResult.orderId" }
+bind = "group"
+outcome = "passed"
+label = "order recorded"
+
+[[rule]]
+service = "accounting"
+match = '^Duplicate order received, skipping\.'
+bind = "expand"
+outcome = "rejected"
+label = "duplicate order"
+
+[[rule]]
+service = "fraud-detection"
+match = '^Consumed record with orderId: (?P<order>[0-9a-f-]{36}), and updated total count to: (?P<count>\d+)'
+bind = "group"
+outcome = "passed"
+label = "consumed, total count {count}"
+
+[[check]]
+kind = "missing"
+from = "checkout"
+to = "accounting"
+
+[[check]]
+kind = "missing"
+from = "checkout"
+to = "fraud-detection"
+
+[[check]]
+kind = "latency"
+from = "checkout"
+to = "fraud-detection"
+max = "2s"
+
+[[column]]
+title = "Items"
+value = "{items}"
+
+[[column]]
+title = "Total"
+value = "{total}"
+
+[[column]]
+title = "Tracking"
+value = "{tracking}"
+default = "-"

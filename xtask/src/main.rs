@@ -5,6 +5,7 @@
 
 mod parity;
 mod publish;
+mod record;
 mod sample;
 mod seed;
 
@@ -38,6 +39,9 @@ enum Task {
     SeedLoki(seed::Args),
     /// The workspace's crates to crates.io, those already there skipped.
     Publish(publish::Args),
+    /// The messages of one key from a configured source, as a golden
+    /// fixture.
+    Record(record::Args),
 }
 
 const NETWORK: &[&str] = &[
@@ -163,6 +167,7 @@ fn main() -> ExitCode {
         Task::Sample(args) => ("sample", sample::run(&args)),
         Task::SeedLoki(args) => ("seed-loki", seed::run(&args)),
         Task::Publish(args) => ("publish", publish::run(&args)),
+        Task::Record(args) => ("record", record::run(&args)),
     };
     result.unwrap_or_else(|error| {
         eprintln!("{name}: {error}");

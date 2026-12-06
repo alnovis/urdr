@@ -8,6 +8,17 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Added
+
+- `urd profile test` runs scenarios: a directory with `scenario.toml`
+  instead of `profile.toml` names a profile of `--config-dir`, its own key
+  and, optionally, its window, so several fixtures share one profile. The
+  old directories run as before. See docs/profiles.md, "Tools for profile
+  authors".
+- `demo/`: the OpenTelemetry demo (Astronomy Shop) as a config directory,
+  Helm values, a source reading its OpenSearch logs, the `astronomy-shop`
+  profile and the golden scenario `normal`, recorded from the running demo.
+
 ## [0.3.2] - 2026-12-05
 
 ### Changed

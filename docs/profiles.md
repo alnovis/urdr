@@ -654,6 +654,30 @@ This is where outside users come in, so it gets its own tooling:
   `--update` writes the output to `expected.txt` instead. A profile with
   `key_category` cannot be tested this way: the test takes the example as
   written, and such a profile takes only a token of its session.
+  - A scenario: the directory holds `scenario.toml` instead of
+    `profile.toml`, so several fixtures share one profile of the config
+    directory. `scenario.toml` names the profile, the key and, optionally,
+    the window; times are RFC 3339 strings in quotes, `from` and `to`
+    together and `from` before `to`:
+
+    ```toml
+    profile = "astronomy-shop"
+    key = "bb4b00d7-f0f8-11f1-b1c3-020000000002"
+    from = "2026-12-05T22:00:00Z"
+    to = "2026-12-05T22:30:00Z"
+    ```
+
+    The profile is `<config-dir>/profiles/<profile>.toml`, and
+    `--config-dir` is required: a scenario never takes a profile from the
+    default directory. The key is the scenario's, never the profile's
+    `example`; without a window the test takes the whole fixture, with one
+    it takes the window as written, and the timeline's now is its end. A
+    directory with both files or neither, or a scenario without
+    `--config-dir`, exits 2 and leaves `expected.txt` as it is.
+    `cargo xtask record` writes such a directory from a configured source
+    of synthetic logs (demo/): the fixture and a scenario with the window
+    it fetched, the node of every UUID v1 replaced by a synthetic one in
+    both.
   - **Golden fixtures must be synthetic.** The output is the same on every
     run because the master secret is a constant in the binary: anyone can
     recompute the tokens in `expected.txt`, and a phone number or a card

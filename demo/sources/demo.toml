@@ -1,0 +1,33 @@
+# The logs of the OpenTelemetry demo as its collector writes them to
+# OpenSearch (index otel-logs-<date>), reached through
+# `kubectl port-forward svc/opensearch 9200:9200`. The map keeps the
+# document's own names, so a field a profile names is the field the query
+# names: attributes under `attributes`, the trace in `traceId`. It keeps
+# only the fields listed here: the collector adds the cluster's own (nodes,
+# pods, addresses), which a recorded fixture must not carry.
+[source.demo]
+preset = "opensearch"
+url = "http://localhost:9200"
+index = "otel-logs-*"
+map = '''
+.hits.hits[] | ._source as $s | ($s.attributes // {}) as $a
+| { time: $s["@timestamp"],
+    service: ($s.resource["service.name"] // "unknown"),
+    level: $s.severity.text,
+    text: (if ($s.body | type) == "string" then $s.body else ($s.body // "" | tojson) end),
+    fields: ({ traceId: $s.traceId,
+               attributes: ({ "demo.order.id": $a["demo.order.id"],
+                              "demo.order.items.count": $a["demo.order.items.count"],
+                              "demo.order.amount": $a["demo.order.amount"],
+                              "demo.shipping.tracking.id": $a["demo.shipping.tracking.id"],
+                              "cardType": $a.cardType,
+                              "transaction_id": $a.transaction_id,
+                              "@OrderResult": $a["@OrderResult"] }
+                            | with_entries(select(.value != null))) }
+             | with_entries(select(.value != {} and .value != null))) }
+'''
+
+# The access log of frontend-proxy names the cluster's addresses in its text
+# and no rule takes it: left out by the query, beside the preset's filter.
+[source.demo.request.body.query.bool]
+must_not = [{ term = { "resource.service.name.keyword" = "frontend-proxy" } }]

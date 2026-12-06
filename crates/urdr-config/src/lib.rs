@@ -13,6 +13,7 @@ pub mod path;
 pub mod pattern;
 pub mod preset;
 pub mod profile;
+pub mod scenario;
 pub mod source;
 pub mod template;
 pub mod text;

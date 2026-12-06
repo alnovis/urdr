@@ -228,7 +228,8 @@ enum ProfileCommand {
         source: Option<String>,
     },
     /// Run the profile in a directory over its synthetic fixture and compare
-    /// with the expected output (profile.toml, fixture.jsonl, expected.txt).
+    /// with the expected output (profile.toml, fixture.jsonl, expected.txt);
+    /// with scenario.toml instead, the profile it names from --config-dir.
     Test {
         dir: PathBuf,
         /// Write the output to expected.txt instead of comparing.
@@ -994,12 +995,40 @@ fn link_targets(
 
 /// 0 when the output equals expected.txt (or was written with `--update`),
 /// 1 with the first line that differs, 2 when the directory cannot be used.
+/// The directory holds profile.toml or scenario.toml, not both; a scenario
+/// takes its profile from `--config-dir`, never from the default directory.
 fn profile_test(dir: Option<&Path>, test: &Path, update: bool) -> ExitCode {
+    let layout = Layout::of(test);
+    let scenario = match (layout.profile.exists(), layout.scenario.exists()) {
+        (true, false) => false,
+        (false, true) => true,
+        (both, _) => {
+            let holds = if both { "both" } else { "neither" };
+            eprintln!(
+                "{}: holds {holds} of profile.toml and scenario.toml; a golden test takes one",
+                test.display()
+            );
+            return ExitCode::from(2);
+        }
+    };
+    if scenario && dir.is_none() {
+        eprintln!(
+            "{}: a scenario takes its profile from --config-dir, which is not set",
+            layout.scenario.display()
+        );
+        return ExitCode::from(2);
+    }
     let config = match config_text(dir) {
         Ok(found) => found.map(|(_, text)| text).unwrap_or_default(),
         Err(code) => return code,
     };
-    let actual = match block_on(golden::profile_test(test, &config)) {
+    let page = match dir {
+        Some(dir) if scenario => {
+            block_on(golden::scenario_test(test, &config, &dir.join("profiles")))
+        }
+        _ => block_on(golden::profile_test(test, &config)),
+    };
+    let actual = match page {
         Ok(page) => format!("{page}\n"),
         Err(GoldenError::Read(problem)) => {
             eprintln!("{problem}");
@@ -1013,7 +1042,7 @@ fn profile_test(dir: Option<&Path>, test: &Path, update: bool) -> ExitCode {
         }
         Err(GoldenError::App(error)) => return refused(&error),
     };
-    let expected_path = Layout::of(test).expected;
+    let expected_path = layout.expected;
     let shown = expected_path.display();
     if update {
         return match std::fs::write(&expected_path, &actual) {
