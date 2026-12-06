@@ -20,10 +20,12 @@ Versions: Helm chart `opentelemetry-demo` 0.42.8, demo 3.1.0.
 
 `values.yaml` keeps only the services an order passes and their logs in
 OpenSearch; Jaeger, Prometheus, Grafana and the LLM features are off. Every
-container has a CPU and a memory limit, about 5.3Gi and 4 CPU in all, and
-OpenSearch, Kafka and Postgres keep their data on volumes of the default
-storage class (`local-path` on k3s). Run it only while recording, then
-remove it.
+container has a CPU and a memory limit, about 5.3Gi and 4 CPU in all.
+OpenSearch, Kafka and Postgres keep their data on volumes of the
+StorageClass `local-path`, which k3s provides. On a cluster without it, put
+the name of another class in `demo/pvc.yaml` (both claims) and in
+`demo/values.yaml` (`opensearch.persistence.storageClass`). Run the stand
+only while recording, then remove it.
 
 ```sh
 kubectl apply -f demo/pvc.yaml
