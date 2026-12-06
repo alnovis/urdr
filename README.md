@@ -82,12 +82,27 @@ Before the first session, read [docs/connecting.md](docs/connecting.md):
 where the secrets of sources go, and the deny rules that keep the agent's
 shell away from what urdr hides.
 
+## Demo
+
+[demo/](demo) is a config directory for the OpenTelemetry demo (Astronomy
+Shop): a source over its OpenSearch logs, a profile for one order through
+checkout, payment, the email, accounting and fraud detection, and golden
+scenarios recorded from the running demo, an overloaded Kafka queue with
+its latency and duplicates among them. The scenarios run without the demo:
+
+```bash
+urd profile test --config-dir demo demo/fixtures/kafka-queue-problems
+```
+
+[demo/README.md](demo/README.md) covers the stand the demo runs on, a
+timeline of a real order and recording a scenario.
+
 ## Status
 
 Before 1.0. The MCP server, the command line, the presets and the sanitizer
-work; the profile format can still change until a second domain, the
-OpenTelemetry demo, is expressed in it. What changed in each release is in
-[CHANGELOG.md](CHANGELOG.md).
+work; the second domain, the OpenTelemetry demo, is expressed in the
+profile format, which can still change until it is frozen before 1.0. What
+changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Documentation
 
