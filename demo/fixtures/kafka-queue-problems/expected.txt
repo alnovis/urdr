@@ -1,0 +1,324 @@
+handle: h-0000000000000001 | epoch 0000000000000000 | tokens 2
+key dc7bcedc-f150-11f1-9158-020000000002 | profile astronomy-shop | source fixture | 2026-12-06 08:41:00..08:45:00 UTC | 627 messages on 2026-12-06 (fetch complete)
+sanitized: hidden 507 (values of fields and JSON keys the profile does not allow; hiding does not remove messages)
+notice: expanded by traceId: 103 values, 422 messages
+
+## Checks
+Latency: r1 checkout -> fraud-detection +1m 13s (max 2.0 s)
+Rejected: r1 m25 duplicate order; r1 m27 duplicate order; r1 m29 duplicate order; r1 m31 duplicate order; r1 m33 duplicate order; r1 m35 duplicate order; r1 m37 duplicate order; r1 m39 duplicate order; r1 m41 duplicate order; r1 m43 duplicate order; r1 m45 duplicate order; r1 m47 duplicate order; r1 m49 duplicate order; r1 m51 duplicate order; r1 m53 duplicate order; r1 m55 duplicate order; r1 m57 duplicate order; r1 m59 duplicate order; r1 m61 duplicate order; r1 m63 duplicate order; r1 m65 duplicate order; r1 m67 duplicate order; r1 m69 duplicate order; r1 m71 duplicate order; r1 m73 duplicate order; r1 m75 duplicate order; r1 m77 duplicate order; r1 m79 duplicate order; r1 m81 duplicate order; r1 m83 duplicate order; r1 m85 duplicate order; r1 m87 duplicate order; r1 m89 duplicate order; r1 m91 duplicate order; r1 m93 duplicate order; r1 m95 duplicate order; r1 m97 duplicate order; r1 m99 duplicate order; r1 m101 duplicate order; r1 m103 duplicate order; r1 m105 duplicate order; r1 m107 duplicate order; r1 m109 duplicate order; r1 m111 duplicate order; r1 m113 duplicate order; r1 m115 duplicate order; r1 m117 duplicate order; r1 m119 duplicate order; r1 m121 duplicate order; r1 m123 duplicate order; r1 m125 duplicate order; r1 m127 duplicate order; r1 m129 duplicate order; r1 m131 duplicate order; r1 m133 duplicate order; r1 m135 duplicate order; r1 m137 duplicate order; r1 m139 duplicate order; r1 m141 duplicate order; r1 m143 duplicate order; r1 m145 duplicate order; r1 m147 duplicate order; r1 m149 duplicate order; r1 m151 duplicate order; r1 m153 duplicate order; r1 m155 duplicate order; r1 m157 duplicate order; r1 m159 duplicate order; r1 m161 duplicate order; r1 m163 duplicate order; r1 m165 duplicate order; r1 m167 duplicate order; r1 m169 duplicate order; r1 m171 duplicate order; r1 m173 duplicate order; r1 m175 duplicate order; r1 m177 duplicate order; r1 m179 duplicate order; r1 m181 duplicate order; r1 m183 duplicate order; r1 m185 duplicate order; r1 m187 duplicate order; r1 m189 duplicate order; r1 m191 duplicate order; r1 m193 duplicate order; r1 m195 duplicate order; r1 m197 duplicate order; r1 m199 duplicate order; r1 m201 duplicate order; r1 m203 duplicate order; r1 m205 duplicate order; r1 m207 duplicate order; r1 m209 duplicate order; r1 m211 duplicate order; r1 m213 duplicate order; r1 m215 duplicate order; r1 m217 duplicate order; r1 m219 duplicate order; r1 m221 duplicate order; r1 m223 duplicate order
+
+## Trace
+row  received  checkout     email  accounting      fraud-detection
+r1   08:41:42  -1 ms skew?  +2 ms  rejected +3 ms  +1m 13s
+
+## Rows
+row  Items  Total    Tracking
+r1   1      3607.99  "<opaque:15534865e42e>"
+  m17 passed confirmation email sent
+  m18 passed order recorded
+  m24 passed order recorded
+  m26 passed order recorded
+  m28 passed order recorded
+  m30 passed order recorded
+  m32 passed order recorded
+  m34 passed order recorded
+  m36 passed order recorded
+  m38 passed order recorded
+  m40 passed order recorded
+  m42 passed order recorded
+  m44 passed order recorded
+  m46 passed order recorded
+  m48 passed order recorded
+  m50 passed order recorded
+  m52 passed order recorded
+  m54 passed order recorded
+  m56 passed order recorded
+  m58 passed order recorded
+  m60 passed order recorded
+  m62 passed order recorded
+  m64 passed order recorded
+  m66 passed order recorded
+  m68 passed order recorded
+  m70 passed order recorded
+  m72 passed order recorded
+  m74 passed order recorded
+  m76 passed order recorded
+  m78 passed order recorded
+  m80 passed order recorded
+  m82 passed order recorded
+  m84 passed order recorded
+  m86 passed order recorded
+  m88 passed order recorded
+  m90 passed order recorded
+  m92 passed order recorded
+  m94 passed order recorded
+  m96 passed order recorded
+  m98 passed order recorded
+  m100 passed order recorded
+  m102 passed order recorded
+  m104 passed order recorded
+  m106 passed order recorded
+  m108 passed order recorded
+  m110 passed order recorded
+  m112 passed order recorded
+  m114 passed order recorded
+  m116 passed order recorded
+  m118 passed order recorded
+  m120 passed order recorded
+  m122 passed order recorded
+  m124 passed order recorded
+  m126 passed order recorded
+  m128 passed order recorded
+  m130 passed order recorded
+  m132 passed order recorded
+  m134 passed order recorded
+  m136 passed order recorded
+  m138 passed order recorded
+  m140 passed order recorded
+  m142 passed order recorded
+  m144 passed order recorded
+  m146 passed order recorded
+  m148 passed order recorded
+  m150 passed order recorded
+  m152 passed order recorded
+  m154 passed order recorded
+  m156 passed order recorded
+  m158 passed order recorded
+  m160 passed order recorded
+  m162 passed order recorded
+  m164 passed order recorded
+  m166 passed order recorded
+  m168 passed order recorded
+  m170 passed order recorded
+  m172 passed order recorded
+  m174 passed order recorded
+  m176 passed order recorded
+  m178 passed order recorded
+  m180 passed order recorded
+  m182 passed order recorded
+  m184 passed order recorded
+  m186 passed order recorded
+  m188 passed order recorded
+  m190 passed order recorded
+  m192 passed order recorded
+  m194 passed order recorded
+  m196 passed order recorded
+  m198 passed order recorded
+  m200 passed order recorded
+  m202 passed order recorded
+  m204 passed order recorded
+  m206 passed order recorded
+  m208 passed order recorded
+  m210 passed order recorded
+  m212 passed order recorded
+  m214 passed order recorded
+  m216 passed order recorded
+  m218 passed order recorded
+  m220 passed order recorded
+  m222 passed order recorded
+  m224 passed consumed, total count 216
+  m225 passed consumed, total count 217
+  m226 passed consumed, total count 218
+  m227 passed consumed, total count 219
+  m228 passed consumed, total count 220
+  m229 passed consumed, total count 221
+  m230 passed consumed, total count 222
+  m231 passed consumed, total count 223
+  m232 passed consumed, total count 224
+  m233 passed consumed, total count 225
+  m234 passed consumed, total count 226
+  m235 passed consumed, total count 227
+  m236 passed consumed, total count 228
+  m237 passed consumed, total count 229
+  m238 passed consumed, total count 230
+  m239 passed consumed, total count 231
+  m240 passed consumed, total count 232
+  m241 passed consumed, total count 233
+  m242 passed consumed, total count 234
+  m243 passed consumed, total count 235
+  m244 passed consumed, total count 236
+  m245 passed consumed, total count 237
+  m246 passed consumed, total count 238
+  m247 passed consumed, total count 239
+  m248 passed consumed, total count 240
+  m249 passed consumed, total count 241
+  m250 passed consumed, total count 242
+  m251 passed consumed, total count 243
+  m252 passed consumed, total count 244
+  m253 passed consumed, total count 245
+  m254 passed consumed, total count 246
+  m255 passed consumed, total count 247
+  m256 passed consumed, total count 248
+  m257 passed consumed, total count 249
+  m258 passed consumed, total count 250
+  m259 passed consumed, total count 251
+  m260 passed consumed, total count 252
+  m261 passed consumed, total count 253
+  m262 passed consumed, total count 254
+  m263 passed consumed, total count 255
+  m264 passed consumed, total count 256
+  m265 passed consumed, total count 257
+  m266 passed consumed, total count 258
+  m267 passed consumed, total count 259
+  m268 passed consumed, total count 260
+  m269 passed consumed, total count 261
+  m270 passed consumed, total count 262
+  m271 passed consumed, total count 263
+  m272 passed consumed, total count 264
+  m273 passed consumed, total count 265
+  m274 passed consumed, total count 266
+  m275 passed consumed, total count 267
+  m276 passed consumed, total count 268
+  m277 passed consumed, total count 269
+  m278 passed consumed, total count 270
+  m279 passed consumed, total count 271
+  m280 passed consumed, total count 272
+  m281 passed consumed, total count 273
+  m282 passed consumed, total count 274
+  m283 passed consumed, total count 275
+  m284 passed consumed, total count 276
+  m285 passed consumed, total count 277
+  m286 passed consumed, total count 278
+  m287 passed consumed, total count 279
+  m288 passed consumed, total count 280
+  m289 passed consumed, total count 281
+  m290 passed consumed, total count 282
+  m291 passed consumed, total count 283
+  m292 passed consumed, total count 284
+  m293 passed consumed, total count 285
+  m294 passed consumed, total count 286
+  m295 passed consumed, total count 287
+  m296 passed consumed, total count 288
+  m297 passed consumed, total count 289
+  m298 passed consumed, total count 290
+  m299 passed consumed, total count 291
+  m300 passed consumed, total count 292
+  m301 passed consumed, total count 293
+  m302 passed consumed, total count 294
+  m303 passed consumed, total count 295
+  m304 passed consumed, total count 296
+  m305 passed consumed, total count 297
+  m306 passed consumed, total count 298
+  m307 passed consumed, total count 299
+  m308 passed consumed, total count 300
+  m309 passed consumed, total count 301
+  m310 passed consumed, total count 302
+  m311 passed consumed, total count 303
+  m312 passed consumed, total count 304
+  m313 passed consumed, total count 305
+  m314 passed consumed, total count 306
+  m315 passed consumed, total count 307
+  m316 passed consumed, total count 308
+  m317 passed consumed, total count 309
+  m318 passed consumed, total count 310
+  m319 passed consumed, total count 311
+  m320 passed consumed, total count 312
+  m321 passed consumed, total count 313
+  m322 passed consumed, total count 314
+  m323 passed consumed, total count 315
+  m324 passed consumed, total count 316
+  m13 note transaction complete, card type "visa"
+  m14 passed payment went through
+  m25 rejected duplicate order
+  m27 rejected duplicate order
+  m29 rejected duplicate order
+  m31 rejected duplicate order
+  m33 rejected duplicate order
+  m35 rejected duplicate order
+  m37 rejected duplicate order
+  m39 rejected duplicate order
+  m41 rejected duplicate order
+  m43 rejected duplicate order
+  m45 rejected duplicate order
+  m47 rejected duplicate order
+  m49 rejected duplicate order
+  m51 rejected duplicate order
+  m53 rejected duplicate order
+  m55 rejected duplicate order
+  m57 rejected duplicate order
+  m59 rejected duplicate order
+  m61 rejected duplicate order
+  m63 rejected duplicate order
+  m65 rejected duplicate order
+  m67 rejected duplicate order
+  m69 rejected duplicate order
+  m71 rejected duplicate order
+  m73 rejected duplicate order
+  m75 rejected duplicate order
+  m77 rejected duplicate order
+  m79 rejected duplicate order
+  m81 rejected duplicate order
+  m83 rejected duplicate order
+  m85 rejected duplicate order
+  m87 rejected duplicate order
+  m89 rejected duplicate order
+  m91 rejected duplicate order
+  m93 rejected duplicate order
+  m95 rejected duplicate order
+  m97 rejected duplicate order
+  m99 rejected duplicate order
+  m101 rejected duplicate order
+  m103 rejected duplicate order
+  m105 rejected duplicate order
+  m107 rejected duplicate order
+  m109 rejected duplicate order
+  m111 rejected duplicate order
+  m113 rejected duplicate order
+  m115 rejected duplicate order
+  m117 rejected duplicate order
+  m119 rejected duplicate order
+  m121 rejected duplicate order
+  m123 rejected duplicate order
+  m125 rejected duplicate order
+  m127 rejected duplicate order
+  m129 rejected duplicate order
+  m131 rejected duplicate order
+  m133 rejected duplicate order
+  m135 rejected duplicate order
+  m137 rejected duplicate order
+  m139 rejected duplicate order
+  m141 rejected duplicate order
+  m143 rejected duplicate order
+  m145 rejected duplicate order
+  m147 rejected duplicate order
+  m149 rejected duplicate order
+  m151 rejected duplicate order
+  m153 rejected duplicate order
+  m155 rejected duplicate order
+  m157 rejected duplicate order
+  m159 rejected duplicate order
+  m161 rejected duplicate order
+  m163 rejected duplicate order
+  m165 rejected duplicate order
+  m167 rejected duplicate order
+  m169 rejected duplicate order
+  m171 rejected duplicate order
+  m173 rejected duplicate order
+  m175 rejected duplicate order
+  m177 rejected duplicate order
+  m179 rejected duplicate order
+  m181 rejected duplicate order
+  m183 rejected duplicate order
+  m185 rejected duplicate order
+  m187 rejected duplicate order
+  m189 rejected duplicate order
+  m191 rejected duplicate order
+  m193 rejected duplicate order
+  m195 rejected duplicate order
+  m197 rejected duplicate order
+  m199 rejected duplicate order
+  m201 rejected duplicate order
+  m203 rejected duplicate order
+  m205 rejected duplicate order
+  m207 rejected duplicate order
+  m209 rejected duplicate order
+  m211 rejected duplicate order
+  m213 rejected duplicate order
+  m215 rejected duplicate order
+  m217 rejected duplicate order
+  m219 rejected duplicate order
+  m221 rejected duplicate order
+  m223 rejected duplicate order
+
+## Services
+fraud-detection 404 | accounting 201 | cart 4 | frontend 4 | load-generator 4 | checkout 3 | product-catalog 3 | payment 2 | email 1 | quote 1

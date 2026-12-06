@@ -2,7 +2,7 @@ description = "one order of the OpenTelemetry demo shop: checkout, payment, the 
 key = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 example = "bb4b00d7-f0f8-11f1-b1c3-020000000002"
 search = [{ contains = "{key}" }]
-expand = { field = "traceId", match = '^[0-9a-f]{32}$', max_values = 50 }
+expand = { field = "traceId", match = '^[0-9a-f]{32}$', max_values = 250 }
 stages = ["checkout", "email", "accounting", "fraud-detection"]
 layout = ["rows", "trace", "checks", "services"]
 allow = [

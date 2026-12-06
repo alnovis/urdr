@@ -337,9 +337,14 @@ fn a_difference_names_the_first_line_and_update_accepts_it() {
 #[test]
 fn the_demo_scenarios_match_their_golden_output() {
     let config = root().join("demo");
-    let mut ran = 0;
-    for entry in std::fs::read_dir(config.join("fixtures")).unwrap() {
-        let dir = entry.unwrap().path();
+    let mut found: Vec<String> = std::fs::read_dir(config.join("fixtures"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    found.sort();
+    assert_eq!(found, ["kafka-queue-problems", "missing", "normal"]);
+    for name in &found {
+        let dir = config.join("fixtures").join(name);
         let out = urd(&[
             "profile",
             "test",
@@ -354,9 +359,7 @@ fn the_demo_scenarios_match_their_golden_output() {
             dir.display(),
             text(&out.stderr)
         );
-        ran += 1;
     }
-    assert!(ran > 0);
 }
 
 #[test]

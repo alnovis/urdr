@@ -1,8 +1,20 @@
 # Values for the OpenTelemetry demo Helm chart 0.42.8 (demo 3.1.0) on a
-# shared node. The chart sets memory limits only, so requests equal limits,
-# about 9.1Gi in all. Left out: the LLM features (agent, chatbot, mcp),
-# which have nothing to do with an order, and Grafana, since urdr reads
-# OpenSearch directly. The load generator asks for less than its limit.
+# shared node, for recording urdr's golden scenarios: the services an order
+# passes, its logs in OpenSearch, nothing else.
+#
+# Every container has a CPU and a memory limit and no requests, so requests
+# equal limits: about 5.3Gi and 4 CPU in all. A JVM sizes itself by the CPU
+# limit, not by the node's cores. Data that grows (OpenSearch, Kafka,
+# Postgres) lives on local-path volumes, never in emptyDir or the container's
+# own filesystem; pvc.yaml makes the Kafka and Postgres claims before the
+# install. The chart cannot set a Deployment's strategy, so a change of
+# these values is an uninstall and an install, never an upgrade: two Kafka or
+# Postgres pods must not share a volume.
+#
+# Left out: the LLM features (agent, chatbot, mcp), ad, telemetry-docs and
+# opamp-server, which no order passes; Grafana, Jaeger and Prometheus, since
+# urdr reads only the logs. The collector keeps its trace and metric
+# pipelines, so the services' exports are accepted, and drops them.
 components:
   agent:
     enabled: false
@@ -10,12 +22,210 @@ components:
     enabled: false
   mcp:
     enabled: false
-  load-generator:
-    resources:
-      requests:
-        memory: 512Mi
-      limits:
-        memory: 1500Mi
+  ad:
+    enabled: false
+  telemetry-docs:
+    enabled: false
+  opamp-server:
+    enabled: false
 
+  accounting:
+    resources:
+      limits: { cpu: 200m, memory: 160Mi }
+    initContainers:
+      - name: wait-for-kafka
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 kafka 9092; do echo waiting for kafka; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  cart:
+    resources:
+      limits: { cpu: 150m, memory: 160Mi }
+    initContainers:
+      - name: wait-for-valkey-cart
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 valkey-cart 6379; do echo waiting for valkey-cart; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  checkout:
+    resources:
+      limits: { cpu: 100m, memory: 32Mi }
+    initContainers:
+      - name: wait-for-kafka
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 kafka 9092; do echo waiting for kafka; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  currency:
+    resources:
+      limits: { cpu: 100m, memory: 20Mi }
+  email:
+    resources:
+      limits: { cpu: 100m, memory: 100Mi }
+  # Was OOMKilled at 300Mi before any flag was on.
+  fraud-detection:
+    resources:
+      limits: { cpu: 400m, memory: 640Mi }
+    initContainers:
+      - name: wait-for-kafka
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 kafka 9092; do echo waiting for kafka; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  frontend:
+    resources:
+      limits: { cpu: 200m, memory: 250Mi }
+  frontend-proxy:
+    resources:
+      limits: { cpu: 100m, memory: 90Mi }
+  image-provider:
+    resources:
+      limits: { cpu: 50m, memory: 50Mi }
+  # Two HTTP users and no browser: a few orders a minute.
+  load-generator:
+    envOverrides:
+      - name: LOCUST_USERS
+        value: "2"
+      - name: LOCUST_BROWSER_TRAFFIC_ENABLED
+        value: "false"
+    resources:
+      limits: { cpu: 300m, memory: 512Mi }
+  payment:
+    resources:
+      limits: { cpu: 100m, memory: 140Mi }
+  product-catalog:
+    resources:
+      limits: { cpu: 100m, memory: 32Mi }
+    initContainers:
+      - name: wait-for-astronomy-db
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 astronomy-db 5432; do echo waiting for astronomy-db; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  quote:
+    resources:
+      limits: { cpu: 100m, memory: 40Mi }
+  recommendation:
+    resources:
+      limits: { cpu: 200m, memory: 500Mi }
+  shipping:
+    resources:
+      limits: { cpu: 50m, memory: 20Mi }
+    initContainers:
+      - name: wait-for-flagd
+        image: busybox:latest
+        command: ["sh", "-c", "until nc -z -v -w30 flagd 8013; do echo waiting for flagd; sleep 2; done;"]
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  flagd:
+    resources:
+      limits: { cpu: 100m, memory: 75Mi }
+    sidecarContainers:
+      - name: flagd-ui
+        useDefault:
+          env: true
+        service:
+          port: 4000
+        env:
+          - name: OTEL_EXPORTER_OTLP_ENDPOINT
+            value: http://$(OTEL_COLLECTOR_NAME):4318
+          - name: FLAGD_UI_PORT
+            value: "4000"
+          - name: SECRET_KEY_BASE
+            value: yYrECL4qbNwleYInGJYvVnSkwJuSQJ4ijPTx5tirGUXrbznFIBFVJdPl5t6O9ASw
+          - name: PHX_HOST
+            value: localhost
+          - name: OTEL_RESOURCE_ATTRIBUTES_EXTRA
+            value: service.criticality=low
+        resources:
+          limits: { cpu: 100m, memory: 250Mi }
+        volumeMounts:
+          - name: config-rw
+            mountPath: /app/data
+    initContainers:
+      - name: init-config
+        image: busybox
+        command: ["sh", "-c", "cp /config-ro/demo.flagd.json /config-rw/demo.flagd.json && cat /config-rw/demo.flagd.json"]
+        volumeMounts:
+          - mountPath: /config-ro
+            name: config-ro
+          - mountPath: /config-rw
+            name: config-rw
+        resources:
+          limits: { cpu: 50m, memory: 16Mi }
+  kafka:
+    envOverrides:
+      - name: KAFKA_LOG_DIRS
+        value: /var/lib/kafka/data
+    additionalVolumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: kafka-data
+    additionalVolumeMounts:
+      - name: data
+        mountPath: /var/lib/kafka/data
+    resources:
+      limits: { cpu: 400m, memory: 700Mi }
+  astronomy-db:
+    additionalVolumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: astronomy-db-data
+    additionalVolumeMounts:
+      - name: data
+        mountPath: /var/lib/postgresql
+    resources:
+      limits: { cpu: 100m, memory: 100Mi }
+  valkey-cart:
+    resources:
+      limits: { cpu: 50m, memory: 20Mi }
+
+opentelemetry-collector:
+  presets:
+    hostMetrics:
+      enabled: false
+    kubernetesAttributes:
+      enabled: false
+    kubeletMetrics:
+      enabled: false
+    clusterMetrics:
+      enabled: false
+    annotationDiscovery:
+      metrics:
+        enabled: false
+  resources:
+    limits: { cpu: 250m, memory: 400Mi }
+  config:
+    exporters:
+      nop: {}
+    service:
+      extensions: [health_check]
+      pipelines:
+        traces:
+          exporters: [nop]
+        metrics:
+          receivers: [otlp]
+          exporters: [nop]
+        logs:
+          exporters: [opensearch]
+        profiles:
+          exporters: [nop]
+
+opensearch:
+  persistence:
+    enabled: true
+    storageClass: local-path
+    size: 5Gi
+  resources:
+    requests: { cpu: 750m, memory: 1100Mi }
+    limits: { cpu: 750m, memory: 1100Mi }
+  initResources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits: { cpu: 50m, memory: 64Mi }
+
+jaeger:
+  enabled: false
+prometheus:
+  enabled: false
 grafana:
   enabled: false
