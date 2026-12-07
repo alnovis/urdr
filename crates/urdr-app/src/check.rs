@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 
 use urdr_config::config::{Class, Config, MARKS, TextMode};
 use urdr_config::pattern;
+use urdr_config::place::{Place, Problem, keys};
 use urdr_config::profile::{Bind, Profile, Section};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
@@ -17,15 +18,48 @@ pub struct Checked {
     pub warnings: Vec<String>,
 }
 
+/// [`Checked`] with the place of each problem and warning in the profile;
+/// one about config.toml has none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placed {
+    pub problems: Vec<Problem>,
+    pub warnings: Vec<Problem>,
+}
+
 pub fn check(config: &Config, profile: &Profile) -> Checked {
-    let mut checked = Checked::default();
-    if let Err(problems) = config.categories_for(profile) {
+    let placed = placed_check(config, profile);
+    let texts = |found: Vec<Problem>| found.iter().map(ToString::to_string).collect();
+    Checked {
+        problems: texts(placed.problems),
+        warnings: texts(placed.warnings),
+    }
+}
+
+/// A place with the label a message starts with, at the top-level `name`.
+fn at(label: &str, name: &str) -> Place {
+    Place::new(label, keys(&[name]))
+}
+
+/// A place for a message that names its place itself, at the top-level
+/// `name`.
+fn bare(name: &str) -> Place {
+    Place {
+        label: None,
+        path: keys(&[name]),
+    }
+}
+
+pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
+    let mut checked = Placed::default();
+    if let Err(problems) = config.placed_categories_for(profile) {
         checked.problems.extend(problems);
     }
     let detectors = match Detectors::new(config) {
         Ok(detectors) => detectors,
         Err(problem) => {
-            checked.problems.push(problem);
+            checked
+                .problems
+                .push(Problem::new(Place::default(), problem));
             return checked;
         }
     };
@@ -51,46 +85,60 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
                 })
                 .collect();
             for category in found {
-                checked.warnings.push(format!(
-                    "example: '{example}' looks like {category}; a sensitive key declares key_category = \"{category}\""
+                checked.warnings.push(Problem::new(
+                    at("example", "example"),
+                    format!(
+                        "'{example}' looks like {category}; a sensitive key declares key_category = \"{category}\""
+                    ),
                 ));
             }
         }
     }
+    // About config.toml, not a place in the profile.
     if !config.disable.is_empty() {
-        checked.warnings.push(format!(
-            "categories turned off in config.toml: {}",
-            config.disable.join(", ")
+        checked.warnings.push(Problem::new(
+            Place::default(),
+            format!(
+                "categories turned off in config.toml: {}",
+                config.disable.join(", ")
+            ),
         ));
     }
     for category in config.custom.iter().filter(|c| c.unbounded_check()) {
-        checked.warnings.push(format!(
-            "category '{}': its regex has no length limit; after a failed checksum, candidates are tried up to {MAX_GROUPS} groups long",
-            category.name
+        checked.warnings.push(Problem::new(
+            Place::default(),
+            format!(
+                "category '{}': its regex has no length limit; after a failed checksum, candidates are tried up to {MAX_GROUPS} groups long",
+                category.name
+            ),
         ));
     }
     if profile.text == Some(TextMode::Full) && config.text == Some(TextMode::RulesOnly) {
-        checked
-            .warnings
-            .push("text: \"full\" has no effect: config.toml sets \"rules-only\"".into());
+        checked.warnings.push(Problem::new(
+            at("text", "text"),
+            "\"full\" has no effect: config.toml sets \"rules-only\"",
+        ));
     }
     if !profile.service_values.is_empty() {
         if !profile.layout.is_empty() && !profile.layout.contains(&Section::Services) {
-            checked
-                .warnings
-                .push("service_values has no effect: layout has no services".into());
+            checked.warnings.push(Problem::new(
+                bare("service_values"),
+                "service_values has no effect: layout has no services",
+            ));
         }
         if config.text_for(profile) == TextMode::RulesOnly {
-            checked.warnings.push(
-                "service_values has no effect: text is \"rules-only\", so no field reaches output"
-                    .into(),
-            );
+            checked.warnings.push(Problem::new(
+                bare("service_values"),
+                "service_values has no effect: text is \"rules-only\", so no field reaches output",
+            ));
         }
     }
+    // A missing key has no place in the file.
     if profile.description.is_none() {
-        checked
-            .warnings
-            .push("no description; the model chooses profiles by it".into());
+        checked.warnings.push(Problem::new(
+            Place::default(),
+            "no description; the model chooses profiles by it",
+        ));
     }
     narrowing(profile, &mut checked);
     checked
@@ -102,7 +150,7 @@ pub fn check(config: &Config, profile: &Profile) -> Checked {
 /// lost, or attached to the one row left without the `(ambiguous)` the
 /// competing rows would give. Whether a message's text carries the pattern
 /// is not seen here.
-fn narrowing(profile: &Profile, checked: &mut Checked) {
+fn narrowing(profile: &Profile, checked: &mut Placed) {
     let names = |pattern: &str| -> BTreeSet<String> {
         pattern::compile(pattern)
             .map(|regex| {
@@ -140,9 +188,15 @@ fn narrowing(profile: &Profile, checked: &mut Checked) {
                     .as_deref()
                     .map(|s| format!(" ({s})"))
                     .unwrap_or_default();
-                checked.warnings.push(format!(
-                    "filter_search on {group} drops competing rows; events of rule {}{service}, bound without {group}, may be lost or attached without (ambiguous)",
-                    i + 1
+                checked.warnings.push(Problem::new(
+                    Place {
+                        label: None,
+                        path: keys(&["row", "filter_search", group.as_str()]),
+                    },
+                    format!(
+                        "filter_search on {group} drops competing rows; events of rule {}{service}, bound without {group}, may be lost or attached without (ambiguous)",
+                        i + 1
+                    ),
                 ));
             }
         }
@@ -154,49 +208,50 @@ fn key_category(
     detectors: &Detectors,
     category: &str,
     example: &NormText,
-    checked: &mut Checked,
+    checked: &mut Placed,
 ) {
+    let here = || at("key_category", "key_category");
     let problem = if category == "opaque" {
-        Some("key_category: opaque is a fallback, not a key category; describe the key with a config category".to_string())
+        Some(
+            "opaque is a fallback, not a key category; describe the key with a config category"
+                .to_string(),
+        )
     } else if MARKS.contains(&category) {
-        Some(format!(
-            "key_category: '{category}' is an output mark, not a category"
-        ))
+        Some(format!("'{category}' is an output mark, not a category"))
     } else if config.disable.iter().any(|d| d == category) {
         Some(format!(
-            "key_category: built-in category '{category}' is turned off in config.toml"
+            "built-in category '{category}' is turned off in config.toml"
         ))
     } else if config.class_of(category).is_none() {
-        Some(format!(
-            "key_category: category '{category}' is not declared"
-        ))
+        Some(format!("category '{category}' is not declared"))
     } else {
         None
     };
     if let Some(problem) = problem {
-        checked.problems.push(problem);
+        checked.problems.push(Problem::new(here(), problem));
         return;
     }
     if detectors.detects(category, example) == Some(false) {
-        checked.problems.push(format!(
-            "key_category: example '{example}' does not pass the {category} detector"
+        checked.problems.push(Problem::new(
+            here(),
+            format!("example '{example}' does not pass the {category} detector"),
         ));
     }
     if config.is_e164(category) {
         match &config.phone_region {
-            Some(region) if detectors.e164(example).is_none() => checked.problems.push(format!(
-                "key_category: example '{example}' does not parse as a phone number of region {region}, so the key's token would not match the number in messages"
-            )),
-            None if !example.starts_with('+') => checked.warnings.push(format!(
-                "key_category: example '{example}' has no country code and config.toml sets no phone_region; the key's token is a digit string, not E.164, and differs from the same number written with +"
-            )),
+            Some(region) if detectors.e164(example).is_none() => checked.problems.push(Problem::new(here(), format!(
+                "example '{example}' does not parse as a phone number of region {region}, so the key's token would not match the number in messages"
+            ))),
+            None if !example.starts_with('+') => checked.warnings.push(Problem::new(here(), format!(
+                "example '{example}' has no country code and config.toml sets no phone_region; the key's token is a digit string, not E.164, and differs from the same number written with +"
+            ))),
             _ => {}
         }
     }
     if config.class_of(category) == Some(Class::Credential) {
-        checked.warnings.push(format!(
-            "key_category: '{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
-        ));
+        checked.warnings.push(Problem::new(here(), format!(
+            "'{category}' is a credential: the key is asked only on a server page, which local mode gets in v1.x; this profile cannot start locally yet"
+        )));
     }
 }
 
@@ -207,7 +262,7 @@ fn canonical_example(
     profile: &Profile,
     category: &str,
     example: &NormText,
-    checked: &mut Checked,
+    checked: &mut Placed,
 ) {
     let Ok(format) = pattern::compile(&profile.key) else {
         return;
@@ -217,9 +272,12 @@ fn canonical_example(
         .find(&canonical)
         .is_some_and(|m| m.start() == 0 && m.end() == canonical.len());
     if !whole {
-        checked.problems.push(format!(
-            "key_category: example '{example}' in canonical form '{canonical}' does not match key {}; for a key_category the key describes the canonical form",
-            profile.key
+        checked.problems.push(Problem::new(
+            Place::new("key_category", keys(&["example"])),
+            format!(
+                "example '{example}' in canonical form '{canonical}' does not match key {}; for a key_category the key describes the canonical form",
+                profile.key
+            ),
         ));
     }
 }

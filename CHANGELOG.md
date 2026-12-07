@@ -22,6 +22,16 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   running demo: `normal`, `kafka-queue-problems` (latency and duplicates)
   and `missing`. See demo/README.md.
 
+### Changed
+
+- `urd profile check` prints the line and column of every problem and
+  warning of the profile, as it did for TOML errors:
+  `path:line:column: rule 3 match: ...`, so two rules with the same mistake
+  are told apart. The message after the position is as before; a problem
+  that is not in the profile file (`config.toml`, the source of
+  `--source`, a missing `description`) has no position. See
+  docs/profiles.md, "Tools for profile authors".
+
 ## [0.3.2] - 2026-12-05
 
 ### Changed

@@ -10,6 +10,7 @@ use urdr_model::message::Message;
 use crate::config::Config;
 use crate::http::{FieldSearch, HttpSource, LogicalField, QueryLanguage, sql_identifier};
 use crate::path::{Part, Path};
+use crate::place::{Place, Problem, Step, item, keys};
 use crate::profile::{FieldNames, FieldValue, Profile, Search};
 use crate::source::Source;
 
@@ -70,7 +71,7 @@ fn category_conflicts(
     categories: &BTreeMap<Path, String>,
     name: &str,
     http: &HttpSource,
-) -> Vec<String> {
+) -> Vec<Problem> {
     let mut problems = Vec::new();
     for (logical, field) in &http.fields {
         let named = |path: &str| {
@@ -79,13 +80,14 @@ fn category_conflicts(
                 .find(|(p, _)| p.as_str() == path)
                 .map(|(_, category)| category)
         };
+        // About the source and the config, not a place in the profile.
         if let (Some(raw), Some(own)) = (named(&field.read), named(logical))
             && raw != own
         {
-            problems.push(format!(
+            problems.push(Problem::new(Place::default(), format!(
                 "source {name}: logical field {logical} is category {own}, but {} is category {raw}; one value takes one category",
                 field.read
-            ));
+            )));
         }
         for (path, category) in categories {
             if field
@@ -93,9 +95,9 @@ fn category_conflicts(
                 .strip_prefix(path.as_str())
                 .is_some_and(|rest| rest.starts_with('.'))
             {
-                problems.push(format!(
+                problems.push(Problem::new(Place::default(), format!(
                     "source {name}: logical field {logical} reads inside {path}, which category {category} keeps whole; read the whole field or none of it"
-                ));
+                )));
             }
         }
     }
@@ -107,9 +109,19 @@ fn category_conflicts(
 /// source's declarations. `urd profile check --source`, `timeline` and the
 /// data probe refuse the pair on the same list.
 pub fn pair(config: &Config, profile: &Profile, name: &str, source: &Source) -> Vec<String> {
-    let mut problems = check(profile, name, source);
+    texts(placed_pair(config, profile, name, source))
+}
+
+/// [`pair`] with the place of each problem in the profile.
+pub fn placed_pair(
+    config: &Config,
+    profile: &Profile,
+    name: &str,
+    source: &Source,
+) -> Vec<Problem> {
+    let mut problems = placed_check(profile, name, source);
     if let (Some(FieldNames::Logical), Source::Http(http)) = (profile.field_names, source) {
-        match config.categories_for(profile) {
+        match config.placed_categories_for(profile) {
             Ok(categories) => problems.extend(category_conflicts(&categories, name, http)),
             Err(found) => problems.extend(found),
         }
@@ -120,33 +132,63 @@ pub fn pair(config: &Config, profile: &Profile, name: &str, source: &Source) -> 
 /// The problems of `profile` on source `name`; none for a profile that
 /// names the collector's fields.
 pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
+    texts(placed_check(profile, name, source))
+}
+
+fn texts(problems: Vec<Problem>) -> Vec<String> {
+    problems.iter().map(ToString::to_string).collect()
+}
+
+/// [`check`] with the place of each problem in the profile.
+pub fn placed_check(profile: &Profile, name: &str, source: &Source) -> Vec<Problem> {
     if profile.field_names != Some(FieldNames::Logical) {
         return Vec::new();
     }
     let Source::Http(http) = source else {
-        return vec![format!(
-            "source {name} is a file source; field_names = \"logical\" needs the [fields] of an HTTP source"
+        return vec![Problem::new(
+            Place {
+                label: None,
+                path: keys(&["field_names"]),
+            },
+            format!(
+                "source {name} is a file source; field_names = \"logical\" needs the [fields] of an HTTP source"
+            ),
         )];
     };
     let mut problems = Vec::new();
     // The fields a fetch selects by: always logical, whatever a root is
     // called.
-    let mut selected: Vec<(String, &str)> = Vec::new();
+    let mut selected: Vec<(Place, &str)> = Vec::new();
     for (i, term) in profile.search.iter().enumerate() {
         if let Search::Field { field, .. } = term {
-            selected.push((format!("search {}", i + 1), field.as_str()));
+            selected.push((
+                Place::new(
+                    format!("search {}", i + 1),
+                    item(&["search"], i, &["field"]),
+                ),
+                field.as_str(),
+            ));
         }
     }
     for (group, term) in &profile.row.filter_search {
         if let Search::Field { field, .. } = term {
-            selected.push((format!("filter_search.{group}"), field.as_str()));
+            selected.push((
+                Place::new(
+                    format!("filter_search.{group}"),
+                    keys(&["row", "filter_search", group.as_str(), "field"]),
+                ),
+                field.as_str(),
+            ));
         }
     }
     if let Some(expand) = &profile.expand {
-        selected.push(("expand".into(), expand.field.as_str()));
+        selected.push((
+            Place::new("expand", keys(&["expand", "field"])),
+            expand.field.as_str(),
+        ));
     }
     for (at, field) in selected {
-        searched(http, name, &at, field, &mut problems);
+        searched(http, name, at, field, &mut problems);
     }
     // One query, terms joined by OR: LogQL joins a JSON field with another
     // JSON field only. A row filter replaces the search with one term, and
@@ -159,8 +201,11 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
         _ => false,
     };
     if profile.search.iter().any(json) && !profile.search.iter().all(json) {
-        problems.push(format!(
-            "search: source {name} searches some of its terms in the JSON line and some not; one query takes JSON fields only or none"
+        problems.push(Problem::new(
+            Place::new("search", keys(&["search"])),
+            format!(
+                "source {name} searches some of its terms in the JSON line and some not; one query takes JSON fields only or none"
+            ),
         ));
     }
     // The paths read and shown: a declared field, or JSON in the text. The
@@ -172,17 +217,20 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
         .map(|json_root| json_root.root.as_str())
         .chain(profile.rules.iter().filter_map(|rule| rule.root.as_deref()))
         .collect();
-    let mut read = |at: &str, path: &Path, roots: &BTreeSet<&str>| {
-        named(http, name, at, path, roots, &mut problems);
+    let mut read = |at: &str, here: Vec<Step>, path: &Path, roots: &BTreeSet<&str>| {
+        let place = Place::new(format!("{at} '{path}'"), here);
+        named(http, name, place, path, roots, &mut problems);
     };
-    for path in &profile.allow {
-        read("allow", path, &roots);
+    for (k, path) in profile.allow.iter().enumerate() {
+        read("allow", item(&["allow"], k, &[]), path, &roots);
     }
     for path in profile.categories.keys() {
-        read("categories", path, &roots);
+        let here = keys(&["categories", path.as_str()]);
+        read("categories", here, path, &roots);
     }
-    for path in &profile.service_value_paths() {
-        read("service_values", path, &roots);
+    for (k, path) in profile.service_value_paths().iter().enumerate() {
+        let here = item(&["service_values"], k, &[]);
+        read("service_values", here, path, &roots);
     }
     for (i, rule) in profile.rules.iter().enumerate() {
         for (group, value) in &rule.fields {
@@ -199,6 +247,7 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
             }
             read(
                 &format!("rule {} fields.{group}", i + 1),
+                item(&["rule"], i, &["fields", group.as_str()]),
                 &value.field,
                 &BTreeSet::new(),
             );
@@ -208,54 +257,56 @@ pub fn check(profile: &Profile, name: &str, source: &Source) -> Vec<String> {
 }
 
 /// A field a fetch selects by: declared, with a search the source can send.
-fn searched(http: &HttpSource, name: &str, at: &str, field: &str, problems: &mut Vec<String>) {
+fn searched(http: &HttpSource, name: &str, at: Place, field: &str, problems: &mut Vec<Problem>) {
     let Some(declared) = http.fields.get(field) else {
-        problems.push(format!(
-            "{at}: {field} is not a logical field of source {name}; declare [fields.\"{field}\"] there"
+        problems.push(Problem::new(
+            at,
+            format!(
+                "{field} is not a logical field of source {name}; declare [fields.\"{field}\"] there"
+            ),
         ));
         return;
     };
     let query = http.uses_query();
-    match &declared.search {
-        None => problems.push(format!(
-            "{at}: source {name} declares no search for {field}, and a fetch selects by it"
-        )),
+    let text = match &declared.search {
+        None => format!("source {name} declares no search for {field}, and a fetch selects by it"),
         Some(FieldSearch::Field(_))
             if !(matches!(http.query, QueryLanguage::Lucene | QueryLanguage::Sql) && query) =>
         {
-            problems.push(format!(
-                "{at}: source {name} searches {field} as a field, which needs query = \"lucene\" or \"sql\" and {{query}} in the request"
-            ));
+            format!(
+                "source {name} searches {field} as a field, which needs query = \"lucene\" or \"sql\" and {{query}} in the request"
+            )
         }
         Some(FieldSearch::Field(column))
             if http.query == QueryLanguage::Sql && !sql_identifier(column) =>
         {
-            problems.push(format!(
-                "{at}: source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
-            ));
+            format!(
+                "source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
+            )
         }
         Some(FieldSearch::Entry { .. }) if !(http.query == QueryLanguage::Sql && query) => {
-            problems.push(format!(
-                "{at}: source {name} searches {field} as an entry of a map, which needs query = \"sql\" and {{query}} in the request"
-            ));
+            format!(
+                "source {name} searches {field} as an entry of a map, which needs query = \"sql\" and {{query}} in the request"
+            )
         }
         Some(FieldSearch::Entry { field: column, .. }) if !sql_identifier(column) => {
-            problems.push(format!(
-                "{at}: source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
-            ));
+            format!(
+                "source {name} searches {field} in column '{column}', which is not a SQL identifier (a letter or _, then letters, digits or _)"
+            )
         }
         Some(FieldSearch::Text) if !query => {
-            problems.push(format!(
-                "{at}: source {name} searches {field} in the text, which needs {{query}} in the request"
-            ));
+            format!(
+                "source {name} searches {field} in the text, which needs {{query}} in the request"
+            )
         }
         Some(FieldSearch::Json(_)) if !(http.query == QueryLanguage::Logql && query) => {
-            problems.push(format!(
-                "{at}: source {name} searches {field} in the JSON line, which needs query = \"logql\" and {{query}} in the request"
-            ));
+            format!(
+                "source {name} searches {field} in the JSON line, which needs query = \"logql\" and {{query}} in the request"
+            )
         }
-        Some(_) => {}
-    }
+        Some(_) => return,
+    };
+    problems.push(Problem::new(at, text));
 }
 
 /// A path read or shown: a declared logical field, whole, or a path into
@@ -263,20 +314,20 @@ fn searched(http: &HttpSource, name: &str, at: &str, field: &str, problems: &mut
 fn named(
     http: &HttpSource,
     name: &str,
-    at: &str,
+    at: Place,
     path: &Path,
     roots: &BTreeSet<&str>,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) {
     let logical = http.fields.contains_key(path.as_str());
     let root = first_key(path).filter(|first| roots.contains(first));
     match (logical, root) {
-        (true, Some(root)) => problems.push(format!(
-            "{at} '{path}': names both logical field {path} of source {name} and JSON in the text under root {root}; rename one"
-        )),
-        (false, None) => problems.push(format!(
-            "{at} '{path}': not a logical field of source {name}; with field_names = \"logical\" a path names a declared field whole, or JSON in the text under a root"
-        )),
+        (true, Some(root)) => problems.push(Problem::new(at, format!(
+            "names both logical field {path} of source {name} and JSON in the text under root {root}; rename one"
+        ))),
+        (false, None) => problems.push(Problem::new(at, format!(
+            "not a logical field of source {name}; with field_names = \"logical\" a path names a declared field whole, or JSON in the text under a root"
+        ))),
         _ => {}
     }
 }

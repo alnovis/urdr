@@ -31,6 +31,21 @@ fn store() -> PathBuf {
     root().join("profiles/store/profile.toml")
 }
 
+/// The 1-based line and column of `needle` in the first line of the file at
+/// `path` that starts with `start`.
+fn place(path: &PathBuf, start: &str, needle: &str) -> (usize, usize) {
+    let text = std::fs::read_to_string(path).unwrap();
+    let (i, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.starts_with(start))
+        .unwrap();
+    (
+        i + 1,
+        line[..line.find(needle).unwrap()].chars().count() + 1,
+    )
+}
+
 #[test]
 fn a_valid_profile_passes() {
     let path = root().join("profiles/store/profile.toml");
@@ -50,8 +65,66 @@ fn every_problem_is_reported_with_exit_code_1() {
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     let lines: Vec<&str> = stderr.lines().collect();
     assert_eq!(lines.len(), 2, "{stderr}");
-    assert!(lines[0].ends_with("example: '10a2' does not match key '^\\d{1,20}$'"));
+    let (line, column) = place(&path, "example", "example");
+    assert_eq!(
+        lines[0],
+        format!(
+            "{}:{line}:{column}: example: '10a2' does not match key '^\\d{{1,20}}$'",
+            path.display()
+        )
+    );
     assert!(lines[1].contains("group 'detail' reaches output without a type"));
+}
+
+#[test]
+fn the_same_problem_in_two_rules_has_two_lines() {
+    let rule = "\n[[rule]]\nservice = \"order-api\"\nmatch = '(unclosed'\n";
+    let path = broken("two-rules.toml", |text| format!("{text}{rule}{rule}"));
+    let out = urd(&["profile", "check", path.to_str().unwrap()]);
+    let stderr = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    let file = std::fs::read_to_string(&path).unwrap();
+    let matches: Vec<usize> = file
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("match = '(unclosed'"))
+        .map(|(i, _)| i + 1)
+        .collect();
+    // A regex error takes several lines; each problem starts with the path.
+    let shown = format!("{}:", path.display());
+    let problems: Vec<&str> = stderr.split(&shown).skip(1).collect();
+    assert_eq!(problems.len(), 2, "{stderr}");
+    let first = format!("{}:1: rule 6 match: ", matches[0]);
+    let second = format!("{}:1: rule 7 match: ", matches[1]);
+    assert!(problems[0].starts_with(&first), "{stderr}");
+    assert!(problems[1].starts_with(&second), "{stderr}");
+    assert_eq!(&problems[0][first.len()..], &problems[1][second.len()..]);
+}
+
+#[test]
+fn a_problem_without_a_place_in_the_file_has_no_position() {
+    let path = broken("no-description.toml", |text| {
+        text.lines()
+            .filter(|l| !l.starts_with("description") && !l.starts_with("links"))
+            .map(|l| format!("{l}\n"))
+            .collect()
+    });
+    let config = config_dir("no-description-config", "");
+    let out = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        config.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "{}: warning: no description; the model chooses profiles by it\n",
+            path.display()
+        )
+    );
 }
 
 #[test]
@@ -223,10 +296,10 @@ fn a_missing_link_target_fails_inside_the_catalog_and_warns_outside() {
         "links: target profile 'payments' not found in {}",
         dir.join("profiles").display()
     );
-    assert!(
-        text(&out.stderr).contains(&format!(": {line}")),
-        "{}",
-        text(&out.stderr)
+    let (row, column) = place(&store(), "links", "profile");
+    assert_eq!(
+        text(&out.stderr),
+        format!("{}:{row}:{column}: {line}\n", inside.display())
     );
 
     let outside = urd(&[
@@ -237,7 +310,10 @@ fn a_missing_link_target_fails_inside_the_catalog_and_warns_outside() {
         store().to_str().unwrap(),
     ]);
     assert_eq!(outside.status.code(), Some(0));
-    assert!(text(&outside.stderr).contains(&format!(": warning: {line}")));
+    assert_eq!(
+        text(&outside.stderr),
+        format!("{}:{row}:{column}: warning: {line}\n", store().display())
+    );
     let strict = urd(&[
         "profile",
         "check",

@@ -613,10 +613,16 @@ This is where outside users come in, so it gets its own tooling:
   says the built-in defaults were used). Exit 0 when valid, 1 with every problem on
   its own line, 2 when a file cannot be read; `--deny-warnings` makes
   warnings fail too, for CI. A TOML error is printed as
-  `path:line:column: message`; a problem found after parsing as
-  `path: place: message`, where the place is logical (`rule 3 label`,
-  `column 'Till' value`, `check 2 from`, `example`, `key_category`) until
-  positions arrive.
+  `path:line:column: message`, and so is a problem found after parsing,
+  as `path:line:column: place: message`: the place is logical
+  (`rule 3 label`, `column 'Till' value`, `check 2 from`, `example`,
+  `key_category`), the line and column those of its key. Two rules with the
+  same mistake are two lines of the file. A problem of a key the file does
+  not write points to the nearest one it does, such as the `[[rule]]`
+  header; one of the whole profile (no `description`) or of another file
+  (`config.toml`, the source of `--source`) has no position:
+  `path: message`. A warning is printed as
+  `path:line:column: warning: message`.
   - Problems: schema with `deny_unknown_fields`, regex compilation, the
     example key against `key`, `search` and `filter_search` entries (one of
     `{ contains }`, `{ prefix }`, `{ field, equals }`; a plain field name;

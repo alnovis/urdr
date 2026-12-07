@@ -344,21 +344,21 @@ fn categories_named_on_both_names_must_agree_and_never_cover_the_read() {
             .collect()
     };
     let source = http("\"buyer.contact\" = { read = \"payment.email\" }\n");
-    assert!(
-        category_conflicts(&categories(&[("payment.email", "email")]), "logs", &source).is_empty()
-    );
+    let conflicts = |pairs: &[(&str, &str)]| -> Vec<String> {
+        category_conflicts(&categories(pairs), "logs", &source)
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    assert!(conflicts(&[("payment.email", "email")]).is_empty());
     assert_eq!(
-        category_conflicts(
-            &categories(&[("payment.email", "email"), ("buyer.contact", "phone")]),
-            "logs",
-            &source
-        ),
+        conflicts(&[("payment.email", "email"), ("buyer.contact", "phone")]),
         [
             "source logs: logical field buyer.contact is category phone, but payment.email is category email; one value takes one category"
         ]
     );
     assert_eq!(
-        category_conflicts(&categories(&[("payment", "card")]), "logs", &source),
+        conflicts(&[("payment", "card")]),
         [
             "source logs: logical field buyer.contact reads inside payment, which category card keeps whole; read the whole field or none of it"
         ]
@@ -397,6 +397,32 @@ fn a_file_source_has_no_logical_fields() {
         checked(PROFILE, file),
         [
             "source logs is a file source; field_names = \"logical\" needs the [fields] of an HTTP source"
+        ]
+    );
+}
+
+#[test]
+fn the_same_problem_in_two_rules_has_two_places() {
+    use crate::place::Positions;
+
+    let text = PROFILE.replace("k8s.pod.name", "k8s.pod.nmae")
+        + "\n[[rule]]\nmatch = \"stopped\"\nfields.pod = { field = \"k8s.pod.nmae\" }\n";
+    let found = placed_check(&Profile::from_toml(&text).unwrap(), "logs", &source(SOURCE));
+    let positions = Positions::new(&text);
+    let line = |needle: &str| text.lines().position(|l| l.contains(needle)).map(|i| i + 1);
+    let last = text.lines().count();
+    let placed: Vec<(String, Option<usize>)> = found
+        .iter()
+        .map(|p| (p.to_string(), positions.position(&p.at).map(|(l, _)| l)))
+        .collect();
+    let error = "'k8s.pod.nmae': not a logical field of source logs; with field_names = \"logical\" a path names a declared field whole, or JSON in the text under a root";
+    assert_eq!(
+        placed,
+        [
+            (format!("allow {error}"), line("allow = ")),
+            (format!("service_values {error}"), line("service_values = ")),
+            (format!("rule 1 fields.pod {error}"), line("fields.pod")),
+            (format!("rule 3 fields.pod {error}"), Some(last)),
         ]
     );
 }

@@ -11,6 +11,7 @@ pub mod http;
 pub mod logical;
 pub mod path;
 pub mod pattern;
+pub mod place;
 pub mod preset;
 pub mod profile;
 pub mod scenario;

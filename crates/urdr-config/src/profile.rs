@@ -11,6 +11,7 @@ use crate::config::TextMode;
 use crate::error::TomlError;
 use crate::path::{Part, Path};
 use crate::pattern;
+use crate::place::{Place, Problem, Step, item, keys};
 use crate::template::{self, placeholders};
 use crate::text::{self, ConfigText};
 
@@ -167,6 +168,12 @@ pub const MAX_EXPAND_VALUES: usize = 1000;
 /// A field named in a backend query: dotted names of letters, digits, `_`
 /// and `-` only, so no character of the backend's query language gets in.
 pub(crate) fn field_path(at: &str, field: &str, problems: &mut Vec<String>) {
+    if let Some(problem) = field_problem(field) {
+        problems.push(format!("{at}: {problem}"));
+    }
+}
+
+fn field_problem(field: &str) -> Option<String> {
     let plain = !field.is_empty()
         && field.split('.').all(|name| {
             !name.is_empty()
@@ -174,11 +181,8 @@ pub(crate) fn field_path(at: &str, field: &str, problems: &mut Vec<String>) {
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         });
-    if !plain {
-        problems.push(format!(
-            "{at}: field '{field}' must be dotted names of letters, digits, '_' and '-'"
-        ));
-    }
+    (!plain)
+        .then(|| format!("field '{field}' must be dotted names of letters, digits, '_' and '-'"))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -417,8 +421,8 @@ pub enum Format {
 pub enum ProfileError {
     #[error("{0}")]
     Toml(TomlError),
-    #[error("{}", .0.join("\n"))]
-    Invalid(Vec<String>),
+    #[error("{}", .0.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))]
+    Invalid(Vec<Problem>),
 }
 
 impl Profile {
@@ -433,20 +437,21 @@ impl Profile {
         }
     }
 
-    fn problems(&self) -> Vec<String> {
+    fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut defined: BTreeSet<String> = BTreeSet::from([KEY.to_string()]);
 
         let mut rooted = BTreeSet::new();
         for (i, json_root) in self.json_roots.iter().enumerate() {
             let at = format!("json_root {}", i + 1);
+            let here = |name: &str| Place::new(&at, item(&["json_root"], i, &[name]));
             if json_root.service.is_empty() {
-                problems.push(format!("{at}: service is empty"));
+                problems.push(Problem::new(here("service"), "service is empty"));
             }
             if !rooted.insert(json_root.service.as_str()) {
-                problems.push(format!(
-                    "{at}: service '{}' has a root already",
-                    json_root.service
+                problems.push(Problem::new(
+                    here("service"),
+                    format!("service '{}' has a root already", json_root.service),
                 ));
             }
             let plain = matches!(
@@ -454,28 +459,40 @@ impl Profile {
                 Ok([Part::Key { arrays: 0, .. }])
             );
             if !plain || json_root.root.contains('.') {
-                problems.push(format!(
-                    "{at}: root '{}' must be one plain name, without '.', '*' or '[]'",
-                    json_root.root
+                problems.push(Problem::new(
+                    here("root"),
+                    format!(
+                        "root '{}' must be one plain name, without '.', '*' or '[]'",
+                        json_root.root
+                    ),
                 ));
             }
         }
 
         match pattern::compile(&self.key) {
-            Ok(key) if !key.is_match(&self.example) => problems.push(format!(
-                "example: '{}' does not match key '{}'",
-                self.example, self.key
+            Ok(key) if !key.is_match(&self.example) => problems.push(Problem::new(
+                Place::new("example", keys(&["example"])),
+                format!("'{}' does not match key '{}'", self.example, self.key),
             )),
             Ok(_) => {}
-            Err(e) => problems.push(format!("key: {e}")),
+            Err(e) => problems.push(Problem::new(
+                Place::new("key", keys(&["key"])),
+                e.to_string(),
+            )),
         }
         for (i, search) in self.search.iter().enumerate() {
             if let Search::Field { field, equals } = search {
                 let at = format!("search {}", i + 1);
-                field_path(&at, field, &mut problems);
+                let here = |name: &str| Place::new(&at, item(&["search"], i, &[name]));
+                if let Some(problem) = field_problem(field) {
+                    problems.push(Problem::new(here("field"), problem));
+                }
                 if !equals.contains("{key}") {
-                    problems.push(format!(
-                        "{at}: equals '{equals}' does not use {{key}}, so it would fetch messages of other keys"
+                    problems.push(Problem::new(
+                        here("equals"),
+                        format!(
+                            "equals '{equals}' does not use {{key}}, so it would fetch messages of other keys"
+                        ),
                     ));
                 }
             }
@@ -483,21 +500,40 @@ impl Profile {
         for (group, search) in &self.row.filter_search {
             if let Search::Field { field, equals } = search {
                 let at = format!("filter_search.{group}");
-                field_path(&at, field, &mut problems);
+                let here = |name: &str| {
+                    Place::new(&at, keys(&["row", "filter_search", group.as_str(), name]))
+                };
+                if let Some(problem) = field_problem(field) {
+                    problems.push(Problem::new(here("field"), problem));
+                }
                 if !equals.contains(&format!("{{{group}}}")) {
-                    problems.push(format!("{at}: equals '{equals}' does not use {{{group}}}"));
+                    problems.push(Problem::new(
+                        here("equals"),
+                        format!("equals '{equals}' does not use {{{group}}}"),
+                    ));
                 }
             }
         }
         if let Some(expand) = &self.expand {
-            field_path("expand", &expand.field, &mut problems);
+            if let Some(problem) = field_problem(&expand.field) {
+                problems.push(Problem::new(
+                    Place::new("expand", keys(&["expand", "field"])),
+                    problem,
+                ));
+            }
             if let Err(e) = pattern::compile(&expand.pattern) {
-                problems.push(format!("expand match: {e}"));
+                problems.push(Problem::new(
+                    Place::new("expand match", keys(&["expand", "match"])),
+                    e.to_string(),
+                ));
             }
             if !(1..=MAX_EXPAND_VALUES).contains(&expand.max_values) {
-                problems.push(format!(
-                    "expand max_values: {} is not between 1 and {MAX_EXPAND_VALUES}",
-                    expand.max_values
+                problems.push(Problem::new(
+                    Place::new("expand max_values", keys(&["expand", "max_values"])),
+                    format!(
+                        "{} is not between 1 and {MAX_EXPAND_VALUES}",
+                        expand.max_values
+                    ),
                 ));
             }
         }
@@ -505,27 +541,38 @@ impl Profile {
             let pattern = entity
                 .pattern
                 .replace("{key}", &regex::escape(&self.example));
-            names_of(&pattern, "entity.pattern", &mut defined, &mut problems);
+            names_of(
+                &pattern,
+                Place::new("entity.pattern", keys(&["entity", "pattern"])),
+                &mut defined,
+                &mut problems,
+            );
             if let Some(boundary) = &entity.boundary
                 && let Err(e) = pattern::compile(boundary)
             {
-                problems.push(format!("entity.boundary: {e}"));
+                problems.push(Problem::new(
+                    Place::new("entity.boundary", keys(&["entity", "boundary"])),
+                    e.to_string(),
+                ));
             }
         }
         for (i, rule) in self.rules.iter().enumerate() {
             let at = format!("rule {}", i + 1);
+            let here = |label: String, names: &[&str]| Place::new(label, item(&["rule"], i, names));
             if rule.bind == Some(Bind::Expand) && self.expand.is_none() {
-                problems.push(format!(
-                    "{at}: bind = \"expand\" needs expand in the profile"
+                problems.push(Problem::new(
+                    here(at.clone(), &["bind"]),
+                    "bind = \"expand\" needs expand in the profile",
                 ));
             }
             names_of(
                 &rule.pattern,
-                &format!("{at} match"),
+                here(format!("{at} match"), &["match"]),
                 &mut defined,
                 &mut problems,
             );
             for (name, field) in &rule.fields {
+                let field_at = || here(format!("{at} fields.{name}"), &["fields", name.as_str()]);
                 let regex = match field {
                     FieldValue::Regex(text) => Some(text),
                     FieldValue::Path(path) => {
@@ -535,8 +582,9 @@ impl Profile {
                             .iter()
                             .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
                         if !plain {
-                            problems.push(format!(
-                                "{at} fields.{name}: a field path names one value: no '*' or '[]'"
+                            problems.push(Problem::new(
+                                field_at(),
+                                "a field path names one value: no '*' or '[]'",
                             ));
                         }
                         path.pattern.as_ref()
@@ -544,11 +592,10 @@ impl Profile {
                 };
                 if let Some(text) = regex {
                     match pattern::compile(text) {
-                        Ok(regex) if regex.captures_len() != 2 => problems.push(format!(
-                            "{at} fields.{name}: needs exactly one capture group"
-                        )),
+                        Ok(regex) if regex.captures_len() != 2 => problems
+                            .push(Problem::new(field_at(), "needs exactly one capture group")),
                         Ok(_) => {}
-                        Err(e) => problems.push(format!("{at} fields.{name}: {e}")),
+                        Err(e) => problems.push(Problem::new(field_at(), e.to_string())),
                     }
                 }
                 defined.insert(name.clone());
@@ -559,8 +606,9 @@ impl Profile {
                     Ok([Part::Key { arrays: 0, .. }])
                 );
                 if !plain || root.contains('.') {
-                    problems.push(format!(
-                        "{at} root: '{root}' must be one plain name, without '.', '*' or '[]'"
+                    problems.push(Problem::new(
+                        here(format!("{at} root"), &["root"]),
+                        format!("'{root}' must be one plain name, without '.', '*' or '[]'"),
                     ));
                 }
             }
@@ -569,14 +617,21 @@ impl Profile {
                     .map(|r| r.capture_names().flatten().any(|n| n == each.group))
                     .unwrap_or(true);
                 if !in_match {
-                    problems.push(format!(
-                        "{at} each.group '{}' is not a group of its match",
-                        each.group
+                    // The message names its place itself, without a colon.
+                    problems.push(Problem::new(
+                        Place {
+                            label: None,
+                            path: item(&["rule"], i, &["each", "group"]),
+                        },
+                        format!(
+                            "{at} each.group '{}' is not a group of its match",
+                            each.group
+                        ),
                     ));
                 }
                 names_of(
                     &each.pattern,
-                    &format!("{at} each.match"),
+                    here(format!("{at} each.match"), &["each", "match"]),
                     &mut defined,
                     &mut problems,
                 );
@@ -588,37 +643,48 @@ impl Profile {
                 continue;
             }
             if !defined.contains(&group) {
-                problems.push(format!(
-                    "{place}: group '{group}' is not defined by any pattern"
+                problems.push(Problem::new(
+                    place,
+                    format!("group '{group}' is not defined by any pattern"),
                 ));
             } else if !self.types.contains_key(&group) {
-                problems.push(format!(
-                    "{place}: group '{group}' reaches output without a type in [types] \
-                     (int, decimal, text or {{ category = ... }})"
+                problems.push(Problem::new(
+                    place,
+                    format!(
+                        "group '{group}' reaches output without a type in [types] \
+                         (int, decimal, text or {{ category = ... }})"
+                    ),
                 ));
             }
         }
 
         // A filter value comes from the caller and may go into a query: only
         // numbers are taken until a filter has its own regex.
-        for group in &self.row.filters {
+        for (k, group) in self.row.filters.iter().enumerate() {
+            let here = || Place::new("row.filters", item(&["row", "filters"], k, &[]));
             if !defined.contains(group.as_str()) {
-                problems.push(format!(
-                    "row.filters: group '{group}' is not defined by any pattern"
+                problems.push(Problem::new(
+                    here(),
+                    format!("group '{group}' is not defined by any pattern"),
                 ));
             } else if !matches!(
                 self.types.get(group.as_str()),
                 Some(GroupType::Simple(SimpleType::Int | SimpleType::Decimal))
             ) {
-                problems.push(format!(
-                    "row.filters: group '{group}' needs type int or decimal in [types]"
+                problems.push(Problem::new(
+                    here(),
+                    format!("group '{group}' needs type int or decimal in [types]"),
                 ));
             }
         }
         for group in self.row.filter_search.keys() {
             if !self.row.filters.iter().any(|f| f.as_str() == group) {
-                problems.push(format!(
-                    "row.filter_search.{group}: '{group}' is not in row.filters"
+                problems.push(Problem::new(
+                    Place::new(
+                        format!("row.filter_search.{group}"),
+                        keys(&["row", "filter_search", group.as_str()]),
+                    ),
+                    format!("'{group}' is not in row.filters"),
                 ));
             }
         }
@@ -629,32 +695,38 @@ impl Profile {
             .flat_map(|r| [r.stage.as_deref(), r.service.as_deref()])
             .flatten()
             .collect();
-        let mut stage_names: Vec<(String, &str)> = self
+        let mut stage_names: Vec<(Place, &str)> = self
             .stages
             .iter()
-            .map(|s| ("stages".to_string(), s.as_str()))
+            .enumerate()
+            .map(|(k, s)| (Place::new("stages", item(&["stages"], k, &[])), s.as_str()))
             .collect();
         for (i, check) in self.checks.iter().enumerate() {
             if let Check::Missing { from, to, .. } | Check::Latency { from, to, .. } = check {
                 let at = format!("check {}", i + 1);
-                stage_names.push((at.clone(), from.as_str()));
-                stage_names.push((at, to.as_str()));
+                stage_names.push((
+                    Place::new(&at, item(&["check"], i, &["from"])),
+                    from.as_str(),
+                ));
+                stage_names.push((Place::new(at, item(&["check"], i, &["to"])), to.as_str()));
             }
         }
         for (place, stage) in stage_names {
             if !known.contains(stage) {
-                problems.push(format!(
-                    "{place}: stage '{stage}' is neither the stage nor the service of any rule"
+                problems.push(Problem::new(
+                    place,
+                    format!("stage '{stage}' is neither the stage nor the service of any rule"),
                 ));
             }
         }
         // Values come from what output shows, and a key a `*` takes comes
         // out as a token: a path must be one that output prints by name.
-        for text in &self.service_values {
+        for (k, text) in self.service_values.iter().enumerate() {
+            let here = || Place::new("service_values", item(&["service_values"], k, &[]));
             let path = match Path::parse(text) {
                 Ok(path) => path,
                 Err(e) => {
-                    problems.push(format!("service_values: {e}"));
+                    problems.push(Problem::new(here(), e.to_string()));
                     continue;
                 }
             };
@@ -663,8 +735,9 @@ impl Profile {
                 .iter()
                 .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
             if !literal {
-                problems.push(format!(
-                    "service_values: '{path}' names one value: no '*' or '[]'"
+                problems.push(Problem::new(
+                    here(),
+                    format!("'{path}' names one value: no '*' or '[]'"),
                 ));
             } else if !self
                 .allow
@@ -672,23 +745,27 @@ impl Profile {
                 .chain(self.categories.keys())
                 .any(|p| *p == path)
             {
-                problems.push(format!(
-                    "service_values: '{path}' is not written as it is in allow or [categories]; \
-                     output would never show it by this name"
+                problems.push(Problem::new(
+                    here(),
+                    format!(
+                        "'{path}' is not written as it is in allow or [categories]; \
+                         output would never show it by this name"
+                    ),
                 ));
             }
         }
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
-                problems.push(format!("{place}: {problem}"));
+                problems.push(Problem::new(place, problem));
             }
         }
         // Read at the start of every analysis, once per profile.
         if let Some(description) = &self.description
             && (description.contains('\n') || description.chars().count() > MAX_DESCRIPTION)
         {
-            problems.push(format!(
-                "description: one line of at most {MAX_DESCRIPTION} characters"
+            problems.push(Problem::new(
+                Place::new("description", keys(&["description"])),
+                format!("one line of at most {MAX_DESCRIPTION} characters"),
             ));
         }
         problems
@@ -703,33 +780,44 @@ impl Profile {
     }
 
     /// The strings of the profile that output prints as written.
-    fn printed(&self) -> Vec<(String, &str)> {
-        let mut printed: Vec<(String, &str)> = self
+    fn printed(&self) -> Vec<(Place, &str)> {
+        let mut printed: Vec<(Place, &str)> = self
             .stages
             .iter()
-            .map(|s| ("stages".to_string(), s.as_str()))
+            .enumerate()
+            .map(|(k, s)| (Place::new("stages", item(&["stages"], k, &[])), s.as_str()))
             .collect();
-        printed.push(("key".to_string(), self.key.as_str()));
-        printed.extend(
-            self.service_values
-                .iter()
-                .map(|p| ("service_values".to_string(), p.as_str())),
-        );
+        printed.push((Place::new("key", keys(&["key"])), self.key.as_str()));
+        printed.extend(self.service_values.iter().enumerate().map(|(k, p)| {
+            (
+                Place::new("service_values", item(&["service_values"], k, &[])),
+                p.as_str(),
+            )
+        }));
         if let Some(description) = &self.description {
-            printed.push(("description".to_string(), description.as_str()));
+            printed.push((
+                Place::new("description", keys(&["description"])),
+                description.as_str(),
+            ));
         }
         // A filter's search is named in the header of a narrowed fetch.
         for (group, search) in &self.row.filter_search {
             let at = format!("row.filter_search.{group}");
+            let here =
+                |name: &str| Place::new(&at, keys(&["row", "filter_search", group.as_str(), name]));
             match search {
-                Search::Contains(text) | Search::Prefix(text) => printed.push((at, text)),
+                Search::Contains(text) => printed.push((here("contains"), text)),
+                Search::Prefix(text) => printed.push((here("prefix"), text)),
                 Search::Field { field, equals } => {
-                    printed.push((at.clone(), field.as_str()));
-                    printed.push((at, equals.as_str()));
+                    printed.push((here("field"), field.as_str()));
+                    printed.push((here("equals"), equals.as_str()));
                 }
             }
         }
-        printed.push(("example".to_string(), self.example.as_str()));
+        printed.push((
+            Place::new("example", keys(&["example"])),
+            self.example.as_str(),
+        ));
         for (i, rule) in self.rules.iter().enumerate() {
             let at = format!("rule {}", i + 1);
             let fields = [
@@ -740,45 +828,58 @@ impl Profile {
             ];
             for (name, value) in fields {
                 if let Some(value) = value {
-                    printed.push((format!("{at} {name}"), value));
+                    printed.push((
+                        Place::new(format!("{at} {name}"), item(&["rule"], i, &[name])),
+                        value,
+                    ));
                 }
             }
         }
         for (i, check) in self.checks.iter().enumerate() {
             let at = format!("check {}", i + 1);
+            let here =
+                |name: &str| Place::new(format!("{at} {name}"), item(&["check"], i, &[name]));
             match check {
                 Check::Duplicate { compare, .. } => {
-                    printed.extend(
-                        compare
-                            .iter()
-                            .map(|c| (format!("{at} compare"), c.as_str())),
-                    );
+                    printed.extend(compare.iter().enumerate().map(|(c, text)| {
+                        let mut place = here("compare");
+                        place.path.push(Step::Index(c));
+                        (place, text.as_str())
+                    }));
                 }
                 Check::Category { category, .. } => {
-                    printed.push((format!("{at} category"), category.as_str()));
+                    printed.push((here("category"), category.as_str()));
                 }
                 Check::Missing { from, to, .. } | Check::Latency { from, to, .. } => {
-                    printed.push((format!("{at} from"), from.as_str()));
-                    printed.push((format!("{at} to"), to.as_str()));
+                    printed.push((here("from"), from.as_str()));
+                    printed.push((here("to"), to.as_str()));
                 }
                 Check::Gaps { .. } => {}
             }
             if let Some(title) = check.title() {
-                printed.push((format!("{at} title"), title.as_str()));
+                printed.push((here("title"), title.as_str()));
             }
         }
-        for link in &self.links {
-            printed.push(("links".to_string(), link.profile.as_str()));
+        for (k, link) in self.links.iter().enumerate() {
+            printed.push((
+                Place::new("links", item(&["links"], k, &["profile"])),
+                link.profile.as_str(),
+            ));
         }
-        for column in &self.columns {
+        for (j, column) in self.columns.iter().enumerate() {
             let at = format!("column '{}'", column.title);
-            printed.push((format!("{at} title"), column.title.as_str()));
-            printed.push((format!("{at} value"), column.value.as_str()));
+            let here = |label: &str, names: &[&str]| {
+                Place::new(format!("{at} {label}"), item(&["column"], j, names))
+            };
+            printed.push((here("title", &["title"]), column.title.as_str()));
+            printed.push((here("value", &["value"]), column.value.as_str()));
             if let Some(default) = &column.default {
-                printed.push((format!("{at} default"), default.as_str()));
+                printed.push((here("default", &["default"]), default.as_str()));
             }
             if let Some(Format::Enum(labels)) = &column.format {
-                printed.extend(labels.values().map(|l| (format!("{at} enum"), l.as_str())));
+                printed.extend(labels.iter().map(|(name, l)| {
+                    (here("enum", &["format", "enum", name.as_str()]), l.as_str())
+                }));
             }
         }
         printed
@@ -786,18 +887,30 @@ impl Profile {
 
     /// Groups whose values reach output: label and column templates and the
     /// values checks print (profiles.md, "Group values in output").
-    fn groups_in_output(&self) -> Vec<(String, String)> {
+    fn groups_in_output(&self) -> Vec<(Place, String)> {
         let mut found = Vec::new();
         for (i, rule) in self.rules.iter().enumerate() {
             if let Some(label) = &rule.label {
                 for name in placeholders(label) {
-                    found.push((format!("rule {} label", i + 1), name.to_string()));
+                    found.push((
+                        Place::new(
+                            format!("rule {} label", i + 1),
+                            item(&["rule"], i, &["label"]),
+                        ),
+                        name.to_string(),
+                    ));
                 }
             }
         }
-        for column in &self.columns {
+        for (j, column) in self.columns.iter().enumerate() {
             for name in placeholders(&column.value) {
-                found.push((format!("column '{}'", column.title), name.to_string()));
+                found.push((
+                    Place::new(
+                        format!("column '{}'", column.title),
+                        item(&["column"], j, &["value"]),
+                    ),
+                    name.to_string(),
+                ));
             }
         }
         for (i, check) in self.checks.iter().enumerate() {
@@ -811,9 +924,15 @@ impl Profile {
                 } => (value, group_by),
                 _ => continue,
             };
-            found.push((at.clone(), value.clone()));
+            found.push((
+                Place::new(&at, item(&["check"], i, &["value"])),
+                value.clone(),
+            ));
             if let Some(group) = group_by {
-                found.push((at, group.clone()));
+                found.push((
+                    Place::new(at, item(&["check"], i, &["group_by"])),
+                    group.clone(),
+                ));
             }
         }
         found
@@ -823,13 +942,13 @@ impl Profile {
 /// Compiles `pattern` and adds its named groups to `defined`.
 fn names_of(
     pattern: &str,
-    place: &str,
+    place: Place,
     defined: &mut BTreeSet<String>,
-    problems: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
 ) {
     match pattern::compile(pattern) {
         Ok(regex) => defined.extend(regex.capture_names().flatten().map(str::to_string)),
-        Err(e) => problems.push(format!("{place}: {e}")),
+        Err(e) => problems.push(Problem::new(place, e.to_string())),
     }
 }
 
@@ -849,7 +968,9 @@ mod tests {
     fn problems(text: &str) -> Vec<String> {
         match Profile::from_toml(text) {
             Ok(_) => Vec::new(),
-            Err(ProfileError::Invalid(problems)) => problems,
+            Err(ProfileError::Invalid(problems)) => {
+                problems.iter().map(ToString::to_string).collect()
+            }
             Err(e) => vec![e.to_string()],
         }
     }
@@ -1219,6 +1340,40 @@ root = "items[]"
                 "json_root 2: root 'a.b' must be one plain name, without '.', '*' or '[]'",
                 "json_root 3: service is empty",
                 "json_root 3: root 'items[]' must be one plain name, without '.', '*' or '[]'",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_same_problem_in_two_rules_has_two_places() {
+        use crate::place::{Positions, key};
+
+        let rule = "\n[[rule]]\nservice = \"order-api\"\nmatch = '(unclosed'\nbind = \"expand\"\n";
+        let text = format!("{}{rule}{rule}", store_profile());
+        let Err(ProfileError::Invalid(found)) = Profile::from_toml(&text) else {
+            panic!("problems expected");
+        };
+        let positions = Positions::new(&text);
+        let line = |n: usize| text.lines().count() - n + 1;
+        let placed: Vec<(String, Option<(usize, usize)>)> = found
+            .iter()
+            .filter(|p| p.at.path.first() == Some(&key("rule")))
+            .map(|p| (p.to_string(), positions.position(&p.at)))
+            .collect();
+        let error = &placed[1].0["rule 6 match: ".len()..];
+        assert_eq!(
+            placed,
+            [
+                (
+                    "rule 6: bind = \"expand\" needs expand in the profile".to_string(),
+                    Some((line(6), 1))
+                ),
+                (format!("rule 6 match: {error}"), Some((line(7), 1))),
+                (
+                    "rule 7: bind = \"expand\" needs expand in the profile".to_string(),
+                    Some((line(1), 1))
+                ),
+                (format!("rule 7 match: {error}"), Some((line(2), 1))),
             ]
         );
     }

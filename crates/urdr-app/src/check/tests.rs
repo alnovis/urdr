@@ -262,3 +262,48 @@ fn config_and_profile_together() {
         ]
     );
 }
+
+#[test]
+fn a_problem_of_the_profile_has_its_place_and_one_of_the_config_none() {
+    use urdr_config::place::Positions;
+
+    let config = Config::from_toml("disable = [\"iban\"]").unwrap();
+    let text = format!(
+        "key = '^\\+49 [0-9 ]+$'\nexample = \"+49 30 1234567\"\nkey_category = \"nosuch\"\n\
+         [categories]\n\"buyer.name\" = \"name\"\n{RULES}"
+    );
+    let placed = placed_check(&config, &Profile::from_toml(&text).unwrap());
+    let positions = Positions::new(&text);
+    let lines = |found: &[Problem]| -> Vec<(String, Option<usize>)> {
+        found
+            .iter()
+            .map(|p| (p.to_string(), positions.position(&p.at).map(|(l, _)| l)))
+            .collect()
+    };
+    assert_eq!(
+        lines(&placed.problems),
+        [
+            (
+                "categories: 'buyer.name': category 'name' is not declared".to_string(),
+                Some(5)
+            ),
+            (
+                "key_category: category 'nosuch' is not declared".to_string(),
+                Some(3)
+            ),
+        ]
+    );
+    assert_eq!(
+        lines(&placed.warnings),
+        [
+            (
+                "categories turned off in config.toml: iban".to_string(),
+                None
+            ),
+            (
+                "no description; the model chooses profiles by it".to_string(),
+                None
+            ),
+        ]
+    );
+}

@@ -14,16 +14,21 @@ pub struct TomlError {
 impl TomlError {
     /// The 1-based line and column of the error in `text`.
     pub fn position(&self, text: &str) -> Option<(usize, usize)> {
-        let start = self.span.as_ref()?.start.min(text.len());
-        let before = text.get(..start)?;
-        let line = before.matches('\n').count() + 1;
-        let column = before
-            .rsplit('\n')
-            .next()
-            .map_or(0, |last| last.chars().count())
-            + 1;
-        Some((line, column))
+        line_column(text, self.span.as_ref()?.start)
     }
+}
+
+/// The 1-based line and column of byte `offset` in `text`, counting
+/// characters, not bytes, within the line.
+pub fn line_column(text: &str, offset: usize) -> Option<(usize, usize)> {
+    let before = text.get(..offset.min(text.len()))?;
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    Some((line, column))
 }
 
 impl From<toml::de::Error> for TomlError {

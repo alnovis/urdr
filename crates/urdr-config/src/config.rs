@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer};
 use crate::error::TomlError;
 use crate::path::Path;
 use crate::pattern;
+use crate::place::{Place, Problem, keys};
 use crate::profile::Profile;
 
 /// Categories with a detector built into urdr.
@@ -229,16 +230,33 @@ impl Config {
     /// The categories of fields for `profile`: the config's and the
     /// profile's together. A profile can add a category, not change one.
     pub fn categories_for(&self, profile: &Profile) -> Result<BTreeMap<Path, String>, Vec<String>> {
+        self.placed_categories_for(profile)
+            .map_err(|found| found.iter().map(ToString::to_string).collect())
+    }
+
+    /// [`Self::categories_for`] with the place of each problem in the
+    /// profile.
+    pub fn placed_categories_for(
+        &self,
+        profile: &Profile,
+    ) -> Result<BTreeMap<Path, String>, Vec<Problem>> {
         let mut merged = self.categories.clone();
         let mut problems = Vec::new();
         for (path, category) in &profile.categories {
+            let here = keys(&["categories", path.as_str()]);
             if let Some(problem) = self.unknown(category) {
-                problems.push(format!("categories: '{path}': {problem}"));
+                problems.push(Problem::new(
+                    Place::new(format!("categories: '{path}'"), here),
+                    problem,
+                ));
                 continue;
             }
             match merged.get(path) {
-                Some(theirs) if theirs != category => problems.push(format!(
-                    "categories: '{path}' is '{theirs}' in config.toml and '{category}' in the profile; a profile can add a category, not change one"
+                Some(theirs) if theirs != category => problems.push(Problem::new(
+                    Place::new("categories", here),
+                    format!(
+                        "'{path}' is '{theirs}' in config.toml and '{category}' in the profile; a profile can add a category, not change one"
+                    ),
                 )),
                 _ => {
                     merged.insert(path.clone(), category.clone());

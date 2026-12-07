@@ -22,6 +22,7 @@ use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_tim
 use urdr_config::catalog::Catalog;
 use urdr_config::config::{Config, ConfigError};
 use urdr_config::error::TomlError;
+use urdr_config::place::{Place, Positions, Problem, item};
 use urdr_config::profile::{Profile, ProfileError};
 
 #[derive(Parser)]
@@ -855,8 +856,17 @@ fn load_config(
     }
 }
 
+/// A problem `urd profile check` prints: a line about another file, as it
+/// prints, or a problem of the profile with its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Found {
+    Line(String),
+    Profile(Problem),
+}
+
 /// 0 when valid, 1 with every problem on its own line (and on warnings
-/// with `--deny-warnings`), 2 when a file cannot be read.
+/// with `--deny-warnings`), 2 when a file cannot be read. A problem of the
+/// profile starts with `path:line:column:` when the file has its place.
 fn profile_check(
     dir: Option<&Path>,
     file: &Path,
@@ -871,25 +881,30 @@ fn profile_check(
             return ExitCode::from(2);
         }
     };
-    let mut problems = Vec::new();
-    let mut warnings = Vec::new();
-    let config = match load_config(dir, &mut problems) {
+    let mut problems: Vec<Found> = Vec::new();
+    let mut warnings: Vec<Problem> = Vec::new();
+    let mut lines = Vec::new();
+    let config = load_config(dir, &mut lines);
+    problems.extend(lines.into_iter().map(Found::Line));
+    let config = match config {
         Ok(config) => config,
         Err(code) => return code,
     };
     let profile = match Profile::from_toml(&text) {
         Ok(profile) => Some(profile),
         Err(ProfileError::Toml(error)) => {
-            problems.push(toml_line(file, &text, &error));
+            problems.push(Found::Line(toml_line(file, &text, &error)));
             None
         }
         Err(ProfileError::Invalid(found)) => {
-            problems.extend(found.into_iter().map(|p| format!("{shown}: {p}")));
+            problems.extend(found.into_iter().map(Found::Profile));
             None
         }
     };
     if let Some(profile) = &profile {
-        link_targets(dir, file, profile, &mut problems, &mut warnings);
+        let mut linked = Vec::new();
+        link_targets(dir, file, profile, &mut linked, &mut warnings);
+        problems.extend(linked.into_iter().map(Found::Profile));
     }
     if let (Some(profile), Some(source)) = (&profile, source) {
         let dir = match config_dir(dir) {
@@ -897,47 +912,57 @@ fn profile_check(
             Err(code) => return code,
         };
         match Catalog::load_sources(&dir, &urdr_app::presets()) {
-            Err(found) => problems.extend(found),
+            Err(found) => problems.extend(found.into_iter().map(Found::Line)),
             Ok(catalog) => match catalog.sources.get(source) {
                 None => {
                     let known: Vec<&str> = catalog.sources.keys().map(|k| k.as_str()).collect();
-                    problems.push(format!(
+                    problems.push(Found::Line(format!(
                         "--source: unknown source {source}; sources: {}",
                         known.join(", ")
-                    ));
+                    )));
                 }
                 Some(found) => {
                     // What timeline and the data probe refuse the pair on;
                     // the rest is checked on every record.
                     let paired = match &config {
-                        Some(config) => urdr_config::logical::pair(config, profile, source, found),
-                        None => urdr_config::logical::check(profile, source, found),
+                        Some(config) => {
+                            urdr_config::logical::placed_pair(config, profile, source, found)
+                        }
+                        None => urdr_config::logical::placed_check(profile, source, found),
                     };
-                    problems.extend(paired.into_iter().map(|p| format!("{shown}: {p}")));
+                    problems.extend(paired.into_iter().map(Found::Profile));
                 }
             },
         }
     }
     if let (Some(config), Some(profile)) = (&config, &profile) {
-        let checked = check::check(config, profile);
-        problems.extend(
-            checked
-                .problems
-                .into_iter()
-                .map(|p| format!("{shown}: {p}")),
-        );
-        warnings.extend(
-            checked
-                .warnings
-                .into_iter()
-                .map(|w| format!("{shown}: warning: {w}")),
-        );
+        let checked = check::placed_check(config, profile);
+        problems.extend(checked.problems.into_iter().map(Found::Profile));
+        warnings.extend(checked.warnings);
     }
-    // The pair and the profile's own check both find a wrong category.
-    let mut seen = std::collections::BTreeSet::new();
-    problems.retain(|p| seen.insert(p.clone()));
-    for line in problems.iter().chain(&warnings) {
-        eprintln!("{line}");
+    // The pair and the profile's own check both find a wrong category: the
+    // same place and text, kept once. The same text at two places stays.
+    let mut seen: Vec<Found> = Vec::new();
+    problems.retain(|p| {
+        let new = !seen.contains(p);
+        if new {
+            seen.push(p.clone());
+        }
+        new
+    });
+    let positions = Positions::new(&text);
+    let placed = |problem: &Problem, kind: &str| match positions.position(&problem.at) {
+        Some((line, column)) => format!("{shown}:{line}:{column}: {kind}{problem}"),
+        None => format!("{shown}: {kind}{problem}"),
+    };
+    for found in &problems {
+        match found {
+            Found::Line(line) => eprintln!("{line}"),
+            Found::Profile(problem) => eprintln!("{}", placed(problem, "")),
+        }
+    }
+    for warning in &warnings {
+        eprintln!("{}", placed(warning, "warning: "));
     }
     if !problems.is_empty() || (deny_warnings && !warnings.is_empty()) {
         return ExitCode::FAILURE;
@@ -953,8 +978,8 @@ fn link_targets(
     explicit: Option<&Path>,
     file: &Path,
     profile: &Profile,
-    problems: &mut Vec<String>,
-    warnings: &mut Vec<String>,
+    problems: &mut Vec<Problem>,
+    warnings: &mut Vec<Problem>,
 ) {
     let Some(profiles) = config_dir(explicit).ok().map(|dir| dir.join("profiles")) else {
         return;
@@ -975,20 +1000,22 @@ fn link_targets(
         .and_then(|f| f.parent().map(Path::to_path_buf))
         .zip(profiles.canonicalize().ok())
         .is_some_and(|(parent, dir)| parent == dir);
-    let shown = file.display();
-    for link in &profile.links {
+    for (k, link) in profile.links.iter().enumerate() {
         if names.iter().any(|n| n == link.profile.as_str()) {
             continue;
         }
-        let line = format!(
-            "target profile '{}' not found in {}",
-            link.profile,
-            profiles.display()
+        let problem = Problem::new(
+            Place::new("links", item(&["links"], k, &["profile"])),
+            format!(
+                "target profile '{}' not found in {}",
+                link.profile,
+                profiles.display()
+            ),
         );
         if inside {
-            problems.push(format!("{shown}: links: {line}"));
+            problems.push(problem);
         } else {
-            warnings.push(format!("{shown}: warning: links: {line}"));
+            warnings.push(problem);
         }
     }
 }
