@@ -32,6 +32,11 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   `--source`, a missing `description`) has no position. See
   docs/profiles.md, "Tools for profile authors".
 
+### Fixed
+
+- serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650): JSON from a
+  log backend is untrusted input, and parsing it could overflow the stack.
+
 ## [0.3.2] - 2026-12-05
 
 ### Changed
