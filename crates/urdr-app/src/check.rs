@@ -54,6 +54,14 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
     if let Err(problems) = config.placed_categories_for(profile) {
         checked.problems.extend(problems);
     }
+    checked.problems.extend(config.correlate_problems(profile));
+    if profile.expand.is_some() && !profile.rules.iter().any(|r| r.bind == Some(Bind::Expand)) {
+        checked.warnings.push(Problem::new(
+            at("expand", "expand"),
+            "no rule has bind = \"expand\", so no event is bound by an expanded value; \
+             the expansion's messages still show in cards and services",
+        ));
+    }
     let detectors = match Detectors::new(config) {
         Ok(detectors) => detectors,
         Err(problem) => {

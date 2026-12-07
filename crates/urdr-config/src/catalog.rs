@@ -87,6 +87,13 @@ impl Catalog {
             };
             match Profile::from_toml(text) {
                 Ok(profile) => {
+                    problems.extend(
+                        catalog
+                            .config
+                            .correlate_problems(&profile)
+                            .into_iter()
+                            .map(|p| format!("profile {key}: {p}")),
+                    );
                     catalog.profiles.insert(name, profile);
                 }
                 Err(ProfileError::Toml(e)) => problems.push(format!("profile {key}: {e}")),
@@ -261,5 +268,19 @@ mod tests {
         assert!(problems[1].starts_with("source 'App': a name is"));
         assert!(problems[2].starts_with("profile 'Bad': a name is"));
         assert!(problems[3].starts_with("profile broken: "));
+    }
+
+    #[test]
+    fn correlate_names_a_category_the_config_gives() {
+        let profile = format!("correlate = [\"email\", \"iban\", \"nosuch\", \"till\"]\n{PROFILE}");
+        let config = "disable = [\"iban\"]\n\n[[category]]\nname = \"till\"\nregex = 'T[0-9]{3}'\n";
+        let problems = Catalog::from_texts(config, SOURCES, &[("orders", &profile)]).unwrap_err();
+        assert_eq!(
+            problems,
+            [
+                "profile orders: correlate: built-in category 'iban' is turned off in config.toml",
+                "profile orders: correlate: category 'nosuch' is not declared",
+            ]
+        );
     }
 }

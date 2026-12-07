@@ -656,6 +656,7 @@ impl Profile {
                 );
             }
         }
+        self.silent(&defined, &mut problems);
 
         for (place, group) in self.groups_in_output() {
             if group == KEY {
@@ -788,6 +789,130 @@ impl Profile {
             ));
         }
         problems
+    }
+
+    /// What would silently do nothing: an event half declared, settings of
+    /// an event the rule never makes, an origin rule under `mention`, a
+    /// group no pattern fills where it is needed, a tag no event carries.
+    fn silent(&self, defined: &BTreeSet<String>, problems: &mut Vec<Problem>) {
+        let mut tags = BTreeSet::new();
+        for (i, rule) in self.rules.iter().enumerate() {
+            let at = format!("rule {}", i + 1);
+            let here = |name: &str| Place::new(format!("{at} {name}"), item(&["rule"], i, &[name]));
+            let event = match (rule.bind, rule.outcome) {
+                (Some(_), Some(_)) => true,
+                (Some(_), None) => {
+                    problems.push(Problem::new(
+                        here("bind"),
+                        "no event without outcome; give both or neither",
+                    ));
+                    false
+                }
+                (None, Some(_)) => {
+                    problems.push(Problem::new(
+                        here("outcome"),
+                        "no event without bind; give both or neither",
+                    ));
+                    false
+                }
+                (None, None) => false,
+            };
+            if rule.role == Some(Role::Origin) && self.row.create != Create::Origin {
+                problems.push(Problem::new(
+                    here("role"),
+                    "\"origin\" makes no row: [row] create is \"mention\"",
+                ));
+            }
+            if event {
+                tags.extend(rule.tag.as_ref().map(|t| t.as_str().to_string()));
+                continue;
+            }
+            let unused = [
+                ("label", rule.label.is_some()),
+                ("tag", rule.tag.is_some()),
+                ("each", rule.each.is_some()),
+            ];
+            for (name, set) in unused {
+                if set {
+                    problems.push(Problem::new(
+                        here(name),
+                        "belongs to an event, and the rule makes none: it needs bind and outcome",
+                    ));
+                }
+            }
+        }
+
+        // What a row holds when it is made: the groups of the origin rules
+        // or of the entity; `each` adds groups to events only, later.
+        let entity: BTreeSet<String> = self
+            .entity
+            .as_ref()
+            .map(|e| groups(&e.pattern.replace("{key}", &regex::escape(&self.example))))
+            .unwrap_or_default();
+        let created: BTreeSet<String> = match self.row.create {
+            Create::Origin => self
+                .rules
+                .iter()
+                .filter(|r| r.role == Some(Role::Origin))
+                .flat_map(|r| {
+                    groups(&r.pattern)
+                        .into_iter()
+                        .chain(r.fields.keys().cloned())
+                })
+                .collect(),
+            Create::Mention => entity.clone(),
+        };
+        let lists: [(&str, &Vec<String>, &BTreeSet<String>, &str); 3] = [
+            (
+                "required",
+                &self.row.required,
+                &created,
+                "is not set when a row is made, so no row could be",
+            ),
+            (
+                "identity",
+                &self.row.identity,
+                defined,
+                "is not defined by any pattern",
+            ),
+            (
+                "backfill",
+                &self.row.backfill,
+                &entity,
+                "is not a group of the [entity] pattern, where backfill takes it",
+            ),
+        ];
+        for (name, list, known, why) in lists {
+            for (k, group) in list.iter().enumerate() {
+                if !known.contains(group) {
+                    problems.push(Problem::new(
+                        Place::new(format!("row.{name}"), item(&["row", name], k, &[])),
+                        format!("group '{group}' {why}"),
+                    ));
+                }
+            }
+        }
+        for (k, link) in self.links.iter().enumerate() {
+            if !defined.contains(&link.group) {
+                problems.push(Problem::new(
+                    Place::new("links", item(&["links"], k, &["group"])),
+                    format!("group '{}' is not defined by any pattern", link.group),
+                ));
+            }
+        }
+        for (i, check) in self.checks.iter().enumerate() {
+            if let Check::Tag { tag, .. } = check
+                && !tags.contains(tag.as_str())
+            {
+                problems.push(Problem::new(
+                    Place::new(
+                        format!("check {} tag", i + 1),
+                        item(&["check"], i, &["tag"]),
+                    ),
+                    format!("no rule with bind and outcome has tag '{tag}'"),
+                ));
+            }
+        }
     }
 
     /// The paths of `service_values`, in their order; checked at load.
@@ -969,6 +1094,20 @@ fn names_of(
         Ok(regex) => defined.extend(regex.capture_names().flatten().map(str::to_string)),
         Err(e) => problems.push(Problem::new(place, e.to_string())),
     }
+}
+
+/// The named groups of `pattern`; none when it does not compile, which
+/// `names_of` reports.
+fn groups(pattern: &str) -> BTreeSet<String> {
+    pattern::compile(pattern)
+        .map(|regex| {
+            regex
+                .capture_names()
+                .flatten()
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -1362,7 +1501,8 @@ root = "items[]"
     fn the_same_problem_in_two_rules_has_two_places() {
         use crate::place::{Positions, key};
 
-        let rule = "\n[[rule]]\nservice = \"order-api\"\nmatch = '(unclosed'\nbind = \"expand\"\n";
+        let rule = "\n[[rule]]\nservice = \"order-api\"\nmatch = '(unclosed'\nbind = \"expand\"\n\
+                    outcome = \"passed\"\n";
         let text = format!("{}{rule}{rule}", store_profile());
         let Err(ProfileError::Invalid(found)) = Profile::from_toml(&text) else {
             panic!("problems expected");
@@ -1380,14 +1520,14 @@ root = "items[]"
             [
                 (
                     "rule 6: bind = \"expand\" needs expand in the profile".to_string(),
-                    Some((line(6), 1))
+                    Some((line(8), 1))
                 ),
-                (format!("rule 6 match: {error}"), Some((line(7), 1))),
+                (format!("rule 6 match: {error}"), Some((line(9), 1))),
                 (
                     "rule 7: bind = \"expand\" needs expand in the profile".to_string(),
-                    Some((line(1), 1))
+                    Some((line(2), 1))
                 ),
-                (format!("rule 7 match: {error}"), Some((line(2), 1))),
+                (format!("rule 7 match: {error}"), Some((line(3), 1))),
             ]
         );
     }
@@ -1451,6 +1591,69 @@ value = "{holder}"
                 "rule 1 root: 'body' differs from root 'payload' of service 'svc' in [[json_root]]; \
                  JSON in the text of one message has one name"
             ]
+        );
+    }
+
+    #[test]
+    fn what_would_silently_do_nothing_is_refused() {
+        let rules = r#"
+[[rule]]
+service = "probe"
+match = '^half bind'
+bind = "follows"
+
+[[rule]]
+service = "probe"
+match = '^half outcome'
+outcome = "note"
+
+[[rule]]
+service = "probe"
+match = '^(?P<list>no event)'
+label = "unused"
+tag = "unused"
+each = { group = "list", match = '(?P<item>event)' }
+
+[[check]]
+kind = "tag"
+tag = "absent"
+"#;
+        let text = format!("{}{rules}", store_profile())
+            .replacen("required = [\"seq\"]", "required = [\"seq\", \"item\"]", 1)
+            .replacen(
+                "identity = [\"till\", \"seq\"]",
+                "identity = [\"till\", \"nosuch\"]",
+                1,
+            )
+            .replacen("backfill = [\"till\"]", "backfill = [\"kind\"]", 1)
+            .replacen("group = \"payment_id\"", "group = \"nolink\"", 1);
+        let found = problems(&text);
+        let unused = "belongs to an event, and the rule makes none: it needs bind and outcome";
+        for expected in [
+            "rule 6 bind: no event without outcome; give both or neither".to_string(),
+            "rule 7 outcome: no event without bind; give both or neither".to_string(),
+            format!("rule 8 label: {unused}"),
+            format!("rule 8 tag: {unused}"),
+            format!("rule 8 each: {unused}"),
+            "row.required: group 'item' is not set when a row is made, so no row could be"
+                .to_string(),
+            "row.identity: group 'nosuch' is not defined by any pattern".to_string(),
+            "row.backfill: group 'kind' is not a group of the [entity] pattern, where backfill \
+             takes it"
+                .to_string(),
+            "links: group 'nolink' is not defined by any pattern".to_string(),
+            "check 6 tag: no rule with bind and outcome has tag 'absent'".to_string(),
+        ] {
+            assert!(found.contains(&expected), "{expected}\n{found:#?}");
+        }
+        // An origin role under rows made from mentions makes no row.
+        let mention = store_profile().replacen("create = \"origin\"", "create = \"mention\"", 1);
+        assert!(
+            problems(&mention).contains(
+                &"rule 1 role: \"origin\" makes no row: [row] create is \"mention\"".to_string()
+            ),
+            "{:?}",
+            problems(&mention)
         );
     }
 }

@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer};
 use crate::error::TomlError;
 use crate::path::Path;
 use crate::pattern;
-use crate::place::{Place, Problem, keys};
+use crate::place::{Place, Problem, item, keys};
 use crate::profile::Profile;
 
 /// Categories with a detector built into urdr.
@@ -225,6 +225,29 @@ impl Config {
         } else {
             Some(format!("category '{category}' is not declared"))
         }
+    }
+
+    /// Names in `profile`'s `correlate` of no category the sanitizer has
+    /// with this config: not declared, or a built-in turned off. No token
+    /// of them can appear, so their row links never would. Loading the
+    /// catalog and `urd profile check` ask this one question.
+    pub fn correlate_problems(&self, profile: &Profile) -> Vec<Problem> {
+        profile
+            .correlate
+            .iter()
+            .enumerate()
+            .filter_map(|(k, name)| {
+                let why = if self.disable.iter().any(|d| d == name) {
+                    format!("built-in category '{name}' is turned off in config.toml")
+                } else {
+                    self.unknown(name)?
+                };
+                Some(Problem::new(
+                    Place::new("correlate", item(&["correlate"], k, &[])),
+                    why,
+                ))
+            })
+            .collect()
     }
 
     /// The categories of fields for `profile`: the config's and the

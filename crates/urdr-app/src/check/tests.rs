@@ -307,3 +307,24 @@ fn a_problem_of_the_profile_has_its_place_and_one_of_the_config_none() {
         ]
     );
 }
+
+#[test]
+fn correlate_and_an_unbound_expansion_are_checked_with_the_config() {
+    let checked = run(
+        "disable = [\"iban\"]",
+        "key = '^[0-9]+$'\nexample = \"1042\"\ncorrelate = [\"email\", \"iban\"]\n\
+         expand = { field = \"trace\", match = '^[0-9a-f]{4}$' }",
+    );
+    assert_eq!(
+        checked.problems,
+        ["correlate: built-in category 'iban' is turned off in config.toml"]
+    );
+    assert_eq!(
+        checked.warnings,
+        [
+            "expand: no rule has bind = \"expand\", so no event is bound by an expanded value; \
+             the expansion's messages still show in cards and services",
+            "categories turned off in config.toml: iban",
+        ]
+    );
+}

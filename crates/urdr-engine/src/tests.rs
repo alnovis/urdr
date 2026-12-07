@@ -99,7 +99,18 @@ max = "5s"
 "#;
 
 fn profile(create: &str) -> Profile {
-    Profile::from_toml(&PROFILE.replace("create = \"origin\"", create)).unwrap()
+    Profile::from_toml(&with_create(create)).unwrap()
+}
+
+/// PROFILE with `create`; under `mention` its origin rule is a plain one,
+/// as an origin role makes no row there.
+fn with_create(create: &str) -> String {
+    let text = PROFILE.replace("create = \"origin\"", create);
+    if create.contains("mention") {
+        text.replacen("role = \"origin\"\n", "", 1)
+    } else {
+        text
+    }
 }
 
 fn origin_profile() -> Profile {
@@ -1079,7 +1090,7 @@ fn a_filter_keeps_its_rows_and_those_without_the_group() {
 /// The test profile with an expansion by the `trace` field and a payment
 /// rule bound by it.
 fn expand_profile(create: &str) -> Profile {
-    let text = PROFILE.replace("create = \"origin\"", create).replacen(
+    let text = with_create(create).replacen(
         "[entity]",
         "expand = { field = \"trace\", match = '^[0-9a-f]{4}$' }\n\n[entity]",
         1,

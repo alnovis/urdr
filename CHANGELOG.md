@@ -33,6 +33,17 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   replace `kind = "category"` and `category = "..."` with `kind = "tag"`
   and `tag = "..."`. A tag check without a `title` is still named by its
   tag. See docs/profiles.md, "Reference".
+- **Breaking for profiles.** What a profile wrote that silently did
+  nothing is refused at load, each problem at its place: `bind` without
+  `outcome` or the reverse; `label`, `tag` or `each` on a rule that makes
+  no event; `role = "origin"` under `create = "mention"`; a group in
+  `[row] required` the row does not have when it is made, in `identity` or
+  `links` that no pattern defines, in `backfill` that the `[entity]`
+  pattern lacks; a `tag` check no event-making rule carries; a `correlate`
+  name of no category the config gives. A profile that loaded before and
+  is refused now did nothing with those lines: remove them or make them
+  whole. `urd profile check` also warns on `expand` with no rule
+  `bind = "expand"`. See docs/profiles.md, "Tools for profile authors".
 - `urd profile check` prints the line and column of every problem and
   warning of the profile, as it did for TOML errors:
   `path:line:column: rule 3 match: ...`, so two rules with the same mistake

@@ -482,8 +482,8 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `search` | list of `{ contains }`, `{ prefix }`, `{ field, equals }` | empty | What the source looks for, with `{key}` put in (sources.md). Empty means no terms: the source returns every message of the window, up to `max_messages` |
 | `expand` | `{ field, match, max_values }` | none | A second fetch by values of `field` that match `match` whole; `max_values` 1 to 1000, 100 by default |
 | `stages` | list of stage names | empty | The expected order of stages, for `missing`, `latency` and the first trace columns; each must be the `stage` or the `service` of a rule |
-| `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no category is not checked and gives no lines |
-| `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile |
+| `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no category the config gives, not declared or a built-in turned off, is refused at load and by `urd profile check` |
+| `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile; the group must be defined by some pattern |
 | `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed. `rows` brings the events that found no row with it (`## Unattached`, mcp.md, "Sections") |
 | `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
@@ -506,10 +506,10 @@ and `bind = "entity"` finds nothing.
 
 | Key | Value | Default | What it does |
 |---|---|---|---|
-| `identity` | list of groups | empty | Groups that tell rows apart (see "Row identity" above). Empty: no two value sets are one entity, so every mention makes a row and `group` and `entity` events find none |
-| `required` | list of groups | empty | A row is made only when all of them have a value |
+| `identity` | list of groups | empty | Groups that tell rows apart (see "Row identity" above). Empty: no two value sets are one entity, so every mention makes a row and `group` and `entity` events find none. Each must be defined by some pattern |
+| `required` | list of groups | empty | A row is made only when all of them have a value. Each must be a group the row has when it is made: of an origin rule's `match` or `fields` under `create = "origin"`, of the `[entity]` pattern under `"mention"`; `each` adds groups to events only, later |
 | `create` | `"origin"` or `"mention"` | `"mention"` | Rows come from rules with `role = "origin"`, or from the first mention of each entity |
-| `backfill` | list of groups | empty | Identity values a row lacks, taken from the entity mentions bound to it |
+| `backfill` | list of groups | empty | Identity values a row lacks, taken from the entity mentions bound to it; each must be a group of the `[entity]` pattern |
 | `filters` | list of groups typed `int` or `decimal` | empty | Groups a caller may filter rows by (see "Row filters") |
 | `filter_search` | group = a search term | none | The terms that replace `search` under a filter; the term uses `{key}` and `{group}` |
 
@@ -522,7 +522,7 @@ message is.
 |---|---|---|---|
 | `service` | a service name | any service | The rule applies only to messages of this service |
 | `match` | regex | required | Matched against the message text after the Unicode step; its named groups are the rule's values |
-| `role` | `"origin"` | none | The message starts a row, under `create = "origin"` |
+| `role` | `"origin"` | none | The message starts a row, under `create = "origin"`; refused under `"mention"`, where it would make none |
 | `fields` | group = regex, or group = `{ field, match }` | none | Extra values: a regex with exactly one capture group, first match anywhere in the text; or a field of the message or a path into decoded JSON, cut by an optional `match` with one group (see "Values from fields") |
 | `root` | one plain name | none | The name of the first JSON in the text, for paths in `fields` |
 | `bind` | `"follows"`, `"group"`, `"entity"`, `"expand"` | none | How the event finds its row (above) |
@@ -534,7 +534,10 @@ message is.
 
 A rule that is not an origin makes an event only with both `bind` and
 `outcome`; without them its message still belongs to the row it mentions,
-as an unclassified one does.
+as an unclassified one does. One of the two without the other is refused at
+load, and so are `label`, `tag` and `each` on a rule with neither: they
+belong to an event the rule never makes. A rule may still set neither, to
+classify its message, start a row or name its JSON with `root`.
 
 ### `[[check]]`
 
@@ -546,7 +549,7 @@ names it by its kind (`Duplicates`, `Gaps`, `Missing`, `Latency`), and a
 |---|---|---|
 | `duplicate` | `value` (group, required), `group_by` (group), `compare` (list of groups) | Rows with the same `value` within the same `group_by`, and which `compare` groups differ between them |
 | `gaps` | `value` (group, required), `group_by` (group) | Missing numbers in the integer values of `value` within each `group_by`; values that are not integers are skipped |
-| `tag` | `tag` (required) | Events of rules with this `tag` |
+| `tag` | `tag` (required) | Events of rules with this `tag`; some rule with `bind` and `outcome` must have it |
 | `missing` | `from`, `to` (stages, required) | Rows that reached `from` but not `to` |
 | `latency` | `from`, `to` (stages), `max` (required) | Rows whose delay from `from` to `to` is above `max`: a whole number with `ms`, `s` or `m` (`500ms`, `5s`, `2m`) |
 
@@ -631,7 +634,13 @@ This is where outside users come in, so it gets its own tooling:
     group
     that reaches output, printed strings without hidden characters or token
     shapes, `config.toml` itself, categories of fields (declared, not
-    changed by the profile). For `key_category`: it names a declared
+    changed by the profile), `correlate` names of categories the config
+    gives. What would silently do nothing: `bind` without `outcome` or the
+    reverse; `label`, `tag` or `each` on a rule that makes no event;
+    `role = "origin"` under `create = "mention"`; a group in `required`
+    the row does not have when it is made, in `identity` or `links` that
+    no pattern defines, in `backfill` that the `[entity]` pattern lacks; a
+    `tag` check no event-making rule carries. For `key_category`: it names a declared
     category, not an output mark, not a built-in turned off, and not
     `opaque` (a fallback, not a key category); the example passes the
     category's detector where a bare value can be told (not for `bearer`,
@@ -646,7 +655,9 @@ This is where outside users come in, so it gets its own tooling:
     `text = "full"` under a `rules-only` config; a config category with a
     checksum over a value whose regex has no length limit (candidates after
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
-    primitives").
+    primitives"); `expand` with no rule `bind = "expand"`, so no event is
+    bound by an expanded value (its messages still show in cards and
+    services).
   - `--source <name>`: a profile with `field_names = "logical"` is also
     checked against that source of the config directory (see "Logical
     field names"); a profile without it passes this part as it is.
