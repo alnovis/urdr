@@ -177,8 +177,15 @@ than 120 characters is shown to its first 120 with
 ### Sections
 
 The core fixes the order of sections, which is also the truncation priority:
-header, checks, trace, rows, row links, services. A profile's `layout` decides
-only which sections appear.
+header, checks, trace, rows, unattached, row links, services. A profile's
+`layout` decides only which sections appear; `rows` brings the unattached
+section with it.
+
+`## Unattached` lists the events that found no row (profiles.md,
+"Mechanisms"), one line each as a row's events are written under it:
+`m19 rejected receipt is already processed`. It appears even when no row
+was made, which is how a profile that makes no row for a message still
+shows what its rules said.
 
 The header ends with what the fetch did that changes how to read the
 result, one `notice:` line each from fixed templates (sources.md,
@@ -199,6 +206,15 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   fetch. A services section with `service_values` keeps its count line and
   whole field lines, and ends with `Services: fields omitted for 4
   services`; it has no next page.
+- The unattached events go on by their own cursor, the index of an event
+  from 0: a cut section ends with `Unattached: shown 40 of 212 events,
+  next: timeline(handle=h-3fa91c0e7b2d4f18, unattached=40)`, and one past
+  the budget with `Unattached: next: timeline(handle=..., unattached=0)`
+  under its omitted title. `timeline(handle, unattached)` shows the header
+  and those events alone, so every next page moves on: its first event is
+  shown even when its line is over the budget, cut before a token with its
+  message number kept. An index past the end says how many events there
+  are, with no next. `unattached` takes no `offset`, not even `offset=0`.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
   characters; more cards end with `shown 50 of 312, next:
   messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request
@@ -392,7 +408,8 @@ A cut `timeline` page says how to go on in the tool's form,
 `next: timeline(handle=h-..., offset=40)`; at the terminal that is `urd
 timeline` with the arguments of the `rerun:` line and `--offset 40`, a new
 fetch whose page starts at row 41, as `next: messages(h-..., offset=40)`
-is `urd messages ... --offset 40`.
+is `urd messages ... --offset 40` and `next: timeline(handle=h-...,
+unattached=40)` is `urd timeline ... --unattached 40`.
 
 Message and row numbers depend on the window, so `urd messages`, `urd
 message` and `urd timeline --offset` refuse to run without `--to`. Late

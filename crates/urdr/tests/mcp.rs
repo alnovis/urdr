@@ -104,6 +104,28 @@ fn a_timeline_and_its_messages_over_the_channel_with_trace_logs() {
         refused,
         "timeline takes either profile, key and source, or handle and offset, not both"
     );
+    // The events that found no row, alone, and only from a handle.
+    let (alone, failed) = session.call("timeline", json!({ "handle": handle, "unattached": 0 }));
+    assert!(!failed, "{alone}");
+    assert!(
+        alone.contains("\n\n## Unattached\nm1 ") && !alone.contains("## Rows"),
+        "{alone}"
+    );
+    let (refused, failed) = session.call(
+        "timeline",
+        json!({ "handle": handle, "unattached": 0, "offset": 0 }),
+    );
+    assert!(failed);
+    assert_eq!(
+        refused,
+        "unattached shows the events that found no row alone; it takes no offset"
+    );
+    let (refused, failed) = session.call(
+        "timeline",
+        json!({ "profile": "store", "key": "1042", "source": "app", "unattached": 0 }),
+    );
+    assert!(failed);
+    assert_eq!(refused, "unattached goes with handle");
 
     for line in session.finish().0 {
         let message: Value =

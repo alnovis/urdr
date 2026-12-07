@@ -1,6 +1,6 @@
 //! The `timeline` response (mcp.md, "Output"): header, then checks, trace,
-//! rows, row links and services in that fixed order, which is also the
-//! order they give way to the budget.
+//! rows, events that found no row, row links and services in that fixed
+//! order, which is also the order they give way to the budget.
 
 use std::collections::BTreeSet;
 
@@ -34,6 +34,9 @@ pub struct Timeline<'a> {
     pub days: Days,
     /// The first row shown in the trace and rows.
     pub offset: usize,
+    /// A page of events that found no row, from this one (from 0), and
+    /// nothing else; none for the report.
+    pub unattached: Option<usize>,
     /// The most characters of the response.
     pub budget: usize,
     /// The session's tokens printed with sixteen digits.
@@ -98,6 +101,9 @@ struct Section {
     rows: Option<Vec<usize>>,
     /// For each line after the head, the service it belongs to.
     services: Option<Vec<usize>>,
+    /// For the events that found no row: the index of the first line's
+    /// event, so a cut can say where to continue.
+    unattached: Option<usize>,
 }
 
 pub fn timeline(page: &Timeline) -> SafeText {
@@ -109,6 +115,9 @@ pub fn timeline(page: &Timeline) -> SafeText {
         for value in &field.values {
             crate::messages::add_tokens(&value.node, &mut widths);
         }
+    }
+    if let Some(from) = page.unattached {
+        return unattached_page(page, from, &widths);
     }
     let shown =
         |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
@@ -124,6 +133,10 @@ pub fn timeline(page: &Timeline) -> SafeText {
     }
     if has_rows && shown(Layout::Rows) {
         sections.push(rows(page, &widths));
+    }
+    // Events that found no row go with the rows, made or not.
+    if shown(Layout::Rows) {
+        sections.push(unattached(page, 0, &widths));
     }
     if has_rows && shown(Layout::RowLinks) {
         sections.push(row_links(page, &widths));
@@ -381,6 +394,7 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
         head: 0,
         rows: None,
         services: None,
+        unattached: None,
     }
 }
 
@@ -452,6 +466,7 @@ fn trace(page: &Timeline, widths: &Widths) -> Section {
         head: 1,
         rows: Some(owners),
         services: None,
+        unattached: None,
     }
 }
 
@@ -555,7 +570,69 @@ fn rows(page: &Timeline, widths: &Widths) -> Section {
         head: 1,
         rows: Some(line_rows),
         services: None,
+        unattached: None,
     }
+}
+
+/// Events that found no row (profiles.md, "Mechanisms"), from event
+/// `from`, one line each, as a row's events are written under it.
+fn unattached(page: &Timeline, from: usize, widths: &Widths) -> Section {
+    let lines = page
+        .report
+        .report
+        .unattached
+        .iter()
+        .skip(from)
+        .map(|e| {
+            safe_format!(
+                SafeText::from(e.message),
+                " ",
+                outcome(e.outcome),
+                " ",
+                label(e, widths),
+                ambiguous(e)
+            )
+        })
+        .collect();
+    Section {
+        title: "Unattached",
+        lines,
+        head: 0,
+        rows: None,
+        services: None,
+        unattached: Some(from),
+    }
+}
+
+/// A page of the events that found no row, from event `from`, and nothing
+/// else, so going on always moves: the first event is shown even when its
+/// line alone is over the budget, cut where no token is split.
+fn unattached_page(page: &Timeline, from: usize, widths: &Widths) -> SafeText {
+    let total = page.report.report.unattached.len();
+    if from >= total {
+        return safe_format!(
+            page.header.clone(),
+            "\n\n",
+            heading("Unattached"),
+            "\nno events from ",
+            SafeText::from(from),
+            ": the handle has ",
+            SafeText::from(total)
+        );
+    }
+    let mut section = unattached(page, from, widths);
+    let room = page
+        .budget
+        .saturating_sub(width(&page.header) + width(&heading("Unattached")) + 4);
+    if let Some(first) = section.lines.first_mut()
+        && width(first) > room
+    {
+        // The message number stays, so its card can be opened.
+        let id = first.as_str().find(' ').unwrap_or(0);
+        *first = crate::messages::cut(first, room.max(id + 4));
+    }
+    section.head = 1;
+    budgeted(page, vec![section])
 }
 
 fn row_links(page: &Timeline, widths: &Widths) -> Section {
@@ -583,6 +660,7 @@ fn row_links(page: &Timeline, widths: &Widths) -> Section {
         head: 0,
         rows: None,
         services: None,
+        unattached: None,
     }
 }
 
@@ -625,6 +703,7 @@ fn services(page: &Timeline, widths: &Widths) -> Section {
         head: usize::from(fields),
         rows: None,
         services: fields.then_some(owners),
+        unattached: None,
     }
 }
 
@@ -758,6 +837,17 @@ fn units(pieces: &[Piece], widths: &Widths) -> Vec<SafeText> {
     units
 }
 
+/// Where the events that found no row go on, from event `from`.
+fn unattached_next(page: &Timeline, from: usize) -> SafeText {
+    safe_format!(
+        "\nUnattached: next: timeline(handle=",
+        page.handle.clone(),
+        ", unattached=",
+        SafeText::from(from),
+        ")"
+    )
+}
+
 fn heading(title: &'static str) -> SafeText {
     safe_format!("## ", SafeText::literal(title))
 }
@@ -794,6 +884,10 @@ fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
                 SafeText::from(section.lines.len()),
                 " lines"
             ));
+            // Events that found no row are in no other section.
+            if let Some(from) = section.unattached {
+                out.push(&unattached_next(page, from));
+            }
             continue;
         }
         full = false;
@@ -830,6 +924,22 @@ fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
                     page.handle.clone(),
                     ", offset=",
                     SafeText::from(page.offset + shown_rows),
+                    ")"
+                )
+            }
+            None if section.unattached.is_some() => {
+                let from = section.unattached.unwrap_or(0);
+                safe_format!(
+                    "\n",
+                    SafeText::literal(section.title),
+                    ": shown ",
+                    SafeText::from(kept),
+                    " of ",
+                    SafeText::from(total),
+                    " events, next: timeline(handle=",
+                    page.handle.clone(),
+                    ", unattached=",
+                    SafeText::from(from + kept),
                     ")"
                 )
             }

@@ -1316,11 +1316,27 @@ impl App {
 
     /// The report of a handle again, rows from `offset`, without a fetch.
     pub fn timeline_page(&self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
-        let result = self.timeline_page_unaudited(handle, offset);
+        self.audited_page(handle, ("offset", offset), None)
+    }
+
+    /// The events of a handle that found no row, from event `from` (from
+    /// 0), and nothing else, without a fetch.
+    pub fn unattached_page(&self, handle: &str, from: usize) -> Result<SafeText, AppError> {
+        self.audited_page(handle, ("unattached", from), Some(from))
+    }
+
+    fn audited_page(
+        &self,
+        handle: &str,
+        (name, n): (&'static str, usize),
+        unattached: Option<usize>,
+    ) -> Result<SafeText, AppError> {
+        let offset = if unattached.is_some() { 0 } else { n };
+        let result = self.timeline_page_unaudited(handle, offset, unattached);
         let mut fields = vec![
             ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
             ("handle", Field::long(self.audit_text(handle))),
-            ("offset", Field::number(offset)),
+            (name, Field::number(n)),
         ];
         if let Err(error) = &result {
             fields.push(("refused", Field::long(error.text().as_str())));
@@ -1331,10 +1347,15 @@ impl App {
 
     /// The first page of a handle `open` just made and recorded.
     pub fn opened_page(&self, handle: &str) -> Result<SafeText, AppError> {
-        self.timeline_page_unaudited(handle, 0)
+        self.timeline_page_unaudited(handle, 0, None)
     }
 
-    fn timeline_page_unaudited(&self, handle: &str, offset: usize) -> Result<SafeText, AppError> {
+    fn timeline_page_unaudited(
+        &self,
+        handle: &str,
+        offset: usize,
+        unattached: Option<usize>,
+    ) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(id)?;
         let profile = profile(&self.shared.catalog, &handle.profile)?;
@@ -1350,6 +1371,7 @@ impl App {
             service_values: handle.service_values.clone(),
             days: handle.days,
             offset,
+            unattached,
             budget: BUDGET,
             long: self.shared.tokens.long_tokens(),
         }))

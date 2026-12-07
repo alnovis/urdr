@@ -71,6 +71,7 @@ fn page(budget: usize, offset: usize) -> String {
         service_values: Vec::new(),
         days,
         offset,
+        unattached: None,
         budget,
         long: LongTokens::default(),
     })
@@ -101,6 +102,7 @@ fn levels_line(errors: usize, warnings: usize) -> String {
         service_values: Vec::new(),
         days,
         offset: 0,
+        unattached: None,
         budget: BUDGET,
         long: LongTokens::default(),
     })
@@ -167,6 +169,7 @@ fn a_quote_in_a_value_cannot_leave_its_quotes() {
         service_values: Vec::new(),
         days,
         offset: 0,
+        unattached: None,
         budget: BUDGET,
         long: LongTokens::default(),
     })
@@ -415,6 +418,7 @@ mod service_values {
             service_values: values,
             days,
             offset: 0,
+            unattached: None,
             budget,
             long: LongTokens::default(),
         })
@@ -785,5 +789,122 @@ fn a_match_is_shown_on_one_line_and_never_cuts_a_token() {
             )
             .as_str()
         )
+    );
+}
+
+/// A profile that makes no row: every event of its rule finds none.
+const NO_ROWS: &str = r#"
+key = '^\d+$'
+example = "1042"
+
+[row]
+create = "origin"
+
+[[rule]]
+service = "ledger-etl"
+match = '^stored (?P<item>\d+)'
+bind = "follows"
+outcome = "note"
+label = "stored {item}"
+
+[types]
+item = "int"
+"#;
+
+/// The page of the report of `messages` under `profile` with `budget`, the
+/// events that found no row from `from` when given.
+fn unattached_page(
+    profile: &Profile,
+    messages: Vec<Message>,
+    budget: usize,
+    from: Option<usize>,
+) -> String {
+    let days = days(&messages);
+    let report = safe_report(&Config::default(), profile, messages);
+    timeline(&Timeline {
+        header: SafeText::literal("handle: h-0000000000000003 | key 1042 | profile store"),
+        report: &report,
+        profile,
+        handle: handle(),
+        row_links: Vec::new(),
+        service_values: Vec::new(),
+        days,
+        offset: 0,
+        unattached: from,
+        budget,
+        long: LongTokens::default(),
+    })
+    .to_string()
+}
+
+/// The cursor of `page`'s `unattached=N` continuation, if it has one.
+fn unattached_next(page: &str) -> Option<usize> {
+    let at = page.rfind(", unattached=")? + ", unattached=".len();
+    page[at..].split(')').next()?.parse().ok()
+}
+
+#[test]
+fn events_without_rows_are_walked_page_by_page_without_gaps_or_repeats() {
+    let profile = Profile::from_toml(NO_ROWS).unwrap();
+    let messages: Vec<Message> = (0..30)
+        .map(|i| Message {
+            time: format!("2026-11-25T10:04:{i:02}Z").parse().unwrap(),
+            service: "ledger-etl".into(),
+            level: Default::default(),
+            text: format!("stored {i} for 1042").as_str().into(),
+            fields: Default::default(),
+        })
+        .collect();
+    let first = unattached_page(&profile, messages.clone(), BUDGET, None);
+    assert!(!first.contains("## Rows"), "{first}");
+    assert!(
+        first.contains("## Unattached\nm1 note stored 0\n"),
+        "{first}"
+    );
+    let mut seen = Vec::new();
+    let mut cursor = Some(0);
+    while let Some(from) = cursor {
+        let page = unattached_page(&profile, messages.clone(), 160, Some(from));
+        let events: Vec<String> = page
+            .lines()
+            .filter(|l| l.starts_with('m'))
+            .map(str::to_string)
+            .collect();
+        assert!(!events.is_empty(), "{page}");
+        seen.extend(events);
+        cursor = unattached_next(&page);
+        assert!(cursor.is_none_or(|next| next > from), "{page}");
+    }
+    let expected: Vec<String> = (0..30)
+        .map(|i| format!("m{} note stored {i}", i + 1))
+        .collect();
+    assert_eq!(seen, expected);
+    // Past the end: said so, with no way on.
+    let past = unattached_page(&profile, messages.clone(), BUDGET, Some(30));
+    assert!(
+        past.ends_with("## Unattached\nno events from 30: the handle has 30"),
+        "{past}"
+    );
+    // A line over the whole budget is still shown, cut, with its message.
+    let narrow = unattached_page(&profile, messages, 60, Some(0));
+    let line = narrow.lines().find(|l| l.starts_with("m1 ")).unwrap();
+    assert!(line.ends_with("..."), "{narrow}");
+    assert_eq!(unattached_next(&narrow), Some(1), "{narrow}");
+}
+
+#[test]
+fn events_without_rows_crowded_out_by_the_budget_can_still_be_opened() {
+    let (profile, messages) = store();
+    let cut = unattached_page(&profile, messages.clone(), 700, None);
+    assert!(cut.contains("## Unattached -- omitted, 3 lines"), "{cut}");
+    assert_eq!(unattached_next(&cut), Some(0), "{cut}");
+    let opened = unattached_page(&profile, messages, BUDGET, Some(0));
+    assert!(
+        opened.ends_with(
+            "## Unattached\nm1 note store state not found\n\
+             m19 rejected receipt is already processed\n\
+             m20 rejected receipt is already processed"
+        ),
+        "{opened}"
     );
 }

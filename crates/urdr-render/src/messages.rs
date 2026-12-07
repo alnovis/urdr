@@ -253,6 +253,20 @@ fn matched(card: &SafeText, rendered: &Rendered, contains: &str) -> Option<SafeT
     Some(line)
 }
 
+/// At most `chars` characters of `line`, ending with `...` when cut, and
+/// cut before a token rather than inside it.
+pub(crate) fn cut(line: &SafeText, chars: usize) -> SafeText {
+    let all: Vec<char> = line.as_str().chars().collect();
+    if all.len() <= chars {
+        return line.clone();
+    }
+    let mut at = chars.saturating_sub(3);
+    if let Some((token, _)) = token_around(&all, at) {
+        at = token;
+    }
+    safe_format!(line.chars_between(0, at), "...")
+}
+
 /// The characters of a token `<category:hex>` that position `i` of `chars`
 /// falls strictly inside, so a cut there would split it.
 fn token_around(chars: &[char], i: usize) -> Option<(usize, usize)> {

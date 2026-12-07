@@ -49,6 +49,10 @@ enum Command {
         handle: Option<String>,
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// The events that found no row, from this one (from 0), and
+        /// nothing else.
+        #[arg(long, conflicts_with = "offset")]
+        unattached: Option<usize>,
         #[arg(long)]
         profile: Option<String>,
         #[arg(long)]
@@ -163,7 +167,7 @@ pub fn run(
         request,
         current,
     };
-    match session.page(None, offset) {
+    match session.page(None, offset, None) {
         Ok(page) => writeln!(output, "{}", session.with_hints(page))?,
         Err(error) => return Ok(Err(error)),
     }
@@ -314,6 +318,7 @@ impl Session<'_> {
             Command::Timeline {
                 handle,
                 offset,
+                unattached,
                 profile,
                 key,
                 source,
@@ -328,7 +333,7 @@ impl Session<'_> {
                     || to.is_some()
                     || filter.is_some();
                 if !anew {
-                    return Ok(self.page(handle.as_deref(), offset)?);
+                    return Ok(self.page(handle.as_deref(), offset, unattached)?);
                 }
                 let profile = profile.unwrap_or_else(|| self.request.profile.clone());
                 // The key of another profile means nothing to this one.
@@ -359,7 +364,7 @@ impl Session<'_> {
                 request.key = Some(key);
                 self.requests.insert(self.current.clone(), request.clone());
                 self.request = request;
-                Ok(self.page(None, offset)?)
+                Ok(self.page(None, offset, unattached)?)
             }
             Command::Messages { handle, filters } => {
                 let handle = handle.unwrap_or_else(|| self.current.clone());
@@ -437,12 +442,17 @@ impl Session<'_> {
 
     /// A page of a fetch already made: the first one of the last fetch
     /// without a handle and an offset, as `opened_page` has it.
-    fn page(&self, handle: Option<&str>, offset: usize) -> Result<String, AppError> {
-        Ok(match (handle, offset) {
-            (None, 0) => self.app.opened_page(&self.current)?,
-            (handle, offset) => self
-                .app
-                .timeline_page(handle.unwrap_or(&self.current), offset)?,
+    fn page(
+        &self,
+        handle: Option<&str>,
+        offset: usize,
+        unattached: Option<usize>,
+    ) -> Result<String, AppError> {
+        let current = handle.unwrap_or(&self.current);
+        Ok(match (handle, offset, unattached) {
+            (_, _, Some(from)) => self.app.unattached_page(current, from)?,
+            (None, 0, None) => self.app.opened_page(&self.current)?,
+            (_, offset, None) => self.app.timeline_page(current, offset)?,
         }
         .to_string())
     }

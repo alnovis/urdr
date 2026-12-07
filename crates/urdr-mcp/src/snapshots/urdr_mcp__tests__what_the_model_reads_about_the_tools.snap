@@ -123,7 +123,7 @@ input: {
 
 ## timeline
 
-The summary of one key in a source's logs: checks, trace, rows, row links, services, and a handle for messages. With profile, key and source it fetches anew; with handle and offset it shows the same report again from that row, without a fetch.
+The summary of one key in a source's logs: checks, trace, rows, events that found no row, row links, services, and a handle for messages. With profile, key and source it fetches anew; with handle and offset it shows the same report again from that row, and with handle and unattached the events that found no row from that one, without a fetch.
 
 annotations: {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true}
 
@@ -193,6 +193,16 @@ input: {
       "description": "End of the window, ISO-8601. Default: now.",
       "type": [
         "string",
+        "null"
+      ]
+    },
+    "unattached": {
+      "default": null,
+      "description": "With handle, not with offset: the events that found no row, from this one (from 0), and nothing else.",
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
         "null"
       ]
     }

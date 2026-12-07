@@ -46,6 +46,11 @@ enum Command {
         /// offset=N)` asks; the window is fetched again.
         #[arg(long, default_value_t = 0)]
         offset: usize,
+        /// The events that found no row, from this one (from 0), and nothing
+        /// else, as a page's `next: timeline(handle=..., unattached=N)`
+        /// asks; the window is fetched again.
+        #[arg(long, conflicts_with_all = ["offset", "interactive"])]
+        unattached: Option<usize>,
         /// Stay open and take messages, message and timeline at a prompt, so
         /// handles, numbers and tokens live from one command to the next.
         #[arg(short, long)]
@@ -274,10 +279,14 @@ fn main() -> ExitCode {
             request,
             offset,
             interactive: true,
+            ..
         } => session(dir, request, offset),
         Command::Timeline {
-            request, offset, ..
-        } => timeline(dir, &request, offset),
+            request,
+            offset,
+            unattached,
+            ..
+        } => timeline(dir, &request, offset, unattached),
         Command::Messages { request, filters } => messages(dir, &request, &filters),
         Command::Message { id, request } => message(dir, &request, &id),
         Command::Reveal(args) => reveal::reveal(dir, &args),
@@ -701,17 +710,24 @@ async fn open_async(app: &App, request: &RequestArgs, key: &str) -> Result<Strin
     Ok(handle)
 }
 
-fn timeline(dir: Option<&Path>, request: &RequestArgs, offset: usize) -> ExitCode {
+fn timeline(
+    dir: Option<&Path>,
+    request: &RequestArgs,
+    offset: usize,
+    unattached: Option<usize>,
+) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
-        if offset > 0 {
+        if unattached.is_some() {
+            fixed_window(request, "event")?;
+        } else if offset > 0 {
             fixed_window(request, "row")?;
         }
         let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
-        let page = if offset > 0 {
-            app.timeline_page(&handle, offset)
-        } else {
-            app.opened_page(&handle)
+        let page = match unattached {
+            Some(from) => app.unattached_page(&handle, from),
+            None if offset > 0 => app.timeline_page(&handle, offset),
+            None => app.opened_page(&handle),
         }
         .map_err(|e| refused(&e))?;
         let next = app.continuation(&handle).map_err(|e| refused(&e))?;

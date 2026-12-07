@@ -40,6 +40,14 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Fixed
 
+- Events that found no row were printed only when a check pointed to one,
+  though profiles.md promised them kept and shown: a `passed` event or a
+  note whose row started before the window vanished. A `## Unattached`
+  section now follows the rows (it comes with `rows` in `layout`), also
+  when no row was made, and goes on by its own cursor:
+  `timeline(handle=..., unattached=N)`, `urd timeline --unattached N`. The
+  store golden gains a note and a rejection that found no row. See
+  docs/mcp.md, "Sections" and "Budget".
 - serde_json 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650): JSON from a
   log backend is untrusted input, and parsing it could overflow the stack.
 

@@ -35,5 +35,9 @@ r5   7     card     4.50   <key>_7_422
 r6   8     voucher  3.00   <key>_8_5
   m18 rejected order is deduplicated
 
+## Unattached
+m1 note store state not found
+m19 rejected receipt is already processed
+
 ## Services
 order-api 9 | ledger-etl 6 | dedup-worker 4

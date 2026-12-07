@@ -104,6 +104,9 @@ pub struct TimelineParams {
     /// With handle: the first row to show.
     #[serde(default, deserialize_with = "args::offset")]
     pub offset: Option<usize>,
+    /// With handle, not with offset: the events that found no row, from this one (from 0), and nothing else.
+    #[serde(default, deserialize_with = "args::offset")]
+    pub unattached: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -180,7 +183,7 @@ impl Server {
     }
 
     #[tool(
-        description = "The summary of one key in a source's logs: checks, trace, rows, row links, services, and a handle for messages. With profile, key and source it fetches anew; with handle and offset it shows the same report again from that row, without a fetch.",
+        description = "The summary of one key in a source's logs: checks, trace, rows, events that found no row, row links, services, and a handle for messages. With profile, key and source it fetches anew; with handle and offset it shows the same report again from that row, and with handle and unattached the events that found no row from that one, without a fetch.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -256,9 +259,13 @@ impl Server {
                     reason: "timeline takes either profile, key and source, or handle and offset, not both",
                 });
             }
-            return respond(answer(
-                self.app.timeline_page(handle, p.offset.unwrap_or(0)),
-            ));
+            return respond(answer(match (p.offset, p.unattached) {
+                (Some(_), Some(_)) => Err(AppError::Call {
+                    reason: "unattached shows the events that found no row alone; it takes no offset",
+                }),
+                (_, Some(from)) => self.app.unattached_page(handle, from),
+                (offset, None) => self.app.timeline_page(handle, offset.unwrap_or(0)),
+            }));
         }
         let (Some(profile), Some(source)) = (&p.profile, &p.source) else {
             return refuse(AppError::Call {
@@ -268,6 +275,11 @@ impl Server {
         if p.offset.is_some() {
             return refuse(AppError::Call {
                 reason: "offset goes with handle",
+            });
+        }
+        if p.unattached.is_some() {
+            return refuse(AppError::Call {
+                reason: "unattached goes with handle",
             });
         }
         let filter = match &p.filter {
