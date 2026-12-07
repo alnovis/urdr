@@ -566,7 +566,7 @@ Without `group_by`, all rows are one group.
 | Key | Value | Default | What it does |
 |---|---|---|---|
 | `service` | a service name | required | Whose messages it names |
-| `root` | one plain name | required | The name of the first JSON in their text, for paths of `allow` and `[categories]`; a rule's `root` wins |
+| `root` | one plain name | required | The name of the first JSON in their text, for paths of `allow` and `[categories]`; a rule's `root` wins. A rule that can match a message of this service (its `service`, or none) must give the same `root` or none: two names for one JSON would let a category under one name miss a value read under the other, and the profile is refused |
 
 ## Regexes
 

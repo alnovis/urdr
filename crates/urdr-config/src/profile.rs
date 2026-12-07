@@ -611,6 +611,24 @@ impl Profile {
                         format!("'{root}' must be one plain name, without '.', '*' or '[]'"),
                     ));
                 }
+                // One message's JSON has one name: the rule reads under its
+                // root, the card and service values under the service's. A
+                // rule without a service may match a message of any.
+                for json_root in &self.json_roots {
+                    let applies = rule
+                        .service
+                        .as_deref()
+                        .is_none_or(|service| service == json_root.service);
+                    if applies && json_root.root != *root {
+                        problems.push(Problem::new(
+                            here(format!("{at} root"), &["root"]),
+                            format!(
+                                "'{root}' differs from root '{}' of service '{}' in [[json_root]]; JSON in the text of one message has one name",
+                                json_root.root, json_root.service
+                            ),
+                        ));
+                    }
+                }
             }
             if let Some(each) = &rule.each {
                 let in_match = pattern::compile(&rule.pattern)
@@ -1374,6 +1392,68 @@ root = "items[]"
                     Some((line(1), 1))
                 ),
                 (format!("rule 7 match: {error}"), Some((line(2), 1))),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_rule_root_must_be_the_json_root_of_its_service() {
+        let rule = |service: &str, root: &str, n: usize| {
+            format!("\n[[rule]]\n{service}match = '^probe {n}'\nroot = \"{root}\"\n")
+        };
+        let text = format!(
+            "{}\n[[json_root]]\nservice = \"order-api\"\nroot = \"payload\"\n\
+             \n[[json_root]]\nservice = \"ledger-etl\"\nroot = \"body\"\n{}{}{}{}",
+            store_profile(),
+            rule("service = \"order-api\"\n", "body", 6),
+            rule("", "body", 7),
+            rule("service = \"ledger-etl\"\n", "body", 8),
+            rule("service = \"dedup-worker\"\n", "other", 9),
+        );
+        let differs = "'body' differs from root 'payload' of service 'order-api' in [[json_root]]; \
+                       JSON in the text of one message has one name";
+        assert_eq!(
+            problems(&text),
+            [
+                format!("rule 6 root: {differs}"),
+                format!("rule 7 root: {differs}"),
+            ]
+        );
+        // The profile of m#972: a category by the service's name, a read by
+        // the rule's, the row showing the value open.
+        let two_names = r#"
+key = '^\d+$'
+example = "1042"
+
+[row]
+create = "origin"
+
+[types]
+holder = "text"
+
+[[json_root]]
+service = "svc"
+root = "payload"
+
+[categories]
+"payload.holder" = "email"
+
+[[rule]]
+service = "svc"
+match = '^order 1042'
+role = "origin"
+root = "body"
+fields.holder = { field = "body.holder" }
+
+[[column]]
+title = "Holder"
+value = "{holder}"
+"#;
+        assert_eq!(
+            problems(two_names),
+            [
+                "rule 1 root: 'body' differs from root 'payload' of service 'svc' in [[json_root]]; \
+                 JSON in the text of one message has one name"
             ]
         );
     }

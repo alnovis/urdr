@@ -46,6 +46,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Fixed
 
+- A profile whose rule names JSON in the text by a `root` other than the
+  `[[json_root]]` of a service the rule can match is refused at load: a
+  category written under the service's name did not protect the value the
+  rule read under its own, and the row showed it open. A rule without
+  `service` is checked against every `[[json_root]]`. See
+  docs/obfuscation.md, "Allow-list paths".
 - Events that found no row were printed only when a check pointed to one,
   though profiles.md promised them kept and shown: a `passed` event or a
   note whose row started before the window vanished. A `## Unattached`

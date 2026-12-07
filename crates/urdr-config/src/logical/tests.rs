@@ -40,6 +40,7 @@ match = "started"
 fields.pod = { field = "k8s.pod.name" }
 
 [[rule]]
+service = "payment-api"
 match = "paid"
 root = "payload"
 fields.payment = { field = "payload.id" }

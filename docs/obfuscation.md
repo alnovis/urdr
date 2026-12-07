@@ -542,6 +542,13 @@ Paths into it start with that name (`body.order.id`). Without a root no
 path reaches it, and each object shows empty with its count; the text around
 it is sanitized as usual.
 
+The two names must agree: a rule with a `root` that can match a message of
+a service with a `[[json_root]]` (the rule names that service, or none)
+gives the same name, or the profile is refused at load. With two names a
+category written under one would not protect the value a rule reads under
+the other, and a row would show it open. A rule without `root` reads
+structured fields only, whatever the service's `[[json_root]]`.
+
 A field name may hold dots itself (`demo.order.id` is one flat field of an
 OpenTelemetry record), and paths have no escaping. So at every level a path
 takes the longest existing key: `demo.order.id` is looked up as one key
