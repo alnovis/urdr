@@ -47,7 +47,7 @@ match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
 each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
 bind = "follows"
 outcome = "note"
-category = "warning"
+tag = "warning"
 label = "warning {tag}:{code} {detail}"
 
 [[rule]]
@@ -83,8 +83,8 @@ value = "seq"
 group_by = "till"
 
 [[check]]
-kind = "category"
-category = "warning"
+kind = "tag"
+tag = "warning"
 
 [[check]]
 kind = "missing"
@@ -324,10 +324,7 @@ fn each_item_is_an_event() {
             "m2 note warning [14]:[1] [no vat]".to_string(),
         ]]
     );
-    assert_eq!(
-        report.rows[0].events[0].category.as_deref(),
-        Some("warning")
-    );
+    assert_eq!(report.rows[0].events[0].tag.as_deref(), Some("warning"));
 }
 
 #[test]
@@ -853,7 +850,7 @@ fn categories_rejections_levels_and_unattached_events() {
         ],
     );
     let wanted = [
-        Finding::Category {
+        Finding::Tag {
             check: 2,
             events: vec![EventRef::Row { row: 0, event: 0 }],
         },

@@ -24,6 +24,15 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Changed
 
+- **Breaking for profiles.** A rule's `category` is now `tag`, and the
+  check of kind `category` is now `kind = "tag"` with `tag`: the word
+  category is kept for categories of data (`[categories]`, `key_category`,
+  `{ category }` in `[types]`, `correlate`). A profile with the old keys is
+  refused at load (`unknown field`). To migrate, in every `[[rule]]`
+  replace `category = "..."` with `tag = "..."`, and in every `[[check]]`
+  replace `kind = "category"` and `category = "..."` with `kind = "tag"`
+  and `tag = "..."`. A tag check without a `title` is still named by its
+  tag. See docs/profiles.md, "Reference".
 - `urd profile check` prints the line and column of every problem and
   warning of the profile, as it did for TOML errors:
   `path:line:column: rule 3 match: ...`, so two rules with the same mistake

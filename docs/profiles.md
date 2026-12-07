@@ -26,12 +26,12 @@ frozen (see "Validation").
 | Allowed fields | `allow`, a list of paths | Structured fields and JSON keys that may reach output; `*` for any key, `[]` for array items, the longest existing key at every level (obfuscation.md, "Allow-list paths") |
 | Text mode | `text = "full"` or `"rules-only"` | `"rules-only"` sends no message text and no fields at all; `config.toml` can make it stricter, never looser |
 | JSON roots | `[[json_root]]` with `service`, `root` | Names JSON inside the text of a service's messages for paths; a rule's `root` wins (obfuscation.md, "Allow-list paths") |
-| Repeated sub-matches | `each = { group, match }`, `label` template with groups, `category` | One message yields one event per item of a list |
+| Repeated sub-matches | `each = { group, match }`, `label` template with groups, `tag` | One message yields one event per item of a list |
 | Row identity | `identity`, `required`; a value absent on either side matches any, but the two sides must share at least one value | Events attach to rows by values of named groups; `int` groups compare as numbers (`0418` is `418`) |
 | Backfill | `backfill` | Missing identity values of a row taken from attached entity matches |
 | Row filters | `filters`, optional `filter_search` | Exposed as a tool parameter; `filter_search` pushes the filter into the source query (sources.md) |
 | Stages | `stages`; `stage` on a rule | Expected order of stages (services, or steps a rule names); used by `missing` and `latency`; the first columns of the trace (see "Trace") |
-| Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `category`, `missing`, `latency`; `rejected` and levels always on |
+| Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `tag`, `missing`, `latency`; `rejected` and levels always on |
 | Row links | `correlate` | Which token categories are reported across rows |
 | Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
@@ -205,7 +205,7 @@ has a `filter_search`.
 |---|---|
 | `duplicate` | The same `value` more than once within `group_by`, and which `compare` fields differ |
 | `gaps` | Missing values in an integer sequence within `group_by` |
-| `category` | Events of a rule `category` (e.g. warnings) |
+| `tag` | Events of rules with a `tag` (e.g. warnings) |
 | `missing` | A row reached stage A but not a later expected stage B |
 | `latency` | Delay between two stages above a threshold |
 | `rejected` (always) | Events with `outcome = "rejected"` |
@@ -390,7 +390,7 @@ match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
 each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
 bind = "follows"
 outcome = "note"
-category = "warning"
+tag = "warning"
 label = "warning {tag}:{code} {detail}"
 
 [[rule]]
@@ -421,8 +421,8 @@ group_by = "till"
 title = "Gaps in receipt numbering"
 
 [[check]]
-kind = "category"
-category = "warning"
+kind = "tag"
+tag = "warning"
 title = "order-api warnings"
 
 [[check]]
@@ -484,7 +484,7 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `stages` | list of stage names | empty | The expected order of stages, for `missing`, `latency` and the first trace columns; each must be the `stage` or the `service` of a rule |
 | `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no category is not checked and gives no lines |
 | `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile |
-| `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed |
+| `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed. `rows` brings the events that found no row with it (`## Unattached`, mcp.md, "Sections") |
 | `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
 | `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
@@ -528,7 +528,7 @@ message is.
 | `bind` | `"follows"`, `"group"`, `"entity"`, `"expand"` | none | How the event finds its row (above) |
 | `outcome` | `"passed"`, `"rejected"`, `"note"` | none | What the event means for the row |
 | `label` | template | none: the event has no label | What the event says |
-| `category` | text | none | For checks of kind `category` |
+| `tag` | text | none | A tag of the rule's events, for checks of kind `tag`. Not a category of data: those are `[categories]`, `key_category` and `{ category }` |
 | `each` | `{ group, match }` | none | One event per match of `match` inside the value of `group`, a group of the rule's `match` |
 | `stage` | text | the service | The trace column of the rule's events |
 
@@ -539,14 +539,14 @@ as an unclassified one does.
 ### `[[check]]`
 
 Every check has `kind` and an optional `title`; without a title the output
-names it by its kind (`Duplicates`, `Gaps`, `Category`, `Missing`,
-`Latency`).
+names it by its kind (`Duplicates`, `Gaps`, `Missing`, `Latency`), and a
+`tag` check by its tag.
 
 | `kind` | Keys | What it reports |
 |---|---|---|
 | `duplicate` | `value` (group, required), `group_by` (group), `compare` (list of groups) | Rows with the same `value` within the same `group_by`, and which `compare` groups differ between them |
 | `gaps` | `value` (group, required), `group_by` (group) | Missing numbers in the integer values of `value` within each `group_by`; values that are not integers are skipped |
-| `category` | `category` (required) | Events of rules with this `category` |
+| `tag` | `tag` (required) | Events of rules with this `tag` |
 | `missing` | `from`, `to` (stages, required) | Rows that reached `from` but not `to` |
 | `latency` | `from`, `to` (stages), `max` (required) | Rows whose delay from `from` to `to` is above `max`: a whole number with `ms`, `s` or `m` (`500ms`, `5s`, `2m`) |
 

@@ -589,7 +589,7 @@ impl<'p> Engine<'p> {
                     message: ExternalId::from_position(index),
                     outcome,
                     label: self.label(config, &item),
-                    category: config.category.clone(),
+                    tag: config.tag.clone(),
                     ambiguous: target.is_some_and(|(_, ambiguous)| ambiguous),
                 };
                 match target {

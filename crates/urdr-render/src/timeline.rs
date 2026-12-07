@@ -249,7 +249,7 @@ fn title(profile: &Profile, check: usize, fallback: &'static str) -> SafeText {
     match profile.checks.get(check) {
         Some(check) => match (check.title(), check) {
             (Some(title), _) => SafeText::from(title.clone()),
-            (None, Check::Category { category, .. }) => SafeText::from(category.clone()),
+            (None, Check::Tag { tag, .. }) => SafeText::from(tag.clone()),
             (None, _) => SafeText::literal(fallback),
         },
         None => SafeText::literal(fallback),
@@ -319,8 +319,8 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
                 });
                 safe_format!(title(profile, *check, "Gaps"), ": missing ", ranges, group)
             }
-            Finding::Category { check, events } => safe_format!(
-                title(profile, *check, "Category"),
+            Finding::Tag { check, events } => safe_format!(
+                title(profile, *check, "Tag"),
                 ": ",
                 joined(events.iter().map(|e| event_ref(report, e, widths)), "; ")
             ),

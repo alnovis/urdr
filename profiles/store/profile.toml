@@ -50,7 +50,7 @@ match = '(?s)^Validation warning, .*warning: \[(?P<list>.*)\]'
 each = { group = "list", match = '\{(?P<tag>\d+):(?P<code>\d+):(?P<detail>[^}]*)\}' }
 bind = "follows"
 outcome = "note"
-category = "warning"
+tag = "warning"
 label = "warning {tag}:{code} {detail}"
 
 [[rule]]
@@ -81,8 +81,8 @@ group_by = "till"
 title = "Gaps in receipt numbering"
 
 [[check]]
-kind = "category"
-category = "warning"
+kind = "tag"
+tag = "warning"
 title = "order-api warnings"
 
 [[check]]

@@ -271,7 +271,8 @@ pub struct Rule {
     pub bind: Option<Bind>,
     pub outcome: Option<Outcome>,
     pub label: Option<ConfigText>,
-    pub category: Option<ConfigText>,
+    /// A tag of the rule's events, for checks of kind `tag`.
+    pub tag: Option<ConfigText>,
     pub each: Option<Each>,
     /// The trace stage of the rule's events; by default the service's name.
     pub stage: Option<String>,
@@ -345,8 +346,8 @@ pub enum Check {
         group_by: Option<String>,
         title: Option<ConfigText>,
     },
-    Category {
-        category: ConfigText,
+    Tag {
+        tag: ConfigText,
         title: Option<ConfigText>,
     },
     Missing {
@@ -368,7 +369,7 @@ impl Check {
         match self {
             Check::Duplicate { title, .. }
             | Check::Gaps { title, .. }
-            | Check::Category { title, .. }
+            | Check::Tag { title, .. }
             | Check::Missing { title, .. }
             | Check::Latency { title, .. } => title.as_ref(),
         }
@@ -840,7 +841,7 @@ impl Profile {
             let at = format!("rule {}", i + 1);
             let fields = [
                 ("label", rule.label.as_deref()),
-                ("category", rule.category.as_deref()),
+                ("tag", rule.tag.as_deref()),
                 ("stage", rule.stage.as_deref()),
                 ("service", rule.service.as_deref()),
             ];
@@ -865,8 +866,8 @@ impl Profile {
                         (place, text.as_str())
                     }));
                 }
-                Check::Category { category, .. } => {
-                    printed.push((here("category"), category.as_str()));
+                Check::Tag { tag, .. } => {
+                    printed.push((here("tag"), tag.as_str()));
                 }
                 Check::Missing { from, to, .. } | Check::Latency { from, to, .. } => {
                     printed.push((here("from"), from.as_str()));
@@ -1288,20 +1289,15 @@ mod tests {
                 "label = \"order is <email:3fa91c0e7b2d> deduplicated\"",
                 1,
             )
-            .replacen(
-                "category = \"warning\"",
-                "category = \"warn\u{200B}ing\"",
-                1,
-            );
+            .replacen("tag = \"warning\"", "tag = \"warn\u{200B}ing\"", 1);
         let found = problems(&text);
         assert!(
             found.contains(&"rule 4 label: holds text that reads as a token or <key>".to_string()),
             "{found:?}"
         );
         assert!(
-            found.contains(
-                &"rule 3 category: holds a control, bidi or zero-width character".to_string()
-            ),
+            found
+                .contains(&"rule 3 tag: holds a control, bidi or zero-width character".to_string()),
             "{found:?}"
         );
     }

@@ -28,7 +28,7 @@ match = '^stored (?P<seq>[0-9]+)'
 bind = "follows"
 outcome = "note"
 label = "stored {seq} for {key}"
-category = "audit"
+tag = "audit"
 
 [[column]]
 title = "Payment"
@@ -232,7 +232,7 @@ fn profile_strings_pass_as_written() {
         message: ExternalId::from_position(0),
         outcome: Outcome::Note,
         label,
-        category: rule.category.clone(),
+        tag: rule.tag.clone(),
         ambiguous: false,
     };
     let safe = sanitizer.report(report(Vec::new(), vec![event]), no_field);
@@ -246,7 +246,7 @@ fn profile_strings_pass_as_written() {
         })
         .collect();
     assert_eq!(label, "stored 418 for <key>");
-    assert_eq!(event.category.as_ref().map(SafeText::as_str), Some("audit"));
+    assert_eq!(event.tag.as_ref().map(SafeText::as_str), Some("audit"));
 }
 
 mod fields {
@@ -432,7 +432,7 @@ mod fields {
             message: ExternalId::from_position(0),
             outcome: Outcome::Note,
             label,
-            category: None,
+            tag: None,
             ambiguous: false,
         };
         let report = report(

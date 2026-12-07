@@ -138,7 +138,7 @@ fn event(event: &Event<Raw, ConfigText>) -> String {
         message,
         outcome,
         label,
-        category,
+        tag,
         ambiguous,
     } = event;
     let label: String = label
@@ -148,12 +148,12 @@ fn event(event: &Event<Raw, ConfigText>) -> String {
             Part::Value(raw) => format!("[{}]", raw_text(raw)),
         })
         .collect();
-    let category = category
+    let tag = tag
         .as_ref()
-        .map(|c| format!(" category {c}"))
+        .map(|t| format!(" tag {t}"))
         .unwrap_or_default();
     let ambiguous = if *ambiguous { " (ambiguous)" } else { "" };
-    format!("{message} {outcome:?} {label:?}{category}{ambiguous}")
+    format!("{message} {outcome:?} {label:?}{tag}{ambiguous}")
 }
 
 fn finding(finding: &Finding<Raw, ConfigText, Gap>) -> String {
@@ -190,7 +190,7 @@ fn finding(finding: &Finding<Raw, ConfigText, Gap>) -> String {
                 group.as_ref().map(raw_text).unwrap_or_default()
             )
         }
-        Finding::Category { check, events } => format!("check {check} category {events:?}"),
+        Finding::Tag { check, events } => format!("check {check} tag {events:?}"),
         Finding::Missing { check, rows } => format!("check {check} missing rows {rows:?}"),
         Finding::Latency { check, row, delay } => {
             format!("check {check} latency row {row} {}ms", delay.as_millis())
@@ -219,7 +219,7 @@ fn the_fixture_exercises_every_mechanism() {
         .map(|finding| match finding {
             Finding::Duplicate { .. } => "duplicate",
             Finding::Gaps { .. } => "gaps",
-            Finding::Category { .. } => "category",
+            Finding::Tag { .. } => "tag",
             Finding::Missing { .. } => "missing",
             Finding::Latency { .. } => "latency",
             Finding::Rejected { .. } => "rejected",
@@ -229,13 +229,13 @@ fn the_fixture_exercises_every_mechanism() {
     assert_eq!(
         kinds,
         BTreeSet::from([
-            "category",
             "duplicate",
             "gaps",
             "latency",
             "levels",
             "missing",
-            "rejected"
+            "rejected",
+            "tag"
         ])
     );
     let events = || report.rows.iter().flat_map(|r| &r.events);

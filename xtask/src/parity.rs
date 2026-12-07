@@ -702,11 +702,12 @@ fn finding_json(
                 .map(|gap| [gap.first as i64, gap.last as i64])
                 .collect::<Vec<_>>(),
         }),
-        Finding::Category { check, events } => {
-            let Check::Category { category, .. } = &profile.checks[*check] else {
-                unreachable!("a category finding comes from a category check");
+        // The schema the prototype writes keeps its name for the kind.
+        Finding::Tag { check, events } => {
+            let Check::Tag { tag, .. } = &profile.checks[*check] else {
+                unreachable!("a tag finding comes from a tag check");
             };
-            json!({"kind": "category", "category": category.as_str(), "rows": event_rows(events)})
+            json!({"kind": "category", "category": tag.as_str(), "rows": event_rows(events)})
         }
         Finding::Missing { check, rows } => {
             let (from, to) = services(*check);

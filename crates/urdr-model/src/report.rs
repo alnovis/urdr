@@ -53,7 +53,7 @@ pub struct Event<T, C> {
     pub message: ExternalId,
     pub outcome: Outcome,
     pub label: Vec<Part<T, C>>,
-    pub category: Option<C>,
+    pub tag: Option<C>,
     /// Bound by the fixed rule while it had a real choice to make.
     pub ambiguous: bool,
 }
@@ -109,7 +109,7 @@ pub enum Finding<T, C, G = (i128, i128)> {
         group: Option<T>,
         missing: Vec<G>,
     },
-    Category {
+    Tag {
         check: usize,
         events: Vec<EventRef>,
     },
@@ -215,7 +215,7 @@ impl<T, C> Event<T, C> {
             message,
             outcome,
             label,
-            category,
+            tag,
             ambiguous,
         } = self;
         Event {
@@ -228,7 +228,7 @@ impl<T, C> Event<T, C> {
                     Part::Value(value) => Part::Value(f(value)),
                 })
                 .collect(),
-            category: category.map(g),
+            tag: tag.map(g),
             ambiguous,
         }
     }
@@ -271,7 +271,7 @@ impl<T, C, G> Finding<T, C, G> {
                     missing,
                 }
             }
-            Finding::Category { check, events } => Finding::Category { check, events },
+            Finding::Tag { check, events } => Finding::Tag { check, events },
             Finding::Missing { check, rows } => Finding::Missing { check, rows },
             Finding::Latency { check, row, delay } => Finding::Latency { check, row, delay },
             Finding::Rejected { events } => Finding::Rejected { events },
@@ -314,7 +314,7 @@ mod tests {
             message: ExternalId::from_position(4),
             outcome: Outcome::Rejected,
             label: vec![Part::Text("receipt "), Part::Value(label)],
-            category: Some("warning"),
+            tag: Some("warning"),
             ambiguous: true,
         }
     }
@@ -397,7 +397,7 @@ mod tests {
                 Part::Value("SEQ".to_string())
             ]
         );
-        assert_eq!(row.events[0].category.as_deref(), Some("[warning]"));
+        assert_eq!(row.events[0].tag.as_deref(), Some("[warning]"));
         assert!(row.events[0].ambiguous);
         assert_eq!(
             mapped.unattached[0].label[1],

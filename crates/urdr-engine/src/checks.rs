@@ -42,12 +42,11 @@ pub(crate) fn findings(
             Check::Gaps {
                 value, group_by, ..
             } => found.extend(gaps(check, rows, value, group_by.as_deref(), types)),
-            Check::Category { category, .. } => {
-                let events = event_refs(rows, unattached, |e| {
-                    e.category.as_deref() == Some(category.as_str())
-                });
+            Check::Tag { tag, .. } => {
+                let events =
+                    event_refs(rows, unattached, |e| e.tag.as_deref() == Some(tag.as_str()));
                 if !events.is_empty() {
-                    found.push(Finding::Category { check, events });
+                    found.push(Finding::Tag { check, events });
                 }
             }
             Check::Missing { from, to, .. } => {
