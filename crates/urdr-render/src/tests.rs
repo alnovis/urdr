@@ -856,7 +856,10 @@ fn events_without_rows_are_walked_page_by_page_without_gaps_or_repeats() {
         })
         .collect();
     let first = unattached_page(&profile, messages.clone(), BUDGET, None);
-    assert!(!first.contains("## Rows"), "{first}");
+    assert!(
+        first.contains("## Rows\nno rows: the profile does not create rows\n\n## Unattached"),
+        "{first}"
+    );
     assert!(
         first.contains("## Unattached\nm1 note stored 0\n"),
         "{first}"
@@ -906,5 +909,69 @@ fn events_without_rows_crowded_out_by_the_budget_can_still_be_opened() {
              m20 rejected receipt is already processed"
         ),
         "{opened}"
+    );
+}
+
+#[test]
+fn a_section_without_rows_says_why() {
+    let stored = || {
+        vec![Message {
+            time: "2026-11-25T10:04:00Z".parse().unwrap(),
+            service: "ledger-etl".into(),
+            level: Default::default(),
+            text: "stored 1 for 1042".into(),
+            fields: Default::default(),
+        }]
+    };
+    let reason = |profile: &str| {
+        let page = unattached_page(
+            &Profile::from_toml(profile).unwrap(),
+            stored(),
+            BUDGET,
+            None,
+        );
+        let at = page.find("## Rows\n").map(|i| i + "## Rows\n".len());
+        at.map(|i| page[i..].lines().next().unwrap().to_string())
+    };
+    let origin = NO_ROWS.replacen(
+        "[[rule]]",
+        "[[rule]]\nmatch = '^never'\nrole = \"origin\"\n\n[[rule]]",
+        1,
+    );
+    assert_eq!(
+        reason(&origin).as_deref(),
+        Some("no rows: no origin event created a row")
+    );
+    let mention = NO_ROWS.replacen(
+        "[row]\ncreate = \"origin\"",
+        "[entity]\npattern = '{key}_(?P<seq>[0-9]+)'",
+        1,
+    );
+    assert_eq!(
+        reason(&mention).as_deref(),
+        Some("no rows: no entity mention created a row")
+    );
+    assert_eq!(
+        reason(NO_ROWS).as_deref(),
+        Some("no rows: the profile does not create rows")
+    );
+    // Without rows in the layout the trace says it, and only once.
+    let traced = format!("layout = [\"trace\"]\n{NO_ROWS}");
+    let trace_only = unattached_page(
+        &Profile::from_toml(&traced).unwrap(),
+        stored(),
+        BUDGET,
+        None,
+    );
+    assert!(
+        trace_only.ends_with("## Trace\nno rows: the profile does not create rows"),
+        "{trace_only}"
+    );
+    // A page past the last row is not a handle without rows.
+    let past = page(BUDGET, 99);
+    assert!(
+        past.contains("## Rows\nno rows from offset 99: the handle has 6\n")
+            && !past.contains("## Trace"),
+        "{past}"
     );
 }

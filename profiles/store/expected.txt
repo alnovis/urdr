@@ -39,5 +39,8 @@ r6   8     voucher  3.00   <key>_8_5
 m1 note store state not found
 m19 rejected receipt is already processed
 
+## Row links
+no tokens shared between rows
+
 ## Services
 order-api 9 | ledger-etl 6 | dedup-worker 4

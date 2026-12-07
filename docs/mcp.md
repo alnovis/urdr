@@ -187,6 +187,21 @@ section with it.
 was made, which is how a profile that makes no row for a message still
 shows what its rules said.
 
+A section the layout asks for that has nothing to show says so in one
+line instead of being left out, by what the profile itself says:
+
+| Section | Line |
+|---|---|
+| Rows, with no row made | `no rows: no origin event created a row` (`create = "origin"` with an origin rule), `no rows: no entity mention created a row` (`create = "mention"` with `[entity]`), `no rows: the profile does not create rows` (neither) |
+| Rows, past the last row | `no rows from offset 99: the handle has 6` |
+| Trace | as Rows, when the layout has no rows; with rows the line is under them only |
+| Checks | `no findings` |
+| Row links | `no tokens shared between rows`, only with `correlate` |
+
+A rule that matched but made no row because a required group had no value
+is not told apart from one that never matched; the messages show which.
+A fetch of no messages keeps its header alone.
+
 The header ends with what the fetch did that changes how to read the
 result, one `notice:` line each from fixed templates (sources.md,
 "Notices"): a field search sent as text, a full page, messages outside the

@@ -37,6 +37,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   match and up to 40 characters around it, never cutting a token. What
   matches is unchanged. See docs/mcp.md, "Filters work on pseudonymized
   text only".
+- A `timeline` section the layout asks for that has nothing to show says
+  why in one line instead of being left out: `no rows: ...` by how the
+  profile makes rows, `no rows from offset N: the handle has M` past the
+  last row, `no findings`, and `no tokens shared between rows` with
+  `correlate`. The store golden gains its empty row links, the demo's
+  `normal` its empty checks. See docs/mcp.md, "Sections".
 
 ### Fixed
 

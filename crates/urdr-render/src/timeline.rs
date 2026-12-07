@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use jiff::{SignedDuration, Timestamp};
-use urdr_config::profile::{Check, Format, Profile, Section as Layout};
+use urdr_config::profile::{Check, Create, Format, Profile, Role, Section as Layout};
 use urdr_config::template;
 use urdr_model::report::{Cell, Event, EventRef, Finding, Outcome, Part, Row};
 use urdr_sanitize::detect::Piece;
@@ -121,24 +121,31 @@ pub fn timeline(page: &Timeline) -> SafeText {
     }
     let shown =
         |section: Layout| page.profile.layout.is_empty() || page.profile.layout.contains(&section);
-    // Rows that neither an entity nor a rule made: the row sections would
-    // be a table head alone.
-    let has_rows = page.profile.entity.is_some() || !page.report.report.rows.is_empty();
+    let made = !page.report.report.rows.is_empty();
+    let visible_rows = visible(page).next().is_some();
     let mut sections = Vec::new();
     if shown(Layout::Checks) {
         sections.push(checks(page, &widths));
     }
-    if has_rows && shown(Layout::Trace) {
+    // With no row on the page the trace and the rows would be table heads
+    // alone: one line says why, under the rows, or the trace without them.
+    if visible_rows && shown(Layout::Trace) {
         sections.push(trace(page, &widths));
     }
-    if has_rows && shown(Layout::Rows) {
-        sections.push(rows(page, &widths));
+    if shown(Layout::Rows) {
+        sections.push(if visible_rows {
+            rows(page, &widths)
+        } else {
+            no_rows(page, "Rows")
+        });
+    } else if !visible_rows && shown(Layout::Trace) {
+        sections.push(no_rows(page, "Trace"));
     }
     // Events that found no row go with the rows, made or not.
     if shown(Layout::Rows) {
         sections.push(unattached(page, 0, &widths));
     }
-    if has_rows && shown(Layout::RowLinks) {
+    if made && shown(Layout::RowLinks) {
         sections.push(row_links(page, &widths));
     }
     if shown(Layout::Services) {
@@ -387,7 +394,12 @@ fn checks(page: &Timeline, widths: &Widths) -> Section {
                 }
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    let lines = if lines.is_empty() {
+        vec![SafeText::literal("no findings")]
+    } else {
+        lines
+    };
     Section {
         title: "Checks",
         lines,
@@ -446,6 +458,38 @@ fn table(rows: Vec<Vec<SafeText>>) -> Vec<SafeText> {
 
 fn visible<'r>(page: &Timeline<'r>) -> impl Iterator<Item = (usize, &'r SafeRow)> {
     page.report.report.rows.iter().enumerate().skip(page.offset)
+}
+
+/// Why section `title` shows no row: a page past the last one, or what the
+/// profile makes rows from, as far as the profile itself says.
+fn no_rows(page: &Timeline, title: &'static str) -> Section {
+    let made = page.report.report.rows.len();
+    let profile = page.profile;
+    let line = if made > 0 {
+        safe_format!(
+            "no rows from offset ",
+            SafeText::from(page.offset),
+            ": the handle has ",
+            SafeText::from(made)
+        )
+    } else {
+        let origin = profile.rules.iter().any(|r| r.role == Some(Role::Origin));
+        SafeText::literal(match profile.row.create {
+            Create::Origin if origin => "no rows: no origin event created a row",
+            Create::Mention if profile.entity.is_some() => {
+                "no rows: no entity mention created a row"
+            }
+            _ => "no rows: the profile does not create rows",
+        })
+    };
+    Section {
+        title,
+        lines: vec![line],
+        head: 0,
+        rows: None,
+        services: None,
+        unattached: None,
+    }
 }
 
 fn trace(page: &Timeline, widths: &Widths) -> Section {
@@ -653,7 +697,11 @@ fn row_links(page: &Timeline, widths: &Widths) -> Section {
             row_list(&link.rows)
         )
     });
-    let lines = shared.chain(follow).collect();
+    let mut lines: Vec<SafeText> = shared.chain(follow).collect();
+    // Said only where the profile asked for shared tokens.
+    if lines.is_empty() && !page.profile.correlate.is_empty() {
+        lines.push(SafeText::literal("no tokens shared between rows"));
+    }
     Section {
         title: "Row links",
         lines,

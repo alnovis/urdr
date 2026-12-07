@@ -3,6 +3,9 @@ key bb4b00d7-f0f8-11f1-b1c3-020000000002 | profile astronomy-shop | source fixtu
 sanitized: hidden 7 (values of fields and JSON keys the profile does not allow; hiding does not remove messages)
 notice: expanded by traceId: 3 values, 19 messages
 
+## Checks
+no findings
+
 ## Trace
 row  received  checkout     email  accounting  fraud-detection
 r1   22:10:51  -2 ms skew?  +3 ms  +5 ms       +6 ms
