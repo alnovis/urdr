@@ -46,6 +46,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Fixed
 
+- A rule's `root` now names the JSON in the text for the card and the
+  services section too, as it did for the rule's groups: cards took only
+  the service's `[[json_root]]`, so with a rule's root alone the JSON was
+  hidden in the card and `service_values` under it found nothing. The
+  root comes from the rule the engine applied to the message; a message
+  of an expansion fetch takes it only from an expansion rule. See
+  docs/obfuscation.md, "Allow-list paths".
 - A profile whose rule names JSON in the text by a `root` other than the
   `[[json_root]]` of a service the rule can match is refused at load: a
   category written under the service's name did not protect the value the

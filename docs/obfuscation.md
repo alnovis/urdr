@@ -529,8 +529,12 @@ profile; no other key reaches output as a name. What no path allows is
 dropped and counted per object, so output can say how much is hidden.
 
 JSON inside a message's text has no name of its own. It gets one from the
-`root` of the rule that matched the message, else from the profile's
-`[[json_root]]` for the message's service:
+`root` of the rule that applies to the message, the first that matches as
+the engine takes it (also when its event finds no row), else from the
+profile's `[[json_root]]` for the message's service. A message of an
+expansion fetch takes only an expansion rule (`bind = "expand"`); when the
+first rule it matches is another, the service's root names it. The row,
+the card and the services section so read the JSON under one name:
 
 ```toml
 [[json_root]]

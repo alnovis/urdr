@@ -1245,8 +1245,91 @@ fn expanded_messages_only_join_as_expand_events() {
         .map(|m| from_expansion.contains(m))
         .collect();
     let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
-    let report = engine.analyze(messages, &ids, inputs, &expanded);
+    let report = engine.analyze(messages, &ids, inputs, &expanded).report;
     assert_eq!(values(&report).len(), 1, "no row from an expanded message");
     assert_eq!(events(&report), [vec!["m3 passed charged".to_string()]]);
     assert_eq!(report.rows[0].messages.len(), 2);
+}
+
+#[test]
+fn the_rule_that_applies_names_the_json_of_its_message() {
+    let profile = Profile::from_toml(
+        r#"
+key = '^\d+$'
+example = "1042"
+expand = { field = "trace", match = '^[0-9a-f]{4}$' }
+
+[row]
+create = "origin"
+
+[[rule]]
+service = "order-api"
+match = '^accepted (?P<seq>\d+)'
+role = "origin"
+root = "body"
+
+[[rule]]
+service = "order-api"
+match = '^accepted'
+root = "second"
+
+[[rule]]
+service = "payment"
+match = '^Charged'
+bind = "expand"
+outcome = "passed"
+label = "charged"
+root = "pay"
+
+[[rule]]
+service = "payment"
+match = '^Refused'
+bind = "follows"
+outcome = "note"
+label = "refused"
+root = "refusal"
+"#,
+    )
+    .unwrap();
+    let engine = Engine::new(&profile, "1042").unwrap();
+    let refused = message("00", "payment", "Refused");
+    let charged = traced(message("03", "payment", "Charged"), "aaaa");
+    let refused_later = traced(message("04", "payment", "Refused"), "aaaa");
+    let from_expansion = [charged.clone(), refused_later.clone()];
+    let sorted = identify(vec![
+        refused,
+        message("01", "order-api", "accepted 7"),
+        message("02", "order-api", "noise"),
+        charged,
+        refused_later,
+    ]);
+    let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+    let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
+    let expanded: Vec<bool> = messages
+        .iter()
+        .map(|m| from_expansion.contains(m))
+        .collect();
+    let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
+    let analyzed = engine.analyze(messages, &ids, inputs, &expanded);
+    // A note before any row finds none and keeps its rule's root.
+    let unattached: Vec<String> = analyzed.report.unattached.iter().map(describe).collect();
+    assert!(
+        unattached.contains(&"m1 note refused".to_string()),
+        "{unattached:?}"
+    );
+    assert_eq!(
+        analyzed.roots,
+        [
+            Some("refusal".to_string()),
+            // The first rule that applies, not a later one that also does.
+            Some("body".to_string()),
+            // No rule: the service's [[json_root]] names it.
+            None,
+            // From the expansion: an expansion rule applies.
+            Some("pay".to_string()),
+            // From the expansion, first matched by a rule that does not
+            // apply there: no rule's root.
+            None,
+        ]
+    );
 }

@@ -376,6 +376,73 @@ value = "{seq}"
     );
 }
 
+#[test]
+fn a_rule_root_names_the_json_for_the_row_the_card_and_the_services_alike() {
+    // Allowed and categorized on one path under the rule's root: every
+    // place the value appears shows the one token, never the value.
+    let profile = r#"
+key = '^[0-9]{1,20}$'
+example = "1042"
+allow = ["body.holder"]
+service_values = ["body.holder"]
+
+[categories]
+"body.holder" = "email"
+
+[row]
+create = "origin"
+
+[types]
+holder = "text"
+
+[[rule]]
+service = "order-api"
+match = '^Order stored for \d+ '
+role = "origin"
+root = "body"
+fields.holder = { field = "body.holder" }
+
+[[column]]
+title = "Holder"
+value = "{holder}"
+"#;
+    let fixture = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rule-root.jsonl");
+    std::fs::write(
+        &fixture,
+        "{\"time\":\"2026-11-25T10:01:00Z\",\"service\":\"order-api\",\"level\":\"info\",\
+         \"text\":\"Order stored for 1042 {\\\"holder\\\":\\\"Alice Smith\\\"}\"}\n",
+    )
+    .unwrap();
+    let mut app = App::new(
+        catalog(&fixture, &[("held", profile)]),
+        Tokenizer::new(b"master", [7; 8]),
+    )
+    .unwrap();
+    let page = text(app.timeline_now(&request("held", "1042")));
+    let card = text(app.message(&handle(&page), "m1"));
+    let row = page
+        .split("## Rows\n")
+        .nth(1)
+        .and_then(|rows| rows.lines().nth(1))
+        .unwrap_or_default()
+        .to_string();
+    let token = row
+        .split_whitespace()
+        .nth(1)
+        .filter(|t| t.starts_with("<email:"))
+        .unwrap_or_else(|| panic!("{page}"))
+        .to_string();
+    let services = page.split("## Services\n").nth(1).unwrap_or_default();
+    assert!(
+        services.contains(&format!("body.holder: {token} ")),
+        "{page}"
+    );
+    assert!(card.contains(&format!("holder: {token}")), "{card}");
+    for shown in [&page, &card] {
+        assert!(!shown.contains("Alice"), "{shown}");
+    }
+}
+
 /// The store timeline with a `payments` profile of `head` in the catalog.
 fn with_payments(head: &str) -> String {
     let payments = format!(

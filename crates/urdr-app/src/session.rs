@@ -1042,7 +1042,10 @@ impl App {
             engine(profile, &key, filter.as_ref()).map_err(|_| AppError::ProfileConfig {
                 profile: name.clone(),
             })?;
-        let report = engine.run_sorted(&sorted, texts.clone(), fields.clone(), &expanded);
+        // `roots` is by position in `sorted`, as `messages`, `texts` and
+        // `fields` are.
+        let urdr_engine::Analyzed { report, roots } =
+            engine.run_sorted(&sorted, texts.clone(), fields.clone(), &expanded);
         let without_group = filter.as_ref().map_or(0, |f| {
             report
                 .rows
@@ -1068,12 +1071,16 @@ impl App {
             .zip(&texts)
             .zip(&fields)
             .zip(&carried)
-            .map(|(((message, text), fields), carried)| {
+            .zip(&roots)
+            .map(|((((message, text), fields), carried), root)| {
+                // The rule the engine applied names the JSON in the text,
+                // else the service's [[json_root]].
+                let root = root.as_deref();
                 let safe = match carried {
                     Some(carried) => {
-                        sanitizer.logical_message(message, text, fields, None, carried)
+                        sanitizer.logical_message(message, text, fields, root, carried)
                     }
-                    None => sanitizer.message(message, text, fields, None),
+                    None => sanitizer.message(message, text, fields, root),
                 };
                 counts.hidden += safe.counts.hidden;
                 counts.merged += safe.counts.merged;

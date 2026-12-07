@@ -161,6 +161,15 @@ pub struct Expansion {
 struct Built {
     rows: Vec<RowState>,
     unattached: Vec<Event<Raw, ConfigText>>,
+    roots: Vec<Option<String>>,
+}
+
+/// The report, and what the engine decided per message that the output
+/// lane needs and the report does not show: the `root` of the rule that
+/// applies to each message, by position in `run_sorted`'s input.
+pub struct Analyzed {
+    pub report: Report<Raw, ConfigText, Gap>,
+    pub roots: Vec<Option<String>>,
 }
 
 /// A row filter (profiles.md, "Row filters"): a group of `row.filters` and
@@ -286,7 +295,7 @@ impl<'p> Engine<'p> {
         let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
         let expanded = vec![false; messages.len()];
-        self.analyze(messages, &ids, inputs, &expanded)
+        self.analyze(messages, &ids, inputs, &expanded).report
     }
 
     /// Messages as `identify` gave them, in its order and with their ids,
@@ -300,7 +309,7 @@ impl<'p> Engine<'p> {
         texts: Vec<Tree<NormText>>,
         fields: Vec<Tree<NormText>>,
         expanded: &[bool],
-    ) -> Report<Raw, ConfigText, Gap> {
+    ) -> Analyzed {
         let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
         let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
         let inputs: Vec<Input> = messages
@@ -319,11 +328,15 @@ impl<'p> Engine<'p> {
         ids: &[InternalId],
         inputs: Vec<Input>,
         expanded: &[bool],
-    ) -> Report<Raw, ConfigText, Gap> {
+    ) -> Analyzed {
         let cut = inputs.iter().filter(|i| i.cut()).count();
-        let Built { rows, unattached } = self.build(&messages, ids, &inputs, expanded);
+        let Built {
+            rows,
+            unattached,
+            roots,
+        } = self.build(&messages, ids, &inputs, expanded);
         let columns = trace::columns(&rows, &self.profile.stages, &messages);
-        Report {
+        let report = Report {
             header: Header {
                 messages: messages.len(),
                 cut,
@@ -349,7 +362,8 @@ impl<'p> Engine<'p> {
                 .collect(),
             unattached,
             services: service_counts(&messages),
-        }
+        };
+        Analyzed { report, roots }
     }
 
     fn build(
@@ -530,7 +544,27 @@ impl<'p> Engine<'p> {
             row.messages.dedup();
         }
         rows.retain(|row| self.passes(&row.values));
-        Built { rows, unattached }
+        // The rule that applies names a message's JSON, also when its event
+        // found no row. A message of the expansion fetch takes only an
+        // expansion rule; when its first match is another, none applies
+        // and the service's root names it.
+        let roots = matched
+            .iter()
+            .zip(expanded)
+            .map(|(matched, &expanded)| {
+                let (rule, _) = matched.as_ref()?;
+                let config = &self.profile.rules[*rule];
+                if expanded && config.bind != Some(Bind::Expand) {
+                    return None;
+                }
+                config.root.clone()
+            })
+            .collect();
+        Built {
+            rows,
+            unattached,
+            roots,
+        }
     }
 
     /// The events of a rule's message on their targets: a row, or the
