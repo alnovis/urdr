@@ -227,24 +227,20 @@ impl Config {
         }
     }
 
-    /// Names in `profile`'s `correlate` of no category the sanitizer has
-    /// with this config: not declared, or a built-in turned off. No token
-    /// of them can appear, so their row links never would. Loading the
-    /// catalog and `urd profile check` ask this one question.
+    /// Names in `profile`'s `correlate` of no declared category. No token
+    /// of them can appear, so their row links never would. A built-in
+    /// turned off still gives tokens to the fields `[categories]` assigns
+    /// it, so it is not refused. Loading the catalog and `urd profile
+    /// check` ask this one question.
     pub fn correlate_problems(&self, profile: &Profile) -> Vec<Problem> {
         profile
             .correlate
             .iter()
             .enumerate()
             .filter_map(|(k, name)| {
-                let why = if self.disable.iter().any(|d| d == name) {
-                    format!("built-in category '{name}' is turned off in config.toml")
-                } else {
-                    self.unknown(name)?
-                };
                 Some(Problem::new(
                     Place::new("correlate", item(&["correlate"], k, &[])),
-                    why,
+                    self.unknown(name)?,
                 ))
             })
             .collect()

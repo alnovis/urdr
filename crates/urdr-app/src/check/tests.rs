@@ -312,12 +312,12 @@ fn a_problem_of_the_profile_has_its_place_and_one_of_the_config_none() {
 fn correlate_and_an_unbound_expansion_are_checked_with_the_config() {
     let checked = run(
         "disable = [\"iban\"]",
-        "key = '^[0-9]+$'\nexample = \"1042\"\ncorrelate = [\"email\", \"iban\"]\n\
+        "key = '^[0-9]+$'\nexample = \"1042\"\ncorrelate = [\"email\", \"iban\", \"nosuch\"]\n\
          expand = { field = \"trace\", match = '^[0-9a-f]{4}$' }",
     );
     assert_eq!(
         checked.problems,
-        ["correlate: built-in category 'iban' is turned off in config.toml"]
+        ["correlate: category 'nosuch' is not declared"]
     );
     assert_eq!(
         checked.warnings,

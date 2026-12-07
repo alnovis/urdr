@@ -277,10 +277,13 @@ mod tests {
         let problems = Catalog::from_texts(config, SOURCES, &[("orders", &profile)]).unwrap_err();
         assert_eq!(
             problems,
-            [
-                "profile orders: correlate: built-in category 'iban' is turned off in config.toml",
-                "profile orders: correlate: category 'nosuch' is not declared",
-            ]
+            ["profile orders: correlate: category 'nosuch' is not declared"]
         );
+        // A built-in turned off still tokenizes the fields assigned to it.
+        let profile = format!(
+            "correlate = [\"iban\"]\n{PROFILE}[categories]\n\"payment.account\" = \"iban\"\n"
+        );
+        let config = "disable = [\"iban\"]\n";
+        assert!(Catalog::from_texts(config, SOURCES, &[("orders", &profile)]).is_ok());
     }
 }

@@ -40,7 +40,7 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   `[row] required` the row does not have when it is made, in `identity` or
   `links` that no pattern defines, in `backfill` that the `[entity]`
   pattern lacks; a `tag` check no event-making rule carries; a `correlate`
-  name of no category the config gives. A profile that loaded before and
+  name of no declared category. A profile that loaded before and
   is refused now did nothing with those lines: remove them or make them
   whole. `urd profile check` also warns on `expand` with no rule
   `bind = "expand"`. See docs/profiles.md, "Tools for profile authors".

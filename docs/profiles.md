@@ -482,7 +482,7 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `search` | list of `{ contains }`, `{ prefix }`, `{ field, equals }` | empty | What the source looks for, with `{key}` put in (sources.md). Empty means no terms: the source returns every message of the window, up to `max_messages` |
 | `expand` | `{ field, match, max_values }` | none | A second fetch by values of `field` that match `match` whole; `max_values` 1 to 1000, 100 by default |
 | `stages` | list of stage names | empty | The expected order of stages, for `missing`, `latency` and the first trace columns; each must be the `stage` or the `service` of a rule |
-| `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no category the config gives, not declared or a built-in turned off, is refused at load and by `urd profile check` |
+| `correlate` | list of token category names | empty | Categories whose tokens are reported when they occur in two rows or more. A name of no declared category is refused at load and by `urd profile check`. A built-in turned off in `config.toml` is accepted: the fields `[categories]` assigns it still get its tokens |
 | `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile; the group must be defined by some pattern |
 | `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed. `rows` brings the events that found no row with it (`## Unattached`, mcp.md, "Sections") |
 | `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
@@ -634,8 +634,7 @@ This is where outside users come in, so it gets its own tooling:
     group
     that reaches output, printed strings without hidden characters or token
     shapes, `config.toml` itself, categories of fields (declared, not
-    changed by the profile), `correlate` names of categories the config
-    gives. What would silently do nothing: `bind` without `outcome` or the
+    changed by the profile), `correlate` names of declared categories. What would silently do nothing: `bind` without `outcome` or the
     reverse; `label`, `tag` or `each` on a rule that makes no event;
     `role = "origin"` under `create = "mention"`; a group in `required`
     the row does not have when it is made, in `identity` or `links` that
