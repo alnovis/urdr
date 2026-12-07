@@ -24,9 +24,9 @@ stops working without the user changing anything:
   any release.
 - **Configuration.** A key of `config.toml`, a source, a preset or a profile
   is renamed, removed or given another meaning; an environment variable
-  (`URDR_*`) or a default path changes. Until a second domain is expressed
-  in profiles, their format may still change in a minor release; the
-  changelog says how to adapt a profile.
+  (`URDR_*`) or a default path changes. The profile format is frozen
+  since 0.4.0: it changes only by additions, a new key or a new value of
+  a key whose default keeps what every profile that loaded before does.
 - **Tokens.** The token scheme version (`tokens N` in the header) goes up:
   `urd reveal` of the new release refuses tokens of the old one. That is a
   minor release before 1.0, and the changelog names it under `Changed`.

@@ -101,7 +101,8 @@ timeline of a real order and recording a scenario.
 
 Before 1.0. The MCP server, the command line, the presets and the sanitizer
 work; the second domain, the OpenTelemetry demo, is expressed in the
-profile format, which can still change until it is frozen before 1.0. What
+profile format, which is frozen since 0.4.0 and changes only by additions
+([docs/releasing.md](docs/releasing.md)). What
 changed in each release is in [CHANGELOG.md](CHANGELOG.md).
 
 ## Documentation

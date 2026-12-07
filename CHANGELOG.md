@@ -10,6 +10,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ### Added
 
+- The profile format is frozen: from this release it changes only by
+  additions, a new key or a new value of a key whose default keeps what
+  every profile that loaded before does. See docs/releasing.md,
+  "Configuration".
 - `urd profile test` runs scenarios: a directory with `scenario.toml`
   instead of `profile.toml` names a profile of `--config-dir`, its own key
   and, optionally, its window, so several fixtures share one profile. The
