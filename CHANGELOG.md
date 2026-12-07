@@ -31,6 +31,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   that is not in the profile file (`config.toml`, the source of
   `--source`, a missing `description`) has no position. See
   docs/profiles.md, "Tools for profile authors".
+- `messages` with `contains` says where a card matched when the card does
+  not show it: past its first 200 characters or in its fields. A line
+  under the card, `match: ...` or `match in fields: ...`, holds the first
+  match and up to 40 characters around it, never cutting a token. What
+  matches is unchanged. See docs/mcp.md, "Filters work on pseudonymized
+  text only".
 
 ### Fixed
 

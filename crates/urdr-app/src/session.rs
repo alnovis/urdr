@@ -1437,7 +1437,10 @@ impl App {
             &page,
             matching.len(),
             &handle.name,
-            &next_filters(request, first.as_ref()),
+            &urdr_render::Filters {
+                repeated: next_filters(request, first.as_ref()),
+                contains: request.contains,
+            },
             request.offset,
             handle.days,
             &long,

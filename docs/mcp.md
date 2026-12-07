@@ -155,6 +155,23 @@ turn the filter into an oracle: `contains = "ivan@example.com"` returning a
 non-empty page confirms the value without any token in the output. For the same
 reason `message` returns text after replacement.
 
+It matches the message as `message` prints it: the head, the text up to
+20 000 characters and the fields that may reach output. A card shows only
+its first 200 characters and no fields, so a card that does not show its
+match gets one more line under it with the first match and up to 40
+characters around it, within the same part:
+
+```
+m8 07:34:20.112 checkout info | Starting CheckoutService v1.4.2 using Java 17 ...
+  match: ...the pool of 16 connections, version 2.1 of the driver...
+m9 07:34:21.003 checkout info | ok
+  match in fields: {pod: checkout-7d9f, version: 1.4.2}
+```
+
+The line is cut at a token's edge, never inside one, and a match longer
+than 120 characters is shown to its first 120 with
+`(match cut at 120 characters)`.
+
 ## Output
 
 ### Sections

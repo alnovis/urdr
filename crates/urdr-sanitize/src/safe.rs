@@ -116,6 +116,17 @@ impl SafeText {
         Self(self.0.chars().take(chars).collect())
     }
 
+    /// Characters `from..to` of this text: a piece of safe text is safe.
+    pub fn chars_between(&self, from: usize, to: usize) -> Self {
+        Self(
+            self.0
+                .chars()
+                .skip(from)
+                .take(to.saturating_sub(from))
+                .collect(),
+        )
+    }
+
     /// Newlines written as the two characters `\n`, so text on one line
     /// cannot start a line of its own.
     pub fn escaped_newlines(&self) -> Self {

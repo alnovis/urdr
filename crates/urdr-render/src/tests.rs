@@ -267,7 +267,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         &page,
         5,
         &handle(),
-        &SafeText::default(),
+        &Filters::default(),
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
@@ -281,7 +281,10 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         &page,
         5,
         &handle(),
-        &SafeText::literal(", level=info"),
+        &Filters {
+            repeated: SafeText::literal(", level=info"),
+            contains: None,
+        },
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
@@ -300,7 +303,7 @@ fn rules_only_cards_have_no_block() {
         &[(ExternalId::from_position(0), &messages[0])],
         1,
         &handle(),
-        &SafeText::default(),
+        &Filters::default(),
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
@@ -320,7 +323,7 @@ fn a_long_card_is_cut() {
         &[(ExternalId::from_position(0), &messages[0])],
         1,
         &handle(),
-        &SafeText::default(),
+        &Filters::default(),
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
@@ -347,7 +350,7 @@ fn cards_of_several_days_date_each_and_stay_within_their_width() {
         &page,
         2,
         &handle(),
-        &SafeText::default(),
+        &Filters::default(),
         0,
         days,
         &LongTokens::default(),
@@ -636,4 +639,151 @@ mod service_values {
             ]
         );
     }
+}
+
+/// Messages of `texts`, each with field `pod` when given, under the store
+/// profile that allows `pod`.
+fn with_pods(texts: &[(&str, Option<&str>)]) -> Vec<SafeMessage> {
+    let config = Config::default();
+    let profile = Profile::from_toml(&format!(
+        "allow = [\"pod\"]\n{}",
+        read("profiles/store/profile.toml")
+    ))
+    .unwrap();
+    let detectors = Detectors::new(&config).unwrap();
+    let tokens = Tokenizer::new(b"master", [7; 8]);
+    let sanitizer = Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042")).unwrap();
+    texts
+        .iter()
+        .map(|(text, pod)| {
+            let message = Message {
+                time: "2026-11-25T10:04:12.345Z".parse().unwrap(),
+                service: "ledger-etl".into(),
+                level: Default::default(),
+                text: (*text).into(),
+                fields: pod
+                    .iter()
+                    .map(|p| ("pod".to_string(), serde_json::json!(p)))
+                    .collect(),
+            };
+            sanitizer.message(
+                &message,
+                &urdr_decode::tree::text(&message.text).tree,
+                &urdr_decode::tree::fields(&message.fields).tree,
+                None,
+            )
+        })
+        .collect()
+}
+
+/// The lines under the cards of `messages` filtered by `contains`, in
+/// card order, with `None` for a card that shows its match.
+fn reasons(messages: &[SafeMessage], contains: &str) -> Vec<Option<String>> {
+    let page: Vec<(ExternalId, &SafeMessage)> = messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (ExternalId::from_position(i), m))
+        .collect();
+    let out = cards(
+        &page,
+        page.len(),
+        &handle(),
+        &Filters {
+            repeated: SafeText::default(),
+            contains: Some(contains),
+        },
+        0,
+        Days::of(messages.iter().map(|m| m.time)),
+        &LongTokens::default(),
+    )
+    .to_string();
+    let lines: Vec<&str> = out.lines().collect();
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            l.strip_prefix('m')
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+        .map(|(i, _)| {
+            lines
+                .get(i + 1)
+                .filter(|l| l.starts_with("  match"))
+                .map(|l| l.to_string())
+        })
+        .collect()
+}
+
+/// `chars` characters of words, which no detector takes for a value.
+fn words(chars: usize) -> String {
+    "the order was stored and sent on to the ledger; "
+        .repeat(chars)
+        .chars()
+        .take(chars)
+        .collect()
+}
+
+/// The last `chars` characters of `text`.
+fn last(text: &str, chars: usize) -> String {
+    let all: Vec<char> = text.chars().collect();
+    all[all.len() - chars..].iter().collect()
+}
+
+#[test]
+fn a_card_says_where_contains_matched_when_it_does_not_show_it() {
+    let before = format!("{} ", words(250));
+    let long = format!("{before}needle here");
+    let messages = with_pods(&[
+        (&long, None),
+        ("a short needle", None),
+        ("ok", Some("needle-pod-1")),
+    ]);
+    let found = reasons(&messages, "needle");
+    assert_eq!(
+        found[0].as_deref(),
+        Some(format!("  match: ...{}needle here", last(&before, 40)).as_str())
+    );
+    assert_eq!(found[1], None);
+    let fields = found[2].as_deref().unwrap();
+    assert!(
+        fields.starts_with("  match in fields: ") && fields.contains("needle-pod-1"),
+        "{fields}"
+    );
+}
+
+#[test]
+fn a_match_is_shown_on_one_line_and_never_cuts_a_token() {
+    let newline = format!("{}\nneedle", words(230));
+    // The email's token ends 26 characters before the match and starts 46
+    // before it: 40 characters of context would cut it.
+    let token = format!("{} bob@example.com {}needle", words(230), words(25));
+    let matched: String = "only the end of this message says so, "
+        .repeat(4)
+        .chars()
+        .take(130)
+        .collect();
+    let long = format!("{}{matched}", words(250));
+    let messages = with_pods(&[(&newline, None), (&token, None), (&long, None)]);
+    let found = reasons(&messages, "needle");
+    assert_eq!(
+        found[0].as_deref(),
+        Some(format!("  match: ...{}\\nneedle", last(&words(230), 39)).as_str())
+    );
+    let around = found[1].as_deref().unwrap();
+    assert!(around.starts_with("  match: ...<email:"), "{around}");
+    assert!(
+        around.ends_with(&format!("> {}needle", words(25))),
+        "{around}"
+    );
+    let cut = reasons(&messages[2..], &matched);
+    assert_eq!(
+        cut[0].as_deref(),
+        Some(
+            format!(
+                "  match: ...{}... (match cut at 120 characters)",
+                &matched[..120]
+            )
+            .as_str()
+        )
+    );
 }

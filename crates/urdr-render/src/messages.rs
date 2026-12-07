@@ -3,13 +3,15 @@
 //! its newlines written as `\n`, so a log line cannot pass for another
 //! card.
 
+use std::ops::Range;
+
 use urdr_model::id::ExternalId;
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{SafeMessage, SafeNode};
 use urdr_sanitize::token::{LongTokens, Widths};
 
-use crate::text::{Days, block, level, node, width};
+use crate::text::{Days, block, fence, level, node, width};
 
 /// The most characters of a card line.
 pub const CARD: usize = 200;
@@ -66,17 +68,26 @@ fn head(id: ExternalId, message: &SafeMessage, widths: &Widths, format: &'static
     )
 }
 
-/// A page of cards; `next` is the handle, the filters of the request
-/// (`, row=r2, level=error`) and the offset to go on with when `total`
-/// cards exist past this page. `days`: those of all the handle's messages,
-/// whatever a filter leaves, so a page never changes how times read: one
-/// day is said above the cards, several put the date in each. `long`: the
-/// session's tokens printed with sixteen digits.
+/// The filters of a `messages` request: as the next page repeats them
+/// (`, row=r2, level=error`), and the text `contains` asked for, so a card
+/// that does not show it says where it matched.
+#[derive(Debug, Clone, Default)]
+pub struct Filters<'a> {
+    pub repeated: SafeText,
+    pub contains: Option<&'a str>,
+}
+
+/// A page of cards; `next` is the handle, the filters of the request and
+/// the offset to go on with when `total` cards exist past this page.
+/// `days`: those of all the handle's messages, whatever a filter leaves, so
+/// a page never changes how times read: one day is said above the cards,
+/// several put the date in each. `long`: the session's tokens printed with
+/// sixteen digits.
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
     handle: &SafeText,
-    filters: &SafeText,
+    filters: &Filters,
     offset: usize,
     days: Days,
     long: &LongTokens,
@@ -98,7 +109,13 @@ pub fn cards(
         if width(&line) > CARD {
             line = safe_format!(line.truncated(CARD - 3), "...");
         }
-        line
+        let reason = filters
+            .contains
+            .and_then(|c| matched(&line, &rendered(*id, message, long), c));
+        match reason {
+            Some(reason) => safe_format!(line, "\n", reason),
+            None => line,
+        }
     });
     let body = crate::text::joined(lines, "\n");
     // In rules-only mode there is no text, so no block is needed.
@@ -116,7 +133,7 @@ pub fn cards(
             SafeText::from(total),
             ", next: messages(",
             handle.clone(),
-            filters.clone(),
+            filters.repeated.clone(),
             ", offset=",
             SafeText::from(offset + cards.len()),
             ")"
@@ -128,18 +145,42 @@ pub fn cards(
 /// One message: its head outside, its text and fields inside a block, the
 /// text cut at `MESSAGE` characters.
 pub fn message(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> SafeText {
+    rendered(id, message, long).text
+}
+
+/// One message as [`message`] prints it, the text the filter `contains`
+/// searches, with the bytes of its head, its text and its fields.
+struct Rendered {
+    text: SafeText,
+    parts: Vec<(Range<usize>, &'static str)>,
+}
+
+const FIELDS: &str = "\n\nfields: ";
+
+fn rendered(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> Rendered {
     let widths = widths([message], long);
     let head = head(id, message, &widths, "%Y-%m-%d %H:%M:%S%.3f");
+    let mut parts = vec![(0..head.as_str().len(), "match: ")];
     let Some(text) = &message.text else {
-        return head;
+        return Rendered { text: head, parts };
     };
     let mut body = node(text, &widths);
     let cut = width(&body) > MESSAGE;
     if cut {
         body = body.truncated(MESSAGE);
     }
+    let text_end = body.as_str().len();
     if let Some(fields) = &message.fields {
         body = safe_format!(body, "\n\nfields: ", node(fields, &widths));
+    }
+    // The block opens with its fence and a newline after the head's.
+    let start = head.as_str().len() + 1 + fence(&body).as_str().len() + 1;
+    parts.push((start..start + text_end, "match: "));
+    if message.fields.is_some() {
+        parts.push((
+            start + text_end + FIELDS.len()..start + body.as_str().len(),
+            "match in fields: ",
+        ));
     }
     let mut out = safe_format!(head, "\n", block(&body));
     if cut {
@@ -150,5 +191,83 @@ pub fn message(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> Safe
             " characters"
         );
     }
-    out
+    Rendered { text: out, parts }
+}
+
+/// Characters around a match on the line that shows it, on each side.
+const AROUND: usize = 40;
+/// The most characters of the match itself on that line.
+const MATCHED: usize = 120;
+
+/// The line under a card that does not show what `contains` matched in
+/// the message as [`message`] prints it: the first match, with up to
+/// `AROUND` characters of its part (head, text or fields) on each side,
+/// a token never cut, on one line.
+fn matched(card: &SafeText, rendered: &Rendered, contains: &str) -> Option<SafeText> {
+    if contains.is_empty() || card.as_str().contains(contains) {
+        return None;
+    }
+    let full = rendered.text.as_str();
+    let at = full.find(contains)?;
+    let (part, label) = rendered
+        .parts
+        .iter()
+        .find(|(range, _)| range.contains(&at))
+        .cloned()
+        .unwrap_or((0..full.len(), "match: "));
+    let chars = |bytes: usize| full[..bytes].chars().count();
+    let (first, last) = (chars(part.start), chars(part.end));
+    let start = chars(at);
+    let length = contains.chars().count();
+    let long = length > MATCHED;
+    let (mut from, mut to) = if long {
+        (start, start + MATCHED)
+    } else {
+        (
+            start.saturating_sub(AROUND).max(first),
+            (start + length + AROUND).min(last.max(start + length)),
+        )
+    };
+    let all: Vec<char> = full.chars().collect();
+    if let Some((token, _)) = token_around(&all, from) {
+        from = token;
+    }
+    if let Some((_, token)) = token_around(&all, to) {
+        to = token;
+    }
+    let mut line = safe_format!("  ", SafeText::literal(label));
+    if from > first {
+        line.push(&SafeText::literal("..."));
+    }
+    line.push(&rendered.text.chars_between(from, to).escaped_newlines());
+    if long {
+        line = safe_format!(
+            line,
+            "... (match cut at ",
+            SafeText::from(MATCHED),
+            " characters)"
+        );
+    } else if to < last {
+        line.push(&SafeText::literal("..."));
+    }
+    Some(line)
+}
+
+/// The characters of a token `<category:hex>` that position `i` of `chars`
+/// falls strictly inside, so a cut there would split it.
+fn token_around(chars: &[char], i: usize) -> Option<(usize, usize)> {
+    if i == 0 || i >= chars.len() {
+        return None;
+    }
+    let start = (i.saturating_sub(48)..i).rev().find(|&j| chars[j] == '<')?;
+    let end = (i..chars.len().min(start + 48)).find(|&j| chars[j] == '>')? + 1;
+    let inner: String = chars[start + 1..end - 1].iter().collect();
+    let (category, hex) = inner.split_once(':')?;
+    let token = category.starts_with(|c: char| c.is_ascii_lowercase())
+        && category
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && matches!(hex.len(), 12 | 16)
+        && hex.chars().all(|c| c.is_ascii_hexdigit());
+    token.then_some((start, end))
 }
