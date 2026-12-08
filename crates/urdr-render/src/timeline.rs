@@ -653,6 +653,14 @@ fn unattached(page: &Timeline, from: usize, widths: &Widths) -> Section {
 /// line alone is over the budget, cut where no token is split.
 fn unattached_page(page: &Timeline, from: usize, widths: &Widths) -> SafeText {
     let total = page.report.report.unattached.len();
+    if total == 0 {
+        return safe_format!(
+            page.header.clone(),
+            "\n\n",
+            heading("Unattached"),
+            "\nno events without a row; messages that make no event are not counted"
+        );
+    }
     if from >= total {
         return safe_format!(
             page.header.clone(),

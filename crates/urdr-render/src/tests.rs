@@ -888,6 +888,14 @@ fn events_without_rows_are_walked_page_by_page_without_gaps_or_repeats() {
         past.ends_with("## Unattached\nno events from 30: the handle has 30"),
         "{past}"
     );
+    // None at all: said so, with what is not counted.
+    let none = unattached_page(&profile, Vec::new(), BUDGET, Some(0));
+    assert!(
+        none.ends_with(
+            "## Unattached\nno events without a row; messages that make no event are not counted"
+        ),
+        "{none}"
+    );
     // A line over the whole budget is still shown, cut, with its message.
     let narrow = unattached_page(&profile, messages, 60, Some(0));
     let line = narrow.lines().find(|l| l.starts_with("m1 ")).unwrap();

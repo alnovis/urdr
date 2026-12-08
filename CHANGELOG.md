@@ -8,6 +8,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Changed
+
+- `timeline(handle, unattached)` on a handle where every event found a
+  row says `no events without a row; messages that make no event are not
+  counted` instead of `no events from 0: the handle has 0`, so an empty
+  page is not read as every message belonging to a row.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

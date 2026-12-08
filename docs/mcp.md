@@ -229,7 +229,9 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   and those events alone, so every next page moves on: its first event is
   shown even when its line is over the budget, cut before a token with its
   message number kept. An index past the end says how many events there
-  are, with no next. `unattached` takes no `offset`, not even `offset=0`.
+  are, with no next. A handle with no such event says `no events without
+  a row; messages that make no event are not counted`: a message no rule
+  turns into an event is neither in a row nor here. `unattached` takes no `offset`, not even `offset=0`.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
   characters; more cards end with `shown 50 of 312, next:
   messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request
