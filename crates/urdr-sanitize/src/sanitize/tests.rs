@@ -1091,3 +1091,115 @@ mod protection {
         assert_eq!(field("", record, "order.missing"), None);
     }
 }
+
+mod key_values {
+    use super::*;
+
+    const VALUE: &str = "Ivan Petrov Sergeevich";
+
+    fn text(line: &str) -> String {
+        run("", "", "checkout", line, json!({}), None).0.unwrap()
+    }
+
+    /// The value as written, in base64 and URL-encoded.
+    fn forms() -> [String; 3] {
+        [
+            VALUE.to_string(),
+            STANDARD.encode(VALUE),
+            VALUE.replace(' ', "%20"),
+        ]
+    }
+
+    #[test]
+    fn a_quoted_value_after_a_secret_or_person_key_goes_whole_however_written() {
+        for (key, category) in [("password", "<secret>"), ("operatorName", "<person>")] {
+            for form in forms() {
+                for (line, expected) in [
+                    (
+                        format!("{key}: \"{form}\""),
+                        format!("{key}: \"{category}\""),
+                    ),
+                    (format!("{key}=\"{form}\""), format!("{key}=\"{category}\"")),
+                    (format!("{key}='{form}'"), format!("{key}='{category}'")),
+                ] {
+                    assert_eq!(text(&line), expected, "{line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_encoded_unquoted_value_keeps_its_key() {
+        // A person's unquoted value runs to the end of the line, a name of
+        // several words whole; a secret's to the next space.
+        for (key, category, tail) in [
+            ("password", "<secret>", " next"),
+            ("operatorName", "<person>", ""),
+        ] {
+            for form in &forms()[1..] {
+                assert_eq!(text(&format!("{key}={form}")), format!("{key}={category}"));
+                assert_eq!(
+                    text(&format!("{key}: {form} next")),
+                    format!("{key}: {category}{tail}"),
+                    "{form}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_source_bounds_the_value_not_what_decoding_made() {
+        // A quote and a line break inside the payload, a tail after it.
+        let payload = STANDARD.encode("a\"b\nc");
+        let out = text(&format!("password=\"{payload} tail\" rest"));
+        assert_eq!(out, "password=\"<secret>\" rest");
+        // An escaped quote is in the value.
+        assert_eq!(
+            text(r#"password: "a\"b c" rest"#),
+            "password: \"<secret>\" rest"
+        );
+    }
+
+    #[test]
+    fn a_query_string_keeps_the_secret_whole_and_the_other_parameters() {
+        let encoded = VALUE.replace(' ', "%20");
+        assert_eq!(
+            text(&format!("?user=x&password={encoded}&mode=read")),
+            "?user=x&password=<secret>&mode=read"
+        );
+        assert_eq!(
+            text(&format!("?password={encoded}&mode=read")),
+            "?password=<secret>&mode=read"
+        );
+    }
+
+    #[test]
+    fn json_under_a_secret_key_is_the_secret_not_structure() {
+        let payload = STANDARD.encode(r#"{"user":"ivan","pin":"1234"}"#);
+        let (out, _, _, counts) = run(
+            "",
+            "allow = [\"user\"]\n",
+            "checkout",
+            &format!("password=\"{payload}\""),
+            json!({}),
+            None,
+        );
+        assert_eq!(out.unwrap(), "password=\"<secret>\"");
+        assert_eq!(counts.hidden, 0);
+        assert_eq!(
+            text(r#"password='{"user":"ivan"}' rest"#),
+            "password='<secret>' rest"
+        );
+    }
+
+    #[test]
+    fn a_plain_note_is_as_in_0_5_0() {
+        for form in forms() {
+            assert_eq!(
+                text(&format!("note: \"{form}\"")),
+                format!("note: \"{VALUE}\""),
+                "{form}"
+            );
+        }
+    }
+}

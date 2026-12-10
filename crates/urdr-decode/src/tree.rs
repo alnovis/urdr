@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 use base64::alphabet;
 use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
-use percent_encoding::percent_decode_str;
 use serde_json::Value;
+use urdr_model::escape::{percent_decoded, unescape};
 use urdr_model::tree::{Layer, OpaqueReason, Tree};
 
 use urdr_model::norm::NormText;
@@ -500,138 +500,6 @@ fn jwt_parts(original: &str, header: &Value, depth: usize, ctx: &mut Ctx) -> Tre
     ])
 }
 
-/// The text with its escapes resolved, or None when it has none worth
-/// resolving: JSON string escapes, then bytes written as `\320` or `\xd0`
-/// when they spell non-ASCII UTF-8, as protobuf text and C write it.
-fn unescape(text: &str) -> Option<String> {
-    let json = unescape_json(text);
-    let after_json = json.as_deref().unwrap_or(text);
-    unescape_bytes(after_json).or(json)
-}
-
-/// Bytes written as `\NNN` (three octal digits) or `\xNN`, resolved run by
-/// run: a run of adjacent escapes is resolved when one of its bytes is
-/// above 0x7F and the run makes UTF-8, so a binary field next to a name
-/// does not keep the name escaped; an ASCII path such as `C:\123` stays as
-/// it is.
-fn unescape_bytes(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let escape_at = |i: usize| -> Option<(u8, usize)> {
-        if bytes.get(i) != Some(&b'\\') {
-            return None;
-        }
-        match bytes.get(i + 1)? {
-            b'x' => {
-                let hex = text.get(i + 2..i + 4)?;
-                u8::from_str_radix(hex, 16).ok().map(|b| (b, 4))
-            }
-            b'0'..=b'3' => {
-                let oct = text.get(i + 1..i + 4)?;
-                oct.bytes()
-                    .all(|b| (b'0'..=b'7').contains(&b))
-                    .then(|| u8::from_str_radix(oct, 8).ok())
-                    .flatten()
-                    .map(|b| (b, 4))
-            }
-            _ => None,
-        }
-    };
-    let mut out = String::with_capacity(text.len());
-    let mut plain = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let start = i;
-        let mut run = Vec::new();
-        while let Some((byte, len)) = escape_at(i) {
-            run.push(byte);
-            i += len;
-        }
-        if run.is_empty() {
-            i += 1;
-            continue;
-        }
-        if run.iter().any(|&b| b > 0x7F)
-            && let Ok(decoded) = std::str::from_utf8(&run)
-        {
-            out.push_str(&text[plain..start]);
-            out.push_str(decoded);
-            plain = i;
-        }
-    }
-    if plain == 0 {
-        return None;
-    }
-    out.push_str(&text[plain..]);
-    Some(out)
-}
-
-/// The text with JSON string escapes resolved, when it holds an escaped
-/// quote or a `\uXXXX`; other backslashes stay.
-fn unescape_json(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let escaped = bytes
-        .windows(2)
-        .enumerate()
-        .any(|(i, w)| w == b"\\\"" || (w == b"\\u" && hex4(&text[i + 2..]).is_some()));
-    if !escaped {
-        return None;
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        let Some(&(_, next)) = chars.peek() else {
-            out.push(c);
-            break;
-        };
-        let simple = match next {
-            '"' => Some('"'),
-            '\\' => Some('\\'),
-            '/' => Some('/'),
-            'n' => Some('\n'),
-            't' => Some('\t'),
-            'r' => Some('\r'),
-            'b' => Some('\u{8}'),
-            'f' => Some('\u{c}'),
-            _ => None,
-        };
-        if let Some(s) = simple {
-            out.push(s);
-            chars.next();
-        } else if let Some(unit) = (next == 'u').then(|| hex4(&text[i + 2..])).flatten() {
-            let low = (0xD800..0xDC00)
-                .contains(&unit)
-                .then(|| text.get(i + 6..i + 8).filter(|s| *s == "\\u"))
-                .flatten()
-                .and_then(|_| hex4(&text[i + 8..]))
-                .filter(|low| (0xDC00..0xE000).contains(low));
-            let (code, len) = match low {
-                Some(low) => (0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00), 11),
-                None => (unit, 5),
-            };
-            out.push(char::from_u32(code).unwrap_or('\u{FFFD}'));
-            for _ in 0..len {
-                chars.next();
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Some(out)
-}
-
-fn hex4(text: &str) -> Option<u32> {
-    let digits = text.get(..4)?;
-    digits
-        .bytes()
-        .all(|b| b.is_ascii_hexdigit())
-        .then(|| u32::from_str_radix(digits, 16).ok())
-        .flatten()
-}
-
 /// A character that continues a word, so a run cannot start after it.
 fn word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '+' | '/' | '_' | '-' | '%')
@@ -643,35 +511,6 @@ fn url_end(c: char) -> bool {
             c,
             '"' | '\'' | '`' | '<' | '>' | '(' | ')' | '[' | ']' | '{' | '}'
         )
-}
-
-/// None when the run holds no valid `%XX`; else the decoded text, or None
-/// inside when a `%` starts no valid `%XX` or the bytes are not UTF-8.
-fn percent_decoded(run: &str) -> Option<Option<String>> {
-    let bytes = run.as_bytes();
-    let (mut valid, mut invalid) = (false, false);
-    for (i, _) in run.match_indices('%') {
-        let hex = bytes
-            .get(i + 1..i + 3)
-            .is_some_and(|h| h.iter().all(u8::is_ascii_hexdigit));
-        if hex {
-            valid = true;
-        } else {
-            invalid = true;
-        }
-    }
-    if !valid {
-        return None;
-    }
-    if invalid {
-        return Some(None);
-    }
-    Some(
-        percent_decode_str(run)
-            .decode_utf8()
-            .ok()
-            .map(|s| s.into_owned()),
-    )
 }
 
 fn base64_char(b: u8) -> bool {

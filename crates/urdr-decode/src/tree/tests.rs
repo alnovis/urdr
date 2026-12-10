@@ -85,61 +85,6 @@ mod algorithms {
     }
 
     #[test]
-    fn percent_decoding_is_all_or_nothing() {
-        assert_eq!(percent_decoded("a%41"), Some(Some("aA".into())));
-        assert_eq!(percent_decoded("a+b%20c"), Some(Some("a+b c".into())));
-        assert_eq!(percent_decoded("100%"), None);
-        assert_eq!(percent_decoded("plain"), None);
-        assert_eq!(percent_decoded("%41%4"), Some(None));
-        assert_eq!(percent_decoded("%41%zz"), Some(None));
-        assert_eq!(percent_decoded("%FF"), Some(None));
-    }
-
-    #[test]
-    fn unescape_resolves_json_escapes() {
-        let bs = "\\";
-        let pair = [bs, "ud83d", bs, "ude00"].concat();
-        assert_eq!(
-            unescape(&format!("{bs}\"a{bs}\" {pair}")).as_deref(),
-            Some("\"a\" \u{1F600}")
-        );
-        let lone = [bs, "ud83d x"].concat();
-        assert_eq!(unescape(&lone).as_deref(), Some("\u{FFFD} x"));
-        assert_eq!(
-            unescape(&format!("{bs}\"{bs}n{bs}t{bs}{bs}")).as_deref(),
-            Some("\"\n\t\\")
-        );
-        assert_eq!(unescape(r"C:\users\new"), None);
-    }
-
-    #[test]
-    fn unescape_resolves_bytes_that_spell_non_ascii_utf8() {
-        // Protobuf text writes non-ASCII as octal bytes, C as \x bytes.
-        assert_eq!(
-            unescape(r#"user: "\320\234\320\221 \342\204\226 47""#).as_deref(),
-            Some("user: \"\u{41c}\u{411} \u{2116} 47\"")
-        );
-        assert_eq!(
-            unescape(r"name \xd0\x9c\xd0\x91").as_deref(),
-            Some("name \u{41c}\u{411}")
-        );
-        // Escaped quotes and octal bytes in one text.
-        assert_eq!(
-            unescape(r#"a \"b\" \320\234"#).as_deref(),
-            Some("a \"b\" \u{41c}")
-        );
-        // ASCII bytes alone change nothing; bytes that are not UTF-8 stay.
-        assert_eq!(unescape(r"C:\123\x41"), None);
-        assert_eq!(unescape(r"\377\376"), None);
-        // Each run of escapes is judged apart: a binary field does not
-        // keep the name next to it escaped.
-        assert_eq!(
-            unescape(r#"sign: "\377\376\001" name: "\320\234\320\221""#).as_deref(),
-            Some("sign: \"\\377\\376\\001\" name: \"\u{41c}\u{411}\"")
-        );
-    }
-
-    #[test]
     fn json_at_takes_structures_and_reports_what_it_read() {
         let (found, read) = json_at(r#"{"a":{"b":[1,{"c":2}]}} tail"#);
         assert_eq!(found.map(|(_, len)| len), Some(23));

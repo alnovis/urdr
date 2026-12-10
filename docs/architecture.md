@@ -95,7 +95,10 @@ sanitized text and render.
 
 ## Data model
 
-All in `urdr-model`, with no logic beyond construction and traversal.
+All in `urdr-model`, with no logic beyond construction and traversal, apart
+from the escapes of log text (`escape`): the decoder resolves them into
+layers, and the sanitizer resolves a value alone to bound it by the text
+as written.
 
 - `NormText`: text after the Unicode step (obfuscation.md, "Pipeline",
   step 1). Its only constructor normalizes, so a function that takes it
@@ -168,7 +171,7 @@ its own. Everything else is a module.
 
 | Crate | Owns | Depends on | Must not depend on |
 |---|---|---|---|
-| `urdr-model` | Messages, trees, paths, `Report<T>`, ids; Unicode normalization (`NormText`) | -- | any other crate of the workspace, network crates |
+| `urdr-model` | Messages, trees, paths, `Report<T>`, ids; Unicode normalization (`NormText`); the escapes of log text (`escape`: URL percent-encoding, JSON string escapes, escaped bytes), which the decoder and the sanitizer share | -- | any other crate of the workspace, network crates |
 | `urdr-config` | TOML schema of config, sources, profiles, categories, schemas; loading, merging, validation; JSON Schema; the path matcher the engine and the sanitizer share (`path.rs`) | model | source, network crates |
 | `urdr-decode` | URL, JSON escapes, base64, JSON in text, normalizing every layer; protobuf (text, binary) and TLV behind features `proto` and `tlv` | model, config | sanitize, source, network crates |
 | `urdr-sanitize` | `SafeText`; forged-token escaping, allowlist, detectors, checksum primitives, canonical forms, HMAC tokens, epochs, token map | model, config | engine, source, render, network crates |
