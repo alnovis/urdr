@@ -174,6 +174,32 @@ fn no_answer_reveals_nothing_and_another_epoch_finds_nothing() {
 
 #[cfg(unix)]
 #[test]
+fn a_layer_folded_into_one_token_is_a_credential() {
+    let dir = config("reveal-layer");
+    // A person's value first, then a secret whose value cannot be placed
+    // in the decoded text: the layer becomes one opaque token, which a
+    // contact category must not stand for.
+    std::fs::write(
+        dir.join("fixture.jsonl"),
+        "{\"time\":\"2026-11-25T10:01:00Z\",\"service\":\"auth\",\"level\":\"info\",\
+         \"text\":\"order 1042 ?operatorName=Ivan&password=ab%E2%80%8Bcd&mode=read\"}\n",
+    )
+    .unwrap();
+    let (line, page) = messages(&dir);
+    assert!(!page.contains("<person:"), "{page}");
+    assert!(!page.contains("Ivan") && !page.contains("abcd"), "{page}");
+    let (epoch, token) = (epoch(&line), token(&page, "opaque"));
+    let args = reveal_args(&dir, &token, &epoch, &[]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = urd_env(&dir, &args, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        format!("error: {token} is a credential (opaque); add --credential to reveal it\n")
+    );
+}
+
+#[test]
 fn a_credential_needs_the_flag_and_asks_its_own_question() {
     let dir = config("reveal-secret");
     let (line, page) = messages(&dir);

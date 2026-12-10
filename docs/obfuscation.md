@@ -268,7 +268,10 @@ other categories (`postgres://u:p@host` holds something like an email):
   token of the key's category, while the other parameters stay readable.
   A value decoded to JSON is the key's value too, not structure for
   `allow`. A value whose decoded place in the text cannot be found takes
-  the whole text it was decoded with into one token.
+  the whole text it was decoded with into one `opaque` token, a
+  credential to `urd reveal`: that text may hold the values of several
+  keys, and the category of none of them may stand for a secret among
+  them.
 - **Personal key names.** A name, a personal id or a birth date has no
   form a detector could see; only the key in front of it tells. A key,
   lower-cased and without `_` and `-`, is personal when it is `address`

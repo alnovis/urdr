@@ -406,7 +406,9 @@ impl<'a> Sanitizer<'a> {
     /// secret or person key is bounded in the source, decoded alone, and
     /// found at the same place of the decoded text, where it becomes one
     /// token of the key's category; the rest goes as before. A value that
-    /// cannot be placed so takes the whole text into one token.
+    /// cannot be placed so takes the whole text into one opaque token: it
+    /// may hold values of several keys, and no one key's category, a
+    /// contact one least of all, may stand for a secret among them.
     fn layer_node(
         &self,
         layer: Layer,
@@ -417,13 +419,13 @@ impl<'a> Sanitizer<'a> {
         projected: &mut Vec<Projected>,
     ) -> SafeNode {
         let found = self.detectors.key_values(original.as_str());
-        let Some(first) = found.first() else {
+        if found.is_empty() {
             return self.text_node(decoded, states, counts, projected);
-        };
+        }
         let whole = || {
-            let token =
-                self.detectors
-                    .key_value_token(first.category, original.as_str(), self.tokens);
+            let token = self
+                .detectors
+                .key_value_token("opaque", original.as_str(), self.tokens);
             SafeNode::Text(vec![Piece::Token(token)])
         };
         let json = layer == Layer::Escape && escape::json_escaped(original.as_str());

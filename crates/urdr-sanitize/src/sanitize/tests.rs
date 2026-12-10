@@ -1161,6 +1161,14 @@ mod key_values {
     }
 
     #[test]
+    fn a_layer_whose_value_cannot_be_placed_is_one_opaque_token() {
+        // A zero-width space the Unicode step drops from the decoded text:
+        // the secret decoded alone no longer matches its place there.
+        let line = "?operatorName=Ivan&password=ab%E2%80%8Bcd&mode=read";
+        assert_eq!(text(line), "<opaque>");
+    }
+
+    #[test]
     fn a_query_string_keeps_the_secret_whole_and_the_other_parameters() {
         let encoded = VALUE.replace(' ', "%20");
         assert_eq!(
