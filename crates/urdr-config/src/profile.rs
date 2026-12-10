@@ -68,6 +68,44 @@ pub struct Profile {
     /// `"logical"`: structured fields go by the names a source declares in
     /// `[fields]`, not by the collector's.
     pub field_names: Option<FieldNames>,
+    /// Values `message` prints with runs of stack frames folded.
+    #[serde(default, rename = "fold")]
+    pub folds: Vec<Fold>,
+}
+
+/// One value whose stack frames `message` folds: a field of the message or
+/// its text, never both.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fold {
+    /// A string value in the sanitized fields of a message, named in
+    /// output as written; `path` parses it.
+    pub field: Option<ConfigText>,
+    /// `true`: the message text.
+    pub text: Option<bool>,
+    /// A line that is a stack frame.
+    pub frame: String,
+    /// A line that starts the next cause; `head` counts anew after it.
+    pub cause: Option<String>,
+    /// Frames never folded.
+    #[serde(default)]
+    pub keep: Vec<String>,
+    /// Frames kept at the top of each cause.
+    #[serde(default = "default_head")]
+    pub head: usize,
+}
+
+fn default_head() -> usize {
+    1
+}
+
+impl Fold {
+    /// The path of `field`; checked at load.
+    pub fn path(&self) -> Option<Path> {
+        self.field
+            .as_ref()
+            .map(|text| Path::parse(text).expect("fold fields are checked at load"))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -774,6 +812,7 @@ impl Profile {
                 ));
             }
         }
+        self.fold_problems(&mut problems);
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
                 problems.push(Problem::new(place, problem));
@@ -789,6 +828,91 @@ impl Profile {
             ));
         }
         problems
+    }
+
+    /// Each fold selects one value once, by a path output prints by name,
+    /// with patterns that compile, in a mode where the value goes out.
+    fn fold_problems(&self, problems: &mut Vec<Problem>) {
+        let mut selected = BTreeSet::new();
+        for (i, fold) in self.folds.iter().enumerate() {
+            let at = format!("fold {}", i + 1);
+            let here = |name: &str| Place::new(&at, item(&["fold"], i, &[name]));
+            let selector = match (&fold.field, fold.text) {
+                (Some(_), Some(_)) => {
+                    problems.push(Problem::new(
+                        here("text"),
+                        "field and text are both set; a fold takes one",
+                    ));
+                    None
+                }
+                (None, Some(false)) => {
+                    problems.push(Problem::new(
+                        here("text"),
+                        "text = false selects nothing; write text = true or field",
+                    ));
+                    None
+                }
+                (None, None) => {
+                    problems.push(Problem::new(
+                        Place::new(&at, item(&["fold"], i, &[])),
+                        "one of field or text = true is required",
+                    ));
+                    None
+                }
+                (None, Some(true)) => Some(("text", "text".to_string())),
+                (Some(text), None) => {
+                    let path = match Path::parse(text) {
+                        Ok(path) => path,
+                        Err(e) => {
+                            problems.push(Problem::new(here("field"), e.to_string()));
+                            continue;
+                        }
+                    };
+                    let literal = path
+                        .parts()
+                        .iter()
+                        .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
+                    if !literal {
+                        problems.push(Problem::new(
+                            here("field"),
+                            format!("'{path}' names one value: no '*' or '[]'"),
+                        ));
+                    } else if !self.allow.contains(&path) {
+                        problems.push(Problem::new(
+                            here("field"),
+                            format!(
+                                "'{path}' is not written as it is in allow; \
+                                 output would never show it"
+                            ),
+                        ));
+                    }
+                    Some(("field", format!("field '{path}'")))
+                }
+            };
+            if let Some((name, selector)) = selector
+                && !selected.insert(selector.clone())
+            {
+                problems.push(Problem::new(
+                    here(name),
+                    format!("{selector} is folded already"),
+                ));
+            }
+            let patterns = [("frame", &fold.frame)]
+                .into_iter()
+                .chain(fold.cause.iter().map(|c| ("cause", c)))
+                .chain(fold.keep.iter().map(|k| ("keep", k)));
+            for (name, pattern) in patterns {
+                if let Err(e) = pattern::compile(pattern) {
+                    problems.push(Problem::new(here(name), e.to_string()));
+                }
+            }
+            if self.text == Some(TextMode::RulesOnly) {
+                problems.push(Problem::new(
+                    Place::new(&at, item(&["fold"], i, &[])),
+                    "fold has no effect: text is \"rules-only\", so no text or field reaches output",
+                ));
+            }
+        }
     }
 
     /// What would silently do nothing: an event half declared, settings of
@@ -938,6 +1062,14 @@ impl Profile {
                 p.as_str(),
             )
         }));
+        for (i, fold) in self.folds.iter().enumerate() {
+            if let Some(field) = &fold.field {
+                printed.push((
+                    Place::new(format!("fold {}", i + 1), item(&["fold"], i, &["field"])),
+                    field.as_str(),
+                ));
+            }
+        }
         if let Some(description) = &self.description {
             printed.push((
                 Place::new("description", keys(&["description"])),
@@ -1241,6 +1373,64 @@ mod tests {
                  [categories]; output would never show it by this name",
                 "service_values: 'host' is not written as it is in allow or [categories]; \
                  output would never show it by this name",
+            ]
+        );
+    }
+
+    #[test]
+    fn fold_selects_one_printed_value_once() {
+        let profile = |folds: &str| {
+            format!(
+                "key = '^[0-9]+$'\nexample = \"1\"\n\
+                 allow = [\"stack_trace\", \"error.*\"]\n{folds}"
+            )
+        };
+        let fold = |selector: &str| format!("[[fold]]\n{selector}\nframe = '^\\s+at '\n");
+        let valid = profile(&format!(
+            "{}{}cause = '^Caused by: '\nkeep = ['^\\s+at o\\.e\\.k\\.']\nhead = 2\n",
+            fold("field = \"stack_trace\""),
+            fold("text = true")
+        ));
+        assert!(problems(&valid).is_empty(), "{:?}", problems(&valid));
+        let folds = Profile::from_toml(&valid).unwrap().folds;
+        assert_eq!((folds[0].head, folds[1].head), (1, 2));
+        assert_eq!(
+            problems(&profile(
+                &[
+                    fold("field = \"stack_trace\"\ntext = true"),
+                    fold("text = false"),
+                    "[[fold]]\nframe = 'at'\n".to_string(),
+                    fold("field = \"error.*\""),
+                    fold("field = \"trace\""),
+                    fold("text = true"),
+                    fold("text = true"),
+                ]
+                .concat()
+            )),
+            [
+                "fold 1: field and text are both set; a fold takes one",
+                "fold 2: text = false selects nothing; write text = true or field",
+                "fold 3: one of field or text = true is required",
+                "fold 4: 'error.*' names one value: no '*' or '[]'",
+                "fold 5: 'trace' is not written as it is in allow; output would never show it",
+                "fold 7: text is folded already",
+            ]
+        );
+        let broken = problems(&profile(
+            "[[fold]]\nfield = \"stack_trace\"\nframe = '('\ncause = ')'\nkeep = ['[']\n",
+        ));
+        assert_eq!(broken.len(), 3, "{broken:?}");
+        assert!(
+            broken.iter().all(|p| p.starts_with("fold 1: ")),
+            "{broken:?}"
+        );
+        assert_eq!(
+            problems(&format!(
+                "text = \"rules-only\"\n{}",
+                profile(&fold("field = \"stack_trace\""))
+            )),
+            [
+                "fold 1: fold has no effect: text is \"rules-only\", so no text or field reaches output"
             ]
         );
     }

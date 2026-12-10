@@ -157,6 +157,64 @@ fn messages_and_message_need_a_closed_window() {
 }
 
 #[test]
+fn message_folds_what_the_profile_folds_and_full_unfolds_it() {
+    let dir = scratch().join("fold-cli");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    std::fs::write(
+        dir.join("stack.jsonl"),
+        r#"{"time":"2026-11-25T10:00:00Z","service":"api","level":"error","text":"failed 1042","fields":{"stack_trace":"x.Err: boom\n\tat a.A.one(A.java:1)\n\tat s.L.a(L.java:1)\n\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)"}}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sources/app.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            dir.join("stack.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("profiles/fold.toml"),
+        "key = '^[0-9]+$'\nexample = \"1042\"\nsearch = [{ contains = \"{key}\" }]\n\
+         allow = [\"stack_trace\"]\n[[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n",
+    )
+    .unwrap();
+    let message = |full: &[&str]| {
+        let mut args = vec![
+            "--config-dir",
+            dir.to_str().unwrap(),
+            "message",
+            "m1",
+            "--profile",
+            "fold",
+            "--key",
+            "1042",
+            "--source",
+            "app",
+        ];
+        args.extend_from_slice(&WINDOW);
+        args.extend_from_slice(full);
+        let out = urd(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let folded = message(&[]);
+    assert!(
+        folded.contains("x.Err: boom\n\tat a.A.one(A.java:1)\n\t... 3 frames")
+            && folded.ends_with("\nfolded frames: stack_trace 3 of 4; full: rerun with --full\n"),
+        "{folded}"
+    );
+    let full = message(&["--full"]);
+    assert!(
+        full.contains("\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)")
+            && !full.contains("folded frames"),
+        "{full}"
+    );
+}
+
+#[test]
 fn another_count_of_messages_is_refused() {
     let mut rest = WINDOW.to_vec();
     rest.extend_from_slice(&["--expect-messages", "18"]);

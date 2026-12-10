@@ -20,7 +20,7 @@ Deny rules for the client are in `clients/` (threat-model.md).
 | `profiles` | -- | Profiles: name, description, key format (regex + example), filters, link targets. A sensitive key shows how it is asked instead of an example: `key: phone, asked from the user by the client; call timeline without key`, or for a `credential` category `key: card, not available in local mode` |
 | `timeline` | `profile`, `key?`, `source`, `from?`, `to?`, `filter?`; or `handle`, `offset` | Summary: header (with epoch and token scheme version), checks, trace, rows, row links, services; a `handle`. With `handle` and `offset`, the same report again from the cache, rows from `offset` |
 | `messages` | `handle`, `row?`, `service?`, `level?`, `contains?`, `offset?`, `limit?` | A page of message cards: id (`m17`), time, service, level, first line |
-| `message` | `handle`, `id` | One message in full: text and allowed fields |
+| `message` | `handle`, `id`, `full?` | One message in full: text and allowed fields. A profile with `[[fold]]` folds runs of stack frames (profiles.md, "Folded stack traces"); `full=true` unfolds them |
 | `context` | `handle` | v2: metrics around the timeline |
 
 A message id is `m` and the position of the message in its handle, sorted by
@@ -155,8 +155,10 @@ turn the filter into an oracle: `contains = "ivan@example.com"` returning a
 non-empty page confirms the value without any token in the output. For the same
 reason `message` returns text after replacement.
 
-It matches the message as `message` prints it: the head, the text up to
-20 000 characters and the fields that may reach output. A card shows only
+It matches the message as `message` prints it with `full=true`: the head,
+the text up to 20 000 characters and the fields that may reach output,
+nothing folded. A match inside folded frames shows only with `full=true`.
+A card shows only
 its first 200 characters and no fields, so a card that does not show its
 match gets one more line under it with the first match and up to 40
 characters around it, within the same part:
@@ -239,7 +241,12 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   so the next page is of the same selection. A filter is said back only
   as the text of a card it matched: a value that matched nothing yields no
   page to go on from.
-- `message`: up to 20 000 characters of text.
+- `message`: up to 20 000 characters of text. Frames a profile folds are
+  folded before the text is cut, so a cause past 20 000 characters can
+  show folded and not unfolded. A line under a folded message counts them
+  and says how to unfold: `folded frames: stack_trace 118 of 131; full:
+  message(handle=h-3fa91c0e7b2d4f18, id=m4, full=true)`, or `rerun with
+  --full` in the CLI.
 - Delays: `+80 ms` below a second, `+1.1 s` below a minute, `+2m 05s` below
   an hour, `+3h 12m` above. Times are UTC; the days of the handle's
   messages, the expansion's included, decide once how every page of it

@@ -8,6 +8,15 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Added
+
+- `[[fold]]` in a profile folds stack traces in `message`: a run of frames
+  becomes `... N frames`, keeping the exception, each cause, the first
+  frames of each cause and frames `keep` matches, with a line under the
+  message that counts them. `message(..., full=true)` and `urd message
+  --full` print the message as before; `messages` and `contains` do not
+  change. See docs/profiles.md, "Folded stack traces".
+
 ### Changed
 
 - `timeline(handle, unattached)` on a handle where every event found a

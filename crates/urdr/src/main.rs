@@ -18,7 +18,7 @@ use urdr_app::audit::{Audit, Field};
 use urdr_app::golden::{self, GoldenError, Layout};
 use urdr_app::secrets::{self, MasterSource};
 use urdr_app::sources::Probe;
-use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, check, parse_time};
+use urdr_app::{App, AppError, MessagesRequest, TimelineRequest, Unfold, check, parse_time};
 use urdr_config::catalog::Catalog;
 use urdr_config::config::{Config, ConfigError};
 use urdr_config::error::TomlError;
@@ -68,6 +68,9 @@ enum Command {
         id: String,
         #[command(flatten)]
         request: RequestArgs,
+        /// The stack frames the profile folds, unfolded.
+        #[arg(long)]
+        full: bool,
     },
     /// The value behind a token, shown at the terminal only: fetches the
     /// messages of the output that showed it again (obfuscation.md,
@@ -288,7 +291,7 @@ fn main() -> ExitCode {
             ..
         } => timeline(dir, &request, offset, unattached),
         Command::Messages { request, filters } => messages(dir, &request, &filters),
-        Command::Message { id, request } => message(dir, &request, &id),
+        Command::Message { id, request, full } => message(dir, &request, &id, full),
         Command::Reveal(args) => reveal::reveal(dir, &args),
         Command::Profile {
             command:
@@ -802,12 +805,14 @@ fn messages(dir: Option<&Path>, request: &RequestArgs, filters: &Filters) -> Exi
     run().err().unwrap_or(ExitCode::SUCCESS)
 }
 
-fn message(dir: Option<&Path>, request: &RequestArgs, id: &str) -> ExitCode {
+fn message(dir: Option<&Path>, request: &RequestArgs, id: &str, full: bool) -> ExitCode {
     let run = || -> Result<(), ExitCode> {
         fixed_window(request, "message")?;
         let mut app = app(dir, "cli")?;
         let handle = open(&mut app, request)?;
-        let card = app.message(&handle, id).map_err(|e| refused(&e))?;
+        let card = app
+            .message_with(&handle, id, full, Unfold::Flag)
+            .map_err(|e| refused(&e))?;
         println!("{}\n{card}", app.epoch_line());
         Ok(())
     };

@@ -21,7 +21,7 @@ use urdr_model::id::{ExternalId, InternalId, Scope};
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::raw::FieldRef;
-use urdr_render::{BUDGET, Timeline};
+use urdr_render::{BUDGET, Folder, Timeline};
 use urdr_sanitize::detect::{Detectors, Piece};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
@@ -1476,12 +1476,25 @@ impl App {
         ))
     }
 
+    /// [`Self::message_with`] folded, naming the call that unfolds.
     pub fn message(&self, handle: &str, id: &str) -> Result<SafeText, AppError> {
-        let result = self.message_unaudited(handle, id);
+        self.message_with(handle, id, false, Unfold::Call)
+    }
+
+    /// One message; with `full`, the values its profile folds unfolded.
+    pub fn message_with(
+        &self,
+        handle: &str,
+        id: &str,
+        full: bool,
+        unfold: Unfold,
+    ) -> Result<SafeText, AppError> {
+        let result = self.message_unaudited(handle, id, full, unfold);
         let mut fields = vec![
             ("epoch", Field::text(self.shared.tokens.epoch().as_str())),
             ("handle", Field::long(self.audit_text(handle))),
             ("id", Field::long(self.audit_text(id))),
+            ("full", Field::flag(full)),
         ];
         if let Err(error) = &result {
             fields.push(("refused", Field::long(error.text().as_str())));
@@ -1490,7 +1503,13 @@ impl App {
         result
     }
 
-    fn message_unaudited(&self, handle: &str, id: &str) -> Result<SafeText, AppError> {
+    fn message_unaudited(
+        &self,
+        handle: &str,
+        id: &str,
+        full: bool,
+        unfold: Unfold,
+    ) -> Result<SafeText, AppError> {
         let handle_id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(handle_id)?;
         let position = id
@@ -1501,12 +1520,40 @@ impl App {
             .ok_or(AppError::NoMessage {
                 messages: handle.messages.len(),
             })?;
-        Ok(urdr_render::message(
-            ExternalId::from_position(position),
-            &handle.messages[position],
-            &self.shared.tokens.long_tokens(),
+        let id = ExternalId::from_position(position);
+        let message = &handle.messages[position];
+        let long = self.shared.tokens.long_tokens();
+        let folds = match self.shared.catalog.profiles.get(handle.profile.as_str()) {
+            Some(profile) if !full => profile.folds.as_slice(),
+            _ => &[],
+        };
+        if folds.is_empty() {
+            return Ok(urdr_render::message(id, message, &long));
+        }
+        let folders: Vec<Folder> = folds.iter().map(Folder::new).collect();
+        let unfold = match unfold {
+            Unfold::Call => safe_format!(
+                "message(handle=",
+                handle.name.clone(),
+                ", id=",
+                SafeText::from(id),
+                ", full=true)"
+            ),
+            Unfold::Flag => SafeText::literal("rerun with --full"),
+        };
+        Ok(urdr_render::folded_message(
+            id, message, &long, &folders, &unfold,
         ))
     }
+}
+
+/// How a folded `message` says to get it unfolded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unfold {
+    /// `message(handle=..., id=..., full=true)`, for MCP.
+    Call,
+    /// `rerun with --full`, for the CLI.
+    Flag,
 }
 
 /// The targets of a profile's links that the catalog configures: their key

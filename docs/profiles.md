@@ -34,6 +34,7 @@ frozen (see "Validation").
 | Checks | `[[check]]` with `kind` from a built-in set | `duplicate`, `gaps`, `tag`, `missing`, `latency`; `rejected` and levels always on |
 | Row links | `correlate` | Which token categories are reported across rows |
 | Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
+| Folded frames | `[[fold]]` with `field` or `text = true`, `frame`, `cause`, `keep`, `head` | `message` prints runs of stack frames as one line with their count; `full` unfolds (see "Folded stack traces") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
 
@@ -332,6 +333,60 @@ worker version: no field 12
   `urd profile check` warns about that, and about a `layout` without
   `services`.
 
+## Folded stack traces
+
+A stack trace of a Java service runs to a hundred frames and more of
+servlet filters, the security chain and streams; what tells the cause is
+the exception, each cause, and a frame or two of the application's own
+code. `[[fold]]` makes `message` print a run of other frames as one line
+with its count:
+
+```toml
+allow = ["stack_trace"]
+
+[[fold]]
+field = "stack_trace"
+frame = '^\s+at '
+cause = '^Caused by: '
+keep = ['^\s+at c\.e\.s\.']
+```
+
+```
+c.e.s.e.BadRequestException: store.not.connected
+	at c.e.s.s.OrderService.requireStore(OrderService.java:357)
+	at c.e.s.s.OrderService.place(OrderService.java:137)
+	at c.e.s.w.OrderController.place(OrderController.java:45)
+	... 11 frames
+```
+
+and under the message:
+
+```
+folded frames: stack_trace 118 of 131; full: message(handle=h-3fa91c0e7b2d4f18, id=m4, full=true)
+```
+
+- `field` names a string value among the fields of a message, written as
+  it is in `allow`; `text = true` names the message text instead. JSON
+  inside the text is not reached by `field`. A message without the value,
+  or with an object, an array or text with decoded payloads there, prints
+  as it is.
+- The first line, the exception and its message, always stays. A line
+  `cause` matches stays and starts the next cause. A frame stays when it
+  is one of the first `head` frames of its cause (1 by default) or `keep`
+  matches it; the other frames in a row become `... N frames`, a single
+  one stays as it is. Any other line stays: `... 42 more`, the rest of a
+  message, `Suppressed:`, which starts a cause only when `cause` matches
+  it.
+- Patterns match the text as `message` prints it, after every detector.
+  Package names here may be shortened by the encoder (`c.e.s.` for
+  `com.example.shop`): `keep` follows what the field holds.
+- Only `message` folds. Folding comes before the text is cut at 20 000
+  characters, so a late cause can show folded and not unfolded.
+  `message(..., full=true)` and `urd message --full` print the message
+  as without `[[fold]]`; `messages` cards and `contains` see it so too
+  (mcp.md, "Filters work on pseudonymized text only").
+- The line under the message shows only when a frame was folded.
+
 ## Example: orders of one store
 
 Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
@@ -570,6 +625,21 @@ Without `group_by`, all rows are one group.
 |---|---|---|---|
 | `service` | a service name | required | Whose messages it names |
 | `root` | one plain name | required | The name of the first JSON in their text, for paths of `allow` and `[categories]`; a rule's `root` wins. A rule that can match a message of this service (its `service`, or none) must give the same `root` or none: two names for one JSON would let a category under one name miss a value read under the other, and the profile is refused |
+
+### `[[fold]]`
+
+Each names one value; the same value twice is refused, and so is any
+`[[fold]]` under the profile's own `text = "rules-only"`. Under
+`rules-only` from `config.toml`, `urd profile check` warns.
+
+| Key | Value | Default | What it does |
+|---|---|---|---|
+| `field` | a path | one of `field` and `text` | A string value among the fields of a message; no `*` or `[]`, written as it is in `allow` |
+| `text` | `true` | one of `field` and `text` | The message text; `false` is refused |
+| `frame` | regex | required | A line that is a stack frame |
+| `cause` | regex | none | A line that starts the next cause; `head` counts anew after it |
+| `keep` | list of regexes | empty | Frames never folded |
+| `head` | a whole number | 1 | Frames kept at the top of each cause |
 
 ## Regexes
 

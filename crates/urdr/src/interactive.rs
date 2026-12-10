@@ -9,7 +9,7 @@ use std::path::Path;
 use clap::{Parser, Subcommand};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
-use urdr_app::{App, AppError, MessagesRequest};
+use urdr_app::{App, AppError, MessagesRequest, Unfold};
 
 use crate::{Filters, RequestArgs, RevealArgs, command_line_key, group_value, open_async};
 
@@ -80,6 +80,9 @@ enum Command {
         /// The fetch it is in; the last one by default.
         #[arg(long)]
         handle: Option<String>,
+        /// The stack frames the profile folds, unfolded.
+        #[arg(long)]
+        full: bool,
     },
     /// The value behind a token of this session, shown at the terminal
     /// only: the fetch that showed it is made again, as urd reveal does.
@@ -381,9 +384,12 @@ impl Session<'_> {
                     })?
                     .to_string())
             }
-            Command::Message { id, handle } => {
+            Command::Message { id, handle, full } => {
                 let handle = handle.unwrap_or_else(|| self.current.clone());
-                Ok(self.app.message(&handle, &id)?.to_string())
+                Ok(self
+                    .app
+                    .message_with(&handle, &id, full, Unfold::Flag)?
+                    .to_string())
             }
             Command::Reveal {
                 token,

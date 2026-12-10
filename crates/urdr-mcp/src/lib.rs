@@ -142,6 +142,9 @@ pub struct MessageParams {
     /// A message id from messages, m<N>.
     #[serde(deserialize_with = "args::id")]
     pub id: String,
+    /// true: the stack frames the profile folds, unfolded.
+    #[serde(default)]
+    pub full: bool,
 }
 
 #[tool_router(router = tool_router)]
@@ -239,7 +242,10 @@ impl Server {
         )
     )]
     async fn message(&self, Parameters(p): Parameters<MessageParams>) -> Answer {
-        answer(self.app.message(&p.handle, &p.id))
+        answer(
+            self.app
+                .message_with(&p.handle, &p.id, p.full, urdr_app::Unfold::Call),
+        )
     }
 }
 

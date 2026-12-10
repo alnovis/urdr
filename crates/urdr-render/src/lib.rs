@@ -7,11 +7,13 @@
 //! Depends on `urdr-model`, `urdr-sanitize` and `urdr-config` (to read the
 //! profile). Must not depend on `urdr-engine` or `urdr-source`.
 
+mod fold;
 mod messages;
 mod text;
 mod timeline;
 
-pub use messages::{CARD, Filters, MESSAGE, cards, message};
+pub use fold::Folder;
+pub use messages::{CARD, Filters, MESSAGE, cards, folded_message, message};
 pub use text::{Days, duration};
 pub use timeline::{FieldValues, More, RowLink, Timeline, ValueSpan, timeline};
 

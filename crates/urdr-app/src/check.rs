@@ -141,6 +141,16 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
             ));
         }
     }
+    // The profile's own "rules-only" is refused at load.
+    if !profile.folds.is_empty()
+        && profile.text != Some(TextMode::RulesOnly)
+        && config.text_for(profile) == TextMode::RulesOnly
+    {
+        checked.warnings.push(Problem::new(
+            bare("fold"),
+            "fold has no effect: config.toml sets \"rules-only\", so no text or field reaches output",
+        ));
+    }
     // A missing key has no place in the file.
     if profile.description.is_none() {
         checked.warnings.push(Problem::new(

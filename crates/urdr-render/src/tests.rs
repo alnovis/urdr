@@ -983,3 +983,149 @@ fn a_section_without_rows_says_why() {
         "{past}"
     );
 }
+
+mod fold {
+    use super::*;
+
+    const FOLD: &str = "frame = '^\\s+at '\ncause = '^Caused by: '\nkeep = ['^\\s+at a\\.']\n";
+
+    /// One message of `text` and `fields` under a profile that allows
+    /// `stack_trace` and `error` and folds as `folds` says.
+    fn folded(folds: &str, text: &str, fields: serde_json::Value) -> (SafeText, SafeText) {
+        let config = Config::default();
+        let profile = Profile::from_toml(&format!(
+            "key = '^[0-9]+$'\nexample = \"1042\"\nallow = [\"stack_trace\", \"error\"]\n{folds}"
+        ))
+        .unwrap();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = Tokenizer::new(b"master", [7; 8]);
+        let sanitizer =
+            Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042")).unwrap();
+        let raw = Message {
+            time: "2026-11-25T10:04:12.345Z".parse().unwrap(),
+            service: "api".into(),
+            level: Default::default(),
+            text: text.into(),
+            fields: serde_json::from_value(fields).unwrap(),
+        };
+        let safe = sanitizer.message(
+            &raw,
+            &urdr_decode::tree::text(&raw.text).tree,
+            &urdr_decode::tree::fields(&raw.fields).tree,
+            None,
+        );
+        let folders: Vec<Folder> = profile.folds.iter().map(Folder::new).collect();
+        let id = ExternalId::from_position(0);
+        let long = LongTokens::default();
+        (
+            message(id, &safe, &long),
+            folded_message(id, &safe, &long, &folders, &SafeText::literal("UNFOLD")),
+        )
+    }
+
+    const STACK: &str = "x.BadRequest: product.not.connected
+\tat a.App.one(App.java:1)
+\tat s.Lib.a(Lib.java:1)
+\tat s.Lib.b(Lib.java:2)
+\tat s.Lib.c(Lib.java:3)
+\tat a.App.two(App.java:2)
+\tat s.Lib.d(Lib.java:4)
+Caused by: x.Io: boom
+\tat s.Lib.e(Lib.java:5)
+\tat s.Lib.f(Lib.java:6)
+\tat s.Lib.g(Lib.java:7)
+\t... 42 more
+Suppressed: x.Other: s
+\tat s.Lib.h(Lib.java:8)
+\tat s.Lib.i(Lib.java:9)";
+
+    const FOLDED: &str = "x.BadRequest: product.not.connected
+\tat a.App.one(App.java:1)
+\t... 3 frames
+\tat a.App.two(App.java:2)
+\tat s.Lib.d(Lib.java:4)
+Caused by: x.Io: boom
+\tat s.Lib.e(Lib.java:5)
+\t... 2 frames
+\t... 42 more
+Suppressed: x.Other: s
+\t... 2 frames";
+
+    #[test]
+    fn a_field_folds_runs_of_frames_and_counts_them() {
+        let (full, out) = folded(
+            &format!("[[fold]]\nfield = \"stack_trace\"\n{FOLD}"),
+            "product.not.connected",
+            serde_json::json!({ "stack_trace": STACK }),
+        );
+        assert!(full.as_str().contains(STACK), "{full}");
+        assert_eq!(
+            out.as_str(),
+            full.as_str().replace(STACK, FOLDED)
+                + "\nfolded frames: stack_trace 7 of 11; full: UNFOLD"
+        );
+    }
+
+    #[test]
+    fn the_text_folds_too() {
+        let (full, out) = folded(
+            &format!("[[fold]]\ntext = true\n{FOLD}"),
+            STACK,
+            serde_json::json!({}),
+        );
+        assert_eq!(
+            out.as_str(),
+            full.as_str().replace(STACK, FOLDED) + "\nfolded frames: text 7 of 11; full: UNFOLD"
+        );
+    }
+
+    #[test]
+    fn nothing_folded_is_the_message_as_it_is() {
+        let short = "x.BadRequest: no\n\tat a.App.one(App.java:1)\n\tat s.Lib.a(Lib.java:1)";
+        for (folds, text, fields) in [
+            ("", STACK, serde_json::json!({ "stack_trace": STACK })),
+            (
+                "[[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n",
+                "no",
+                serde_json::json!({ "stack_trace": short }),
+            ),
+            (
+                "[[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n",
+                STACK,
+                serde_json::json!({}),
+            ),
+            (
+                "[[fold]]\nfield = \"error\"\nframe = '^\\s+at '\n",
+                "no",
+                serde_json::json!({ "error": { "stack": STACK } }),
+            ),
+        ] {
+            let (full, out) = folded(folds, text, fields);
+            assert_eq!(out, full);
+        }
+    }
+
+    #[test]
+    fn folding_comes_before_the_cut_so_a_late_cause_shows() {
+        let frames = "\n\tat s.Lib.frame(Lib.java:1)".repeat(1000);
+        let text =
+            format!("x.Top: first{frames}\nCaused by: x.Late: here\n\tat a.App.late(App.java:9)");
+        assert!(text.len() > MESSAGE);
+        let (full, out) = folded(
+            &format!("[[fold]]\ntext = true\n{FOLD}"),
+            &text,
+            serde_json::json!({}),
+        );
+        assert!(!full.as_str().contains("x.Late"), "{full}");
+        assert!(full.as_str().contains("text cut at 20000 characters"));
+        assert!(out.as_str().contains(
+            "x.Top: first\n\tat s.Lib.frame(Lib.java:1)\n\t... 999 frames\nCaused by: x.Late: here\n\tat a.App.late(App.java:9)"
+        ), "{out}");
+        assert!(!out.as_str().contains("text cut at"), "{out}");
+        assert!(
+            out.as_str()
+                .ends_with("\nfolded frames: text 999 of 1001; full: UNFOLD"),
+            "{out}"
+        );
+    }
+}

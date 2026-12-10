@@ -35,6 +35,67 @@ fn file_source() -> String {
     )
 }
 
+/// A stack of four frames in the field `stack_trace`.
+const STACK_LINE: &str = r#"{"time":"2026-11-25T10:00:00Z","service":"api","level":"error","text":"failed 1042","fields":{"stack_trace":"x.Err: boom\n\tat a.A.one(A.java:1)\n\tat s.L.a(L.java:1)\n\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)"}}"#;
+
+/// A profile that folds the frames of `stack_trace`.
+const FOLDING: &str = "key = '^[0-9]+$'\nexample = \"1042\"\nsearch = [{ contains = \"{key}\" }]\n\
+                       allow = [\"stack_trace\"]\n[[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n";
+
+#[test]
+fn message_folds_what_the_profile_folds_and_full_unfolds_it() {
+    let dir = scratch().join("fold-mcp");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    std::fs::write(dir.join("stack.jsonl"), format!("{STACK_LINE}\n")).unwrap();
+    std::fs::write(
+        dir.join("sources/sources.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            dir.join("stack.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(dir.join("profiles/fold.toml"), FOLDING).unwrap();
+    let mut session = Session::start(&dir, "warn", json!({}));
+    let (page, failed) = session.call(
+        "timeline",
+        json!({
+            "profile": "fold",
+            "key": "1042",
+            "source": "app",
+            "from": "2026-11-25T09:00:00Z",
+            "to": "2026-11-25T11:00:00Z"
+        }),
+    );
+    assert!(!failed, "{page}");
+    let handle = page
+        .strip_prefix("handle: ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap()
+        .to_owned();
+    let (folded, failed) = session.call("message", json!({ "handle": handle, "id": "m1" }));
+    assert!(!failed, "{folded}");
+    assert!(
+        folded.contains("x.Err: boom\n\tat a.A.one(A.java:1)\n\t... 3 frames")
+            && folded.ends_with(&format!(
+                "\nfolded frames: stack_trace 3 of 4; full: message(handle={handle}, id=m1, full=true)"
+            )),
+        "{folded}"
+    );
+    let (full, failed) = session.call(
+        "message",
+        json!({ "handle": handle, "id": "m1", "full": true }),
+    );
+    assert!(!failed, "{full}");
+    assert!(
+        full.contains("\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)")
+            && !full.contains("folded frames"),
+        "{full}"
+    );
+    session.finish();
+}
+
 #[test]
 fn five_read_only_tools_and_only_timeline_reaches_out() {
     let mut session = Session::start(&config("tools", &file_source()), "warn", json!({}));

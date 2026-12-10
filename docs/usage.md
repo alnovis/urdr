@@ -34,6 +34,7 @@ messages.
 urd messages ... --row r2 --level error
 urd messages ... --contains "<email:3fa91c0e7b2d>" --offset 50
 urd message m12 ...
+urd message m12 ... --full
 urd timeline ... --offset 40
 urd timeline ... --unattached 0
 ```
@@ -41,7 +42,9 @@ urd timeline ... --unattached 0
 Filters match the sanitized text only; `--offset` goes on from a cut page,
 for messages and for the rows of a timeline alike. `--unattached N` shows
 the events that found no row from event N (from 0) and nothing else; it
-needs `--to` and takes no `--offset`.
+needs `--to` and takes no `--offset`. `--full` prints a message with the
+stack frames its profile folds unfolded (profiles.md, "Folded stack
+traces").
 
 ## The interactive session
 

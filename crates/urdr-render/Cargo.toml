@@ -10,6 +10,7 @@ repository.workspace = true
 
 [dependencies]
 jiff.workspace = true
+regex.workspace = true
 urdr-config.workspace = true
 urdr-model.workspace = true
 urdr-sanitize.workspace = true

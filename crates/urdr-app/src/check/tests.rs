@@ -245,6 +245,17 @@ fn service_values_without_services_or_fields_have_no_effect() {
 }
 
 #[test]
+fn fold_under_rules_only_of_the_config_has_no_effect() {
+    let profile = "key = '^[0-9]+$'\nexample = \"1042\"\nallow = [\"stack_trace\"]\n\
+                   [[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n";
+    assert_eq!(run("", profile), Checked::default());
+    assert_eq!(
+        run("text = \"rules-only\"", profile).warnings,
+        ["fold has no effect: config.toml sets \"rules-only\", so no text or field reaches output"]
+    );
+}
+
+#[test]
 fn config_and_profile_together() {
     let checked = run(
         "disable = [\"iban\", \"ip\"]\ntext = \"rules-only\"",

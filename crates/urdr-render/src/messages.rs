@@ -11,7 +11,8 @@ use urdr_sanitize::safe_format;
 use urdr_sanitize::sanitize::{SafeMessage, SafeNode};
 use urdr_sanitize::token::{LongTokens, Widths};
 
-use crate::text::{Days, block, fence, level, node, width};
+use crate::fold::{self, Folder};
+use crate::text::{Days, block, fence, joined, level, node, width};
 
 /// The most characters of a card line.
 pub const CARD: usize = 200;
@@ -109,9 +110,13 @@ pub fn cards(
         if width(&line) > CARD {
             line = safe_format!(line.truncated(CARD - 3), "...");
         }
-        let reason = filters
-            .contains
-            .and_then(|c| matched(&line, &rendered(*id, message, long), c));
+        let reason = filters.contains.and_then(|c| {
+            matched(
+                &line,
+                &rendered(*id, message, &self::widths([*message], long)),
+                c,
+            )
+        });
         match reason {
             Some(reason) => safe_format!(line, "\n", reason),
             None => line,
@@ -145,7 +150,43 @@ pub fn cards(
 /// One message: its head outside, its text and fields inside a block, the
 /// text cut at `MESSAGE` characters.
 pub fn message(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> SafeText {
-    rendered(id, message, long).text
+    rendered(id, message, &widths([message], long)).text
+}
+
+/// [`message`] with the values `folders` select folded before the text is
+/// cut, and a line under it that counts the folded frames and ends with
+/// `unfold`, how to get the message unfolded; without a folded frame,
+/// [`message`] as it is.
+pub fn folded_message(
+    id: ExternalId,
+    message: &SafeMessage,
+    long: &LongTokens,
+    folders: &[Folder],
+    unfold: &SafeText,
+) -> SafeText {
+    // Tokens print as in the whole message, folded frames included.
+    let widths = widths([message], long);
+    let (folded, counts) = fold::fold(message, folders, &widths);
+    let text = rendered(id, &folded, &widths).text;
+    if counts.is_empty() {
+        return text;
+    }
+    let counted = counts.iter().map(|c| {
+        safe_format!(
+            c.name.clone(),
+            " ",
+            SafeText::from(c.hidden),
+            " of ",
+            SafeText::from(c.frames)
+        )
+    });
+    safe_format!(
+        text,
+        "\nfolded frames: ",
+        joined(counted, ", "),
+        "; full: ",
+        unfold.clone()
+    )
 }
 
 /// One message as [`message`] prints it, the text the filter `contains`
@@ -157,21 +198,20 @@ struct Rendered {
 
 const FIELDS: &str = "\n\nfields: ";
 
-fn rendered(id: ExternalId, message: &SafeMessage, long: &LongTokens) -> Rendered {
-    let widths = widths([message], long);
-    let head = head(id, message, &widths, "%Y-%m-%d %H:%M:%S%.3f");
+fn rendered(id: ExternalId, message: &SafeMessage, widths: &Widths) -> Rendered {
+    let head = head(id, message, widths, "%Y-%m-%d %H:%M:%S%.3f");
     let mut parts = vec![(0..head.as_str().len(), "match: ")];
     let Some(text) = &message.text else {
         return Rendered { text: head, parts };
     };
-    let mut body = node(text, &widths);
+    let mut body = node(text, widths);
     let cut = width(&body) > MESSAGE;
     if cut {
         body = body.truncated(MESSAGE);
     }
     let text_end = body.as_str().len();
     if let Some(fields) = &message.fields {
-        body = safe_format!(body, "\n\nfields: ", node(fields, &widths));
+        body = safe_format!(body, "\n\nfields: ", node(fields, widths));
     }
     // The block opens with its fence and a newline after the head's.
     let start = head.as_str().len() + 1 + fence(&body).as_str().len() + 1;

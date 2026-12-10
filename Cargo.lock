@@ -3196,6 +3196,7 @@ version = "0.4.0"
 dependencies = [
  "insta",
  "jiff 1.0.3",
+ "regex",
  "serde_json",
  "urdr-config",
  "urdr-decode",

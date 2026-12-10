@@ -127,6 +127,11 @@ impl SafeText {
         )
     }
 
+    /// The lines of this text, split at `\n`: a piece of safe text is safe.
+    pub fn lines(&self) -> impl Iterator<Item = Self> + '_ {
+        self.0.split('\n').map(|line| Self(line.to_string()))
+    }
+
     /// Newlines written as the two characters `\n`, so text on one line
     /// cannot start a line of its own.
     pub fn escaped_newlines(&self) -> Self {
