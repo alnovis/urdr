@@ -405,27 +405,13 @@ impl<'a> Sanitizer<'a> {
         projected: &mut Vec<Projected>,
     ) -> SafeNode {
         match node {
-            // Plain text stays one text node, as without hiding.
-            Tree::Text(_) if self.quoted_hidden.is_some() => {
-                match self.join_node(
-                    std::slice::from_ref(node),
-                    Vec::new(),
-                    states,
-                    counts,
-                    projected,
-                ) {
-                    SafeNode::Join(nodes) => SafeNode::Text(
-                        nodes
-                            .into_iter()
-                            .flat_map(|n| match n {
-                                SafeNode::Text(pieces) => pieces,
-                                _ => Vec::new(),
-                            })
-                            .collect(),
-                    ),
-                    other => other,
-                }
-            }
+            Tree::Text(_) if self.quoted_hidden.is_some() => self.join_node(
+                std::slice::from_ref(node),
+                Vec::new(),
+                states,
+                counts,
+                projected,
+            ),
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
             Tree::Join(parts) => self.join_node(parts, Vec::new(), states, counts, projected),
             Tree::Decoded {
@@ -525,7 +511,8 @@ impl<'a> Sanitizer<'a> {
     /// that payload's own. A quoted value is one piece in plain text too,
     /// unless it is one JSON object or array alone, which goes by paths.
     /// `forced` are values a layer around the parts found already, in the
-    /// parts' source. Every other part goes as it would alone.
+    /// parts' source. Every other part goes as it would alone. One text
+    /// part gives one text node.
     fn join_node(
         &self,
         parts: &[Tree<NormText>],
@@ -641,6 +628,17 @@ impl<'a> Sanitizer<'a> {
                     }
                 }
             }
+        }
+        // One text stays one text node: timeline cuts it and fold reads it.
+        if let [Tree::Text(_)] = parts {
+            return SafeNode::Text(
+                out.into_iter()
+                    .flat_map(|node| match node {
+                        SafeNode::Text(pieces) => pieces,
+                        _ => Vec::new(),
+                    })
+                    .collect(),
+            );
         }
         SafeNode::Join(out)
     }

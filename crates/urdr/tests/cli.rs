@@ -215,6 +215,69 @@ fn message_folds_what_the_profile_folds_and_full_unfolds_it() {
 }
 
 #[test]
+fn a_hidden_quoted_value_keeps_the_text_folded() {
+    // `\u0041` makes the text an escape layer around one text node.
+    let dir = scratch().join("fold-quoted");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    std::fs::write(
+        dir.join("stack.jsonl"),
+        r#"{"time":"2026-11-25T10:00:00Z","service":"api","level":"error","text":"failed 1042 note=\"Ivan Petrov\" \\u0041\n\tat a.A.one(A.java:1)\n\tat s.L.a(L.java:1)\n\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)","fields":{}}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sources/app.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            dir.join("stack.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("profiles/fold.toml"),
+        "key = '^[0-9]+$'\nexample = \"1042\"\nsearch = [{ contains = \"{key}\" }]\n\
+         quoted_values = \"hidden\"\n[[fold]]\ntext = true\nframe = '^\\s+at '\n",
+    )
+    .unwrap();
+    let message = |full: &[&str]| {
+        let mut args = vec![
+            "--config-dir",
+            dir.to_str().unwrap(),
+            "message",
+            "m1",
+            "--profile",
+            "fold",
+            "--key",
+            "1042",
+            "--source",
+            "app",
+        ];
+        args.extend_from_slice(&WINDOW);
+        args.extend_from_slice(full);
+        let out = urd(&args);
+        assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let folded = message(&[]);
+    assert!(
+        folded.contains("note=\"<opaque:")
+            && folded.contains("\tat a.A.one(A.java:1)\n\t... 3 frames")
+            && folded.ends_with("\nfolded frames: text 3 of 4; full: rerun with --full\n")
+            && !folded.contains("Ivan"),
+        "{folded}"
+    );
+    let full = message(&["--full"]);
+    assert!(
+        full.contains("note=\"<opaque:")
+            && full.contains("\tat s.L.b(L.java:2)\n\tat s.L.c(L.java:3)")
+            && !full.contains("folded frames")
+            && !full.contains("Ivan"),
+        "{full}"
+    );
+}
+
+#[test]
 fn another_count_of_messages_is_refused() {
     let mut rest = WINDOW.to_vec();
     rest.extend_from_slice(&["--expect-messages", "18"]);
