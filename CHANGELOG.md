@@ -8,19 +8,6 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
-### Fixed
-
-- A value after a secret or a personal key name (`password`, `token`,
-  `operatorName`, ...) kept that protection only when written plainly:
-  base64 or URL-encoded, as `password="<base64>"`, `operatorName:
-  <base64>` or `?password=Ivan%20Petrov` in a query string, it was shown
-  decoded and in clear. A quoted secret was hidden only up to its first
-  space, so a passphrase of several words showed after its first word.
-  The value is now bounded by the text as written and hidden whole,
-  whatever it decodes to, JSON included; the escapes `\"`, `\'` and `\\`
-  stay inside a quoted value. See docs/obfuscation.md, "Built-in
-  detectors".
-
 ### Added
 
 - `key_shown = "scanned"` in a profile shows the key in the header through
@@ -33,6 +20,21 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   link to a profile with `key_shown = "scanned"` is dropped and counted in
   `links dropped`, and `urd profile check` warns about it. See
   docs/profiles.md, "Phrase keys".
+
+## [0.5.1] - 2026-12-11
+
+### Fixed
+
+- A value after a secret or a personal key name (`password`, `token`,
+  `operatorName`, ...) kept that protection only when written plainly:
+  base64 or URL-encoded, as `password="<base64>"`, `operatorName:
+  <base64>` or `?password=Ivan%20Petrov` in a query string, it was shown
+  decoded and in clear. A quoted secret was hidden only up to its first
+  space, so a passphrase of several words showed after its first word.
+  The value is now bounded by the text as written and hidden whole,
+  whatever it decodes to, JSON included; the escapes `\"`, `\'` and `\\`
+  stay inside a quoted value. See docs/obfuscation.md, "Built-in
+  detectors".
 
 ## [0.5.0] - 2026-12-11
 
