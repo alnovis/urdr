@@ -187,7 +187,9 @@ unattached section with it.
 `## Messages` comes only from the profile's `inline_messages`, never from
 `layout`: a handle of 1 to N messages ends with their cards, the first
 line of each, in a data block under the date of a one-day handle
-(profiles.md, "Messages in the timeline").
+(profiles.md, "Messages in the timeline"). With `edge_messages`, when
+those cards do not all show, the first and the last message follow the
+header in a data block of their own, `first and last of N messages`.
 
 `## Unattached` lists the events that found no row (profiles.md,
 "Mechanisms"), one line each as a row's events are written under it:
@@ -246,6 +248,9 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   `messages` without filters, whatever the timeline's own offset. Past the
   budget it keeps its title with `Messages: next:
   messages(h-3fa91c0e7b2d4f18, offset=0)`.
+- The first and last block of `edge_messages` is never cut and counts
+  against the budget as the header does; the sections after it are laid
+  out in what it leaves.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
   characters, or the profile's `card_width`; more cards end with `shown 50 of 312, next:
   messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request

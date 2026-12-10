@@ -35,7 +35,7 @@ frozen (see "Validation").
 | Row links | `correlate` | Which token categories are reported across rows |
 | Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
 | Folded frames | `[[fold]]` with `field` or `text = true`, `frame`, `cause`, `keep`, `head` | `message` prints runs of stack frames as one line with their count; `full` unfolds (see "Folded stack traces") |
-| Messages in the timeline | `inline_messages`, `card_width` | A handle of at most N messages shows their cards at the end of `timeline`; `card_width` sets how wide a card is (see "Messages in the timeline") |
+| Messages in the timeline | `inline_messages`, `card_width`, `edge_messages` | A handle of at most N messages shows their cards at the end of `timeline`; `edge_messages` shows the first and the last after the header when those cards do not all show; `card_width` sets how wide a card is (see "Messages in the timeline") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
 
@@ -426,9 +426,28 @@ m3 10:03:58.120 mailer warn | Resolved [org.springframework.http.converter.HttpM
 - It shows on every page of the timeline (`timeline(handle, offset)`),
   not with `unattached`, and not for a handle of more than N messages or
   of none.
-- Under the profile's own `text = "rules-only"` both keys are refused;
+- `edge_messages = true` keeps the first and the last message in view
+  when those cards do not all show: the handle holds more than N
+  messages, `inline_messages` is not set, or the budget cut the section.
+  They follow the header, with the ids of `messages` and the same cards:
+
+  ````
+  first and last of 212 messages
+  ```
+  m1 10:03:58.000 order-api info | Order parsed. Order: SALE {...
+  m212 10:41:07.310 ledger-etl info | stored receipt 1042_7_418
+  ```
+  ````
+
+  For a handle of one message it says `the only message`. The block is
+  never cut and counts against the budget as the header does: the page
+  is laid out once without it, and when every card of `inline_messages`
+  fits, that is the page; otherwise the block comes in and the sections
+  are laid out again in the budget left, so `## Messages` may say where
+  to go on. Not with `unattached`, nor for an empty handle.
+- Under the profile's own `text = "rules-only"` these keys are refused;
   under `rules-only` from `config.toml`, `urd profile check` warns, no
-  section shows and cards keep 200 characters.
+  cards show and cards keep 200 characters.
 
 ## Example: orders of one store
 
@@ -589,6 +608,7 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `service_values` | list of paths | empty | Fields whose values the services section shows per service; each written as it is in `allow` or `[categories]`, without `*` or `[]` (see "Service values") |
 | `inline_messages` | a whole number, 1 to 100 | none | `timeline` ends with the cards of a handle of 1 to this many messages (see "Messages in the timeline") |
 | `card_width` | a whole number, 80 to 1000 | 200 | The most characters of a card, in `messages` and in `timeline` |
+| `edge_messages` | `true` or `false` | `false` | `timeline` shows the first and the last message after the header when the cards of `inline_messages` do not all show (see "Messages in the timeline") |
 | `field_names` | `"logical"` | the collector's names | Structured fields go by the names a source declares in `[fields]` (see "Logical field names") |
 | `[types]` | group = `"int"`, `"decimal"`, `"text"` or `{ category = "name" }` | none | How a group's value may reach output (see "Group values in output") |
 

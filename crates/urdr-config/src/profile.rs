@@ -75,6 +75,10 @@ pub struct Profile {
     pub inline_messages: Option<usize>,
     /// The most characters of a card line; 200 by default.
     pub card_width: Option<usize>,
+    /// `timeline` shows the first and the last message of the handle after
+    /// its header when the cards of `inline_messages` are not all shown.
+    #[serde(default)]
+    pub edge_messages: bool,
 }
 
 /// The most messages `inline_messages` may name.
@@ -952,6 +956,7 @@ impl Profile {
             for (name, set) in [
                 ("inline_messages", self.inline_messages.is_some()),
                 ("card_width", self.card_width.is_some()),
+                ("edge_messages", self.edge_messages),
             ] {
                 if set {
                     // The message names its place itself.
@@ -1519,13 +1524,16 @@ mod tests {
         );
         assert_eq!(
             problems(&profile(
-                "text = \"rules-only\"\ninline_messages = 30\ncard_width = 300\n"
+                "text = \"rules-only\"\ninline_messages = 30\ncard_width = 300\nedge_messages = true\n"
             )),
             [
                 "inline_messages has no effect: text is \"rules-only\", so cards carry no text",
                 "card_width has no effect: text is \"rules-only\", so cards carry no text",
+                "edge_messages has no effect: text is \"rules-only\", so cards carry no text",
             ]
         );
+        // Off is off in any mode.
+        assert!(problems(&profile("text = \"rules-only\"\nedge_messages = false\n")).is_empty());
     }
 
     #[test]

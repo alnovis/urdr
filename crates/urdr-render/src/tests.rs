@@ -1221,6 +1221,18 @@ mod inline {
     /// The store page with `extra` on top of the store profile and the 22
     /// messages of its fixture in the handle.
     fn inline_page(extra: &str, budget: usize, offset: usize) -> String {
+        page_of(extra, budget, offset, 22, None)
+    }
+
+    /// [`inline_page`] with the first `count` messages in the handle, and
+    /// the events that found no row from `unattached`.
+    fn page_of(
+        extra: &str,
+        budget: usize,
+        offset: usize,
+        count: usize,
+        unattached: Option<usize>,
+    ) -> String {
         let profile =
             Profile::from_toml(&format!("{extra}\n{}", read("profiles/store/profile.toml")))
                 .unwrap();
@@ -1233,6 +1245,7 @@ mod inline {
             Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042")).unwrap();
         let safe: Vec<SafeMessage> = messages
             .iter()
+            .take(count)
             .map(|m| {
                 sanitizer.message(
                     m,
@@ -1252,12 +1265,88 @@ mod inline {
             service_values: Vec::new(),
             days,
             offset,
-            unattached: None,
+            unattached,
             budget,
             long: LongTokens::default(),
             messages: &safe,
         })
         .to_string()
+    }
+
+    const HEADER: &str = "handle: h-0000000000000003 | key 1042 | profile store";
+
+    /// The first and last block after the header, if the page has one.
+    fn edge(page: &str) -> Option<&str> {
+        let rest = page.strip_prefix(HEADER)?.strip_prefix("\n\n")?;
+        if !rest.starts_with("first and last of ") && !rest.starts_with("the only message") {
+            return None;
+        }
+        let end = rest.find("\n```\n\n").map_or(rest.len(), |at| at + 4);
+        Some(&rest[..end])
+    }
+
+    #[test]
+    fn edges_follow_the_header_with_their_ids_in_the_handle() {
+        let page = inline_page("edge_messages = true", BUDGET, 0);
+        let block = edge(&page).unwrap();
+        let lines: Vec<&str> = block.lines().collect();
+        assert_eq!(lines[0], "first and last of 22 messages", "{block}");
+        assert_eq!(lines[1], "```");
+        assert!(
+            lines[2].starts_with("m1 10:00:00.000 order-api warn | "),
+            "{block}"
+        );
+        assert!(lines[3].starts_with("m22 "), "{block}");
+        assert_eq!(lines[4], "```");
+        // The rest of the page is as without the key.
+        assert_eq!(
+            page.replacen(&format!("\n\n{block}"), "", 1),
+            self::super::page(BUDGET, 0)
+        );
+        // A handle of one message.
+        let one = page_of("edge_messages = true", BUDGET, 0, 1, None);
+        let block = edge(&one).unwrap();
+        assert!(
+            block.starts_with("the only message\n```\nm1 10:00:00.000 order-api warn | "),
+            "{block}"
+        );
+        assert_eq!(block.lines().count(), 4, "{block}");
+        // Not with the events that found no row.
+        assert!(edge(&page_of("edge_messages = true", BUDGET, 0, 22, Some(0))).is_none());
+    }
+
+    #[test]
+    fn edges_show_only_when_the_cards_do_not_all_fit() {
+        let extra = "inline_messages = 22\nedge_messages = true";
+        // Every card fits exactly in the budget: no edges.
+        let whole = inline_page(extra, BUDGET, 0);
+        let exact = whole.chars().count();
+        let page = inline_page(extra, exact, 0);
+        assert_eq!(page, whole);
+        assert!(edge(&page).is_none(), "{page}");
+        assert_eq!(cards(&page).len(), 22);
+        // One character less: the edges show the last message, and the
+        // cards go on from where they stop after the second layout.
+        let page = inline_page(extra, exact - 1, 0);
+        let block = edge(&page).unwrap_or_else(|| panic!("{page}"));
+        assert!(block.contains("\nm22 "), "{block}");
+        assert!(page.chars().count() < exact, "{page}");
+        let tail = page.lines().last().unwrap();
+        let shown = if page.contains("\n## Messages -- omitted, 22 lines\n") {
+            0
+        } else {
+            cards(&page).len()
+        };
+        let expected = if shown == 0 {
+            "Messages: next: messages(h-0000000000000003, offset=0)".to_string()
+        } else {
+            format!(
+                "Messages: shown {shown} of 22, next: messages(h-0000000000000003, offset={shown})"
+            )
+        };
+        assert_eq!(tail, expected, "{page}");
+        // The edges take a few cards' room: the rest still shows.
+        assert!((1..22).contains(&shown), "{page}");
     }
 
     /// The card lines inside the section's data block.
@@ -1316,11 +1405,11 @@ mod inline {
         let text = format!("{} stored by bob@example.com", "a".repeat(40));
         let messages = sanitized("", &[&text]);
         let widths = urdr_sanitize::token::Widths::with_long(LongTokens::default());
-        let whole = crate::messages::inline_cards(&messages, days_of(&messages), &widths, 1000);
+        let one = [(ExternalId::from_position(0), &messages[0])];
+        let whole = crate::messages::inline_cards(&one, days_of(&messages), &widths, 1000);
         let token = whole[0].as_str().find("<email:").unwrap();
         // A width that ends inside the token.
-        let cards =
-            crate::messages::inline_cards(&messages, days_of(&messages), &widths, token + 10);
+        let cards = crate::messages::inline_cards(&one, days_of(&messages), &widths, token + 10);
         let card = cards[0].as_str();
         assert_eq!(
             card,

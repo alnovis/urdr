@@ -257,7 +257,8 @@ fn fold_under_rules_only_of_the_config_has_no_effect() {
 
 #[test]
 fn inline_messages_and_card_width_under_rules_only_of_the_config_have_no_effect() {
-    let profile = "key = '^[0-9]+$'\nexample = \"1042\"\ninline_messages = 30\ncard_width = 300\n";
+    let profile = "key = '^[0-9]+$'\nexample = \"1042\"\ninline_messages = 30\ncard_width = 300\n\
+                   edge_messages = true\n";
     assert_eq!(run("", profile), Checked::default());
     assert_eq!(
         run("text = \"rules-only\"", profile).warnings,
@@ -265,6 +266,8 @@ fn inline_messages_and_card_width_under_rules_only_of_the_config_have_no_effect(
             "inline_messages has no effect: config.toml sets \"rules-only\"; \
              timeline shows no message cards and cards keep 200 characters",
             "card_width has no effect: config.toml sets \"rules-only\"; \
+             timeline shows no message cards and cards keep 200 characters",
+            "edge_messages has no effect: config.toml sets \"rules-only\"; \
              timeline shows no message cards and cards keep 200 characters",
         ]
     );

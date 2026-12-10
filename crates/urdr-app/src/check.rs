@@ -156,6 +156,7 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
         for (name, set) in [
             ("inline_messages", profile.inline_messages.is_some()),
             ("card_width", profile.card_width.is_some()),
+            ("edge_messages", profile.edge_messages),
         ] {
             if set {
                 checked.warnings.push(Problem::new(

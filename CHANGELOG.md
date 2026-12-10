@@ -28,6 +28,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   `rules-only`; under `rules-only` from `config.toml` `urd profile check`
   warns and they have no effect. See docs/profiles.md, "Messages in the
   timeline".
+- `edge_messages = true` in a profile shows the first and the last
+  message of the handle after the `timeline` header when the cards of
+  `inline_messages` do not all show: more than N messages, no
+  `inline_messages`, or a section the budget cut. The block keeps the ids
+  of `messages`, is never cut and counts against the budget, the sections
+  after it laid out in what it leaves. See docs/profiles.md, "Messages in
+  the timeline".
 
 ### Changed
 

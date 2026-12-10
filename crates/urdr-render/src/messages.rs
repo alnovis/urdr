@@ -157,9 +157,10 @@ pub fn cards(
 /// The cards `timeline` shows for a small handle (profiles.md, "Messages in
 /// the timeline"): the head and the first line of the text, ending with
 /// one `...` when the text goes on or the line is cut at `card_width`,
-/// never inside a token. In the order and with the ids of `messages`.
+/// never inside a token. Each with its id in the handle, as `messages`
+/// shows it.
 pub(crate) fn inline_cards(
-    messages: &[SafeMessage],
+    messages: &[(ExternalId, &SafeMessage)],
     days: Days,
     widths: &Widths,
     card_width: usize,
@@ -171,9 +172,8 @@ pub(crate) fn inline_cards(
     };
     messages
         .iter()
-        .enumerate()
-        .map(|(i, message)| {
-            let mut line = head(ExternalId::from_position(i), message, widths, format);
+        .map(|&(id, message)| {
+            let mut line = head(id, message, widths, format);
             if let Some(text) = &message.text {
                 let text = node(text, widths);
                 let first = text.lines().next().unwrap_or_default();
