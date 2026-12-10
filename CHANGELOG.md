@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-11
+
 ### Added
 
 - `key_shown = "scanned"` in a profile shows the key in the header through
