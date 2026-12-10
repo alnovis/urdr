@@ -8,6 +8,17 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Added
+
+- `key_shown = "scanned"` in a profile shows the key in the header through
+  the detectors of personal data and secrets, as the audit log writes it,
+  while the source is searched by the key as written; the hints to call
+  again ask for the key instead of repeating it. Refused with
+  `key_category`. `window = "explicit"` refuses a fetch without both
+  `from` and `to`; pages of a handle read its window, and `profiles` says
+  the window is required. Both are for a profile keyed by a phrase. See
+  docs/profiles.md, "Phrase keys".
+
 ## [0.5.0] - 2026-12-11
 
 ### Added

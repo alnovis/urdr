@@ -6,7 +6,7 @@
 use jiff::SignedDuration;
 use urdr_config::catalog::Catalog;
 use urdr_config::config::Class;
-use urdr_config::profile::Profile;
+use urdr_config::profile::{Profile, WindowMode};
 use urdr_config::source::{Source, Span};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
@@ -50,6 +50,12 @@ pub fn profiles(catalog: &Catalog) -> SafeText {
         }
         push_line(&mut out, head);
         push_line(&mut out, safe_format!("  key: ", key(catalog, profile)));
+        if profile.window == WindowMode::Explicit {
+            push_line(
+                &mut out,
+                SafeText::literal("  window: from and to required"),
+            );
+        }
         if !profile.row.filters.is_empty() {
             push_line(
                 &mut out,

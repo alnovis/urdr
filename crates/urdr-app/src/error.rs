@@ -24,6 +24,11 @@ pub enum AppError {
     KeyAsWritten {
         profile: ConfigText,
     },
+    /// A fetch without `from` or `to` for a profile with
+    /// `window = "explicit"`.
+    WindowRequired {
+        profile: ConfigText,
+    },
     /// A token of another category than the profile's `key_category`.
     TokenCategory {
         profile: ConfigText,
@@ -230,6 +235,11 @@ impl AppError {
                 "profile ",
                 SafeText::from(profile.clone()),
                 " takes its key as written, not as a token"
+            ),
+            AppError::WindowRequired { profile } => safe_format!(
+                "profile ",
+                SafeText::from(profile.clone()),
+                " requires both from and to"
             ),
             AppError::TokenCategory { profile, category } => safe_format!(
                 "profile ",

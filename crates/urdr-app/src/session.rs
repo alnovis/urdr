@@ -12,7 +12,7 @@ use urdr_config::config::{Class, TextMode};
 use urdr_config::http::{Filter, HttpSource, QueryLanguage};
 use urdr_config::logical::Carried;
 use urdr_config::pattern;
-use urdr_config::profile::{GroupType, Profile, Search, SimpleType};
+use urdr_config::profile::{GroupType, KeyShown, Profile, Search, SimpleType, WindowMode};
 use urdr_config::source::Source as SourceConfig;
 use urdr_config::text::ConfigText;
 use urdr_decode::tree;
@@ -616,16 +616,41 @@ impl App {
                 .is_none()
                 .then(|| profile.example.clone()),
         })?;
-        let shown = match &profile.key_category {
-            None => shown,
-            Some(category) => {
+        let shown = match (&profile.key_category, profile.key_shown) {
+            (Some(category), _) => {
                 let token = tokens.token(category, &value);
                 let mut widths = Widths::with_long(tokens.long_tokens());
                 widths.add(&token);
                 widths.text(&token)
             }
+            (None, KeyShown::Scanned) => self.scanned(&key),
+            (None, KeyShown::AsWritten) => shown,
         };
         Ok((key, shown))
+    }
+
+    /// `text` through the detectors of personal and secret categories, as
+    /// [`Self::audit_text`] writes it.
+    fn scanned(&self, text: &NormText) -> SafeText {
+        let scan = self
+            .shared
+            .detectors
+            .scan_personal(text, &self.shared.tokens);
+        let mut widths = Widths::with_long(self.shared.tokens.long_tokens());
+        for piece in &scan.pieces {
+            if let Piece::Token(token) = piece {
+                widths.add(token);
+            }
+        }
+        let mut out = SafeText::default();
+        for piece in &scan.pieces {
+            match piece {
+                Piece::Text(text) => out.push(text),
+                Piece::Token(token) => out.push(&widths.text(token)),
+                Piece::Key => out.push(&SafeText::literal("<key>")),
+            }
+        }
+        out
     }
 
     /// The category to ask the user for when `profile` is called without a
@@ -749,11 +774,22 @@ impl App {
     pub fn continuation(&self, handle: &str) -> Result<SafeText, AppError> {
         let id = cache::parse(handle).ok_or(AppError::UnknownHandle)?;
         let handle = lock(&self.cache).get(id)?;
+        let scanned = self
+            .shared
+            .catalog
+            .profiles
+            .get(handle.profile.as_str())
+            .is_some_and(|p| p.key_shown == KeyShown::Scanned);
         Ok(safe_format!(
             "rerun: urd messages ",
             handle.arguments.clone(),
             " --expect-messages ",
-            SafeText::from(handle.messages.len())
+            SafeText::from(handle.messages.len()),
+            SafeText::literal(if scanned {
+                "\nadd --key with the phrase as given: the header shows it scanned"
+            } else {
+                ""
+            })
         ))
     }
 
@@ -857,6 +893,13 @@ impl App {
                     source: source_name.clone(),
                 }
             })?;
+        if profile.window == WindowMode::Explicit
+            && (request.from.is_none() || request.to.is_none())
+        {
+            return Err(AppError::WindowRequired {
+                profile: name.clone(),
+            });
+        }
         let (key, shown_key) = self.key(name, profile, request.key)?;
         let filter = request
             .filter
@@ -1138,11 +1181,16 @@ impl App {
         // would fall out of a rerun cut to whole seconds.
         let from = SafeText::time(window.0, "%Y-%m-%dT%H:%M:%S%.fZ");
         let to = SafeText::time(window.1, "%Y-%m-%dT%H:%M:%S%.fZ");
+        // A scanned key is not the key: the call needs the phrase as given.
+        let rerun_key = match profile.key_shown {
+            KeyShown::AsWritten => shown_key.clone(),
+            KeyShown::Scanned => SafeText::literal("(the phrase as given)"),
+        };
         let rerun = safe_format!(
             "timeline(profile=",
             profile_text.clone(),
             ", key=",
-            shown_key.clone(),
+            rerun_key,
             ", source=",
             source_text.clone(),
             ", from=",
@@ -1160,10 +1208,11 @@ impl App {
             ")"
         );
         // A sensitive key is asked again by the next command: its token
-        // means nothing in another process.
-        let key_argument = match &profile.key_category {
-            None => safe_format!(" --key ", shown_key.clone()),
-            Some(_) => SafeText::default(),
+        // means nothing in another process. A scanned key is not the key:
+        // `continuation` says to add it.
+        let key_argument = match (&profile.key_category, profile.key_shown) {
+            (None, KeyShown::AsWritten) => safe_format!(" --key ", shown_key.clone()),
+            _ => SafeText::default(),
         };
         let arguments = safe_format!(
             "--profile ",

@@ -79,6 +79,35 @@ pub struct Profile {
     /// its header when the cards of `inline_messages` are not all shown.
     #[serde(default)]
     pub edge_messages: bool,
+    /// How output shows the key.
+    #[serde(default)]
+    pub key_shown: KeyShown,
+    /// Whether a fetch needs both ends of its window.
+    #[serde(default)]
+    pub window: WindowMode,
+}
+
+/// How output shows the key the model gave.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyShown {
+    /// As written: the model sent it.
+    #[default]
+    AsWritten,
+    /// Through the detectors of personal data and secrets, as the audit log
+    /// writes it; the source is searched by the key as written.
+    Scanned,
+}
+
+/// Whether a fetch needs both ends of its window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowMode {
+    /// `to` is now and `from` 24 hours before it when not given.
+    #[default]
+    Default,
+    /// Both `from` and `to` are given.
+    Explicit,
 }
 
 /// The most messages `inline_messages` may name.
@@ -827,6 +856,13 @@ impl Profile {
         }
         self.fold_problems(&mut problems);
         self.card_problems(&mut problems);
+        // A sensitive key is shown as its own token already.
+        if self.key_shown == KeyShown::Scanned && self.key_category.is_some() {
+            problems.push(Problem::new(
+                Place::new("key_shown", keys(&["key_shown"])),
+                "\"scanned\" goes with a key the model writes; a key_category key is shown as its token",
+            ));
+        }
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
                 problems.push(Problem::new(place, problem));
@@ -1534,6 +1570,37 @@ mod tests {
         );
         // Off is off in any mode.
         assert!(problems(&profile("text = \"rules-only\"\nedge_messages = false\n")).is_empty());
+    }
+
+    #[test]
+    fn key_shown_and_window_take_their_values() {
+        let profile = |extra: &str| format!("key = '^[0-9]+$'\nexample = \"1\"\n{extra}");
+        let plain = Profile::from_toml(&profile("")).unwrap();
+        assert_eq!(
+            (plain.key_shown, plain.window),
+            (KeyShown::AsWritten, WindowMode::Default)
+        );
+        let set = Profile::from_toml(&profile("key_shown = \"scanned\"\nwindow = \"explicit\"\n"))
+            .unwrap();
+        assert_eq!(
+            (set.key_shown, set.window),
+            (KeyShown::Scanned, WindowMode::Explicit)
+        );
+        assert!(
+            problems(&profile(
+                "key_shown = \"as_written\"\nwindow = \"default\"\n"
+            ))
+            .is_empty()
+        );
+        assert_eq!(problems(&profile("window = \"open\"\n")).len(), 1);
+        assert_eq!(
+            problems(&profile(
+                "key_shown = \"scanned\"\nkey_category = \"phone\"\n"
+            )),
+            [
+                "key_shown: \"scanned\" goes with a key the model writes; a key_category key is shown as its token"
+            ]
+        );
     }
 
     #[test]

@@ -312,11 +312,16 @@ Returned as a result with `isError: true` and a text that says what to do next:
   list` -- each secret looked for, by name
 - `key does not match the format of profile orders: ^\d{1,20}$ (example: 1042)`
 - `profile customers takes its key from the user, and this client did not show the request: ask the user to write the key in the chat or run urd timeline in a terminal`
-- `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`
+- `handle h-3fa91c0e7b2d4f18 expired: rerun timeline(profile=orders, key=1042, source=graylog-dev, from=..., to=...)`;
+  for a profile with `key_shown = "scanned"` the key reads `key=(the
+  phrase as given)`, since the header shows the phrase scanned
 - `fetch refused: 48210 messages > max_messages 10000; narrow the window`,
   or `...; narrow the window or use a filter (filters: till)` for a profile
   with row filters
 - `window 30d is wider than max_window 7d of source graylog-dev; narrow it`
+- `profile text requires both from and to` -- a profile with
+  `window = "explicit"` (profiles.md, "Phrase keys"); a page of a handle
+  needs neither
 - `unknown filter for profile orders; filters: till`, `filter till takes an
   integer`
 - `unknown profile; profiles: orders, payments` -- a name nobody configured

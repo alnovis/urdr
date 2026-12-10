@@ -35,6 +35,7 @@ frozen (see "Validation").
 | Row links | `correlate` | Which token categories are reported across rows |
 | Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
 | Folded frames | `[[fold]]` with `field` or `text = true`, `frame`, `cause`, `keep`, `head` | `message` prints runs of stack frames as one line with their count; `full` unfolds (see "Folded stack traces") |
+| Phrase keys | `key_shown`, `window` | The header shows the key scanned by the detectors, and a fetch needs both ends of its window (see "Phrase keys") |
 | Messages in the timeline | `inline_messages`, `card_width`, `edge_messages` | A handle of at most N messages shows their cards at the end of `timeline`; `edge_messages` shows the first and the last after the header when those cards do not all show; `card_width` sets how wide a card is (see "Messages in the timeline") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
@@ -449,6 +450,44 @@ m3 10:03:58.120 mailer warn | Resolved [org.springframework.http.converter.HttpM
   under `rules-only` from `config.toml`, `urd profile check` warns, no
   cards show and cards keep 200 characters.
 
+## Phrase keys
+
+Some lines carry no key at all: a server's own error, logged outside any
+request, has no order and no trace id. They are found by their words in a
+window of time. A profile keyed by a phrase:
+
+```toml
+description = "messages of every service holding a phrase, in a window given"
+key = '^\S.{1,198}\S$'
+example = "Failed to send"
+search = [{ contains = "{key}" }]
+key_shown = "scanned"
+window = "explicit"
+layout = ["checks", "services"]
+inline_messages = 30
+edge_messages = true
+```
+
+- The source looks for the phrase as written; a backend that matches
+  tokens (Lucene) finds whole words only, so `Request meth` finds nothing
+  that `Request method` would (sources.md, "Principle: the backend query
+  is a coarse prefilter").
+- `key_shown = "scanned"` shows the phrase in the header through the
+  detectors of personal data and secrets, as the audit log writes it:
+  `key send failed for <email:3fa91c0e7b2d>`. A message found shows the
+  same token where the sanitizer sees the same value. The hints to call
+  again do not repeat the phrase: an expired handle says
+  `timeline(profile=text, key=(the phrase as given), ...)`, and
+  `urd timeline` ends its `rerun:` line with `add --key with the phrase
+  as given`. With `key_category` it is refused: such a key is shown as its
+  token already.
+- `window = "explicit"` refuses a fetch without both `from` and `to`
+  (`profile text requires both from and to`), before anything is asked
+  of the source: a phrase carries no time, and a window that ends now
+  moves with every call. A page of a handle, `messages` and `message`
+  read the window of the handle. `profiles` says `window: from and to
+  required` under the key.
+
 ## Example: orders of one store
 
 Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
@@ -595,6 +634,8 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `key` | regex | required | The form of a valid key; a key must match it whole. With `key_category`, the form of the canonical value |
 | `example` | text | required | A valid key, matching `key`. `profiles` shows it, `urd profile test` and `urd sources --profile` search for it |
 | `key_category` | a category name | none | The key is sensitive: asked from a person, shown as a token (mcp.md, "Sensitive keys") |
+| `key_shown` | `"as_written"` or `"scanned"` | `"as_written"` | How output shows the key: as the model wrote it, or through the detectors of personal data and secrets; refused with `key_category` (see "Phrase keys") |
+| `window` | `"default"` or `"explicit"` | `"default"` | `"explicit"`: a fetch needs both `from` and `to` (see "Phrase keys") |
 | `description` | one line, at most 200 characters | none (a warning) | What the profile is for; the model chooses a profile by it |
 | `search` | list of `{ contains }`, `{ prefix }`, `{ field, equals }` | empty | What the source looks for, with `{key}` put in (sources.md). Empty means no terms: the source returns every message of the window, up to `max_messages` |
 | `expand` | `{ field, match, max_values }` | none | A second fetch by values of `field` that match `match` whole; `max_values` 1 to 1000, 100 by default |
