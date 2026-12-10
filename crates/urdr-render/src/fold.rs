@@ -123,8 +123,11 @@ fn lines(text: &SafeText, folder: &Folder) -> (SafeText, usize, usize) {
     let (mut hidden, mut frames, mut in_cause) = (0, 0, 0);
     for (i, line) in text.lines().enumerate() {
         let s = line.as_str();
-        let is_frame = i > 0 && folder.frame.is_match(s);
-        if is_frame {
+        // A cause stays and starts the count anew, even when `frame`
+        // matches it too.
+        if i > 0 && folder.cause.as_ref().is_some_and(|c| c.is_match(s)) {
+            in_cause = 0;
+        } else if i > 0 && folder.frame.is_match(s) {
             frames += 1;
             let kept = in_cause < folder.head || folder.keep.iter().any(|k| k.is_match(s));
             in_cause += 1;
@@ -132,8 +135,6 @@ fn lines(text: &SafeText, folder: &Folder) -> (SafeText, usize, usize) {
                 run.push(line);
                 continue;
             }
-        } else if i > 0 && folder.cause.as_ref().is_some_and(|c| c.is_match(s)) {
-            in_cause = 0;
         }
         hidden += flush(&mut run, &mut out);
         out.push(line);
@@ -149,32 +150,23 @@ fn lines(text: &SafeText, folder: &Folder) -> (SafeText, usize, usize) {
     (text, hidden, frames)
 }
 
-/// The run as one line, `... N frames` with the indent of its first frame;
-/// a single frame stays as it is, since its line says more than a count.
-/// How many frames the line hides.
+/// The run as one line, `... N frames` (`... 1 frame`) with the indent of
+/// its first frame. How many frames the line hides.
 fn flush(run: &mut Vec<SafeText>, out: &mut Vec<SafeText>) -> usize {
-    let hidden = match run.len() {
-        0 => 0,
-        1 => {
-            out.push(run[0].clone());
-            0
-        }
-        n => {
-            let first = &run[0];
-            let indent = first
-                .as_str()
-                .chars()
-                .take_while(|c| c.is_whitespace())
-                .count();
-            out.push(safe_format!(
-                first.chars_between(0, indent),
-                "... ",
-                SafeText::from(n),
-                " frames"
-            ));
-            n
-        }
-    };
+    let n = run.len();
+    if let Some(first) = run.first() {
+        let indent = first
+            .as_str()
+            .chars()
+            .take_while(|c| c.is_whitespace())
+            .count();
+        out.push(safe_format!(
+            first.chars_between(0, indent),
+            "... ",
+            SafeText::from(n),
+            SafeText::literal(if n == 1 { " frame" } else { " frames" })
+        ));
+    }
     run.clear();
-    hidden
+    n
 }

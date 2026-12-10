@@ -1466,10 +1466,8 @@ impl App {
         // Under rules-only a card is its head alone: the width is not used.
         let config = &self.shared.catalog.config;
         let card_width = match self.shared.catalog.profiles.get(handle.profile.as_str()) {
-            Some(profile) if config.text_for(profile) == TextMode::Full => {
-                profile.card_width.unwrap_or(urdr_render::CARD)
-            }
-            _ => urdr_render::CARD,
+            Some(profile) if config.text_for(profile) == TextMode::Full => profile.card_width,
+            _ => None,
         };
         Ok(urdr_render::cards(
             &page,

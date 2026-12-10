@@ -83,8 +83,8 @@ pub struct Filters<'a> {
 /// `days`: those of all the handle's messages, whatever a filter leaves, so
 /// a page never changes how times read: one day is said above the cards,
 /// several put the date in each. `long`: the session's tokens printed with
-/// sixteen digits. `card_width`: the most characters of a card line,
-/// [`CARD`] unless the profile sets another.
+/// sixteen digits. `card_width`: the profile's, which cuts a card before a
+/// token; without it a card is cut at [`CARD`] characters.
 #[allow(clippy::too_many_arguments)]
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
@@ -94,7 +94,7 @@ pub fn cards(
     offset: usize,
     days: Days,
     long: &LongTokens,
-    card_width: usize,
+    card_width: Option<usize>,
 ) -> SafeText {
     if cards.is_empty() {
         return SafeText::literal("no messages match");
@@ -110,8 +110,12 @@ pub fn cards(
         if let Some(text) = &message.text {
             line = safe_format!(line, " | ", node(text, &widths).escaped_newlines());
         }
-        if width(&line) > card_width {
-            line = safe_format!(line.truncated(card_width - 3), "...");
+        match card_width {
+            Some(card_width) => line = cut(&line, card_width),
+            None if width(&line) > CARD => {
+                line = safe_format!(line.truncated(CARD - 3), "...");
+            }
+            None => {}
         }
         let reason = filters.contains.and_then(|c| {
             matched(

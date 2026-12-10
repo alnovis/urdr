@@ -11,9 +11,10 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 ### Added
 
 - `[[fold]]` in a profile folds stack traces in `message`: a run of frames
-  becomes `... N frames`, keeping the exception, each cause, the first
-  frames of each cause and frames `keep` matches, with a line under the
-  message that counts them. `message(..., full=true)` and `urd message
+  becomes `... N frames`, a single frame `... 1 frame`, keeping the
+  exception, each cause (a line `cause` matches, even when `frame` matches
+  it too), the first frames of each cause and frames `keep` matches, with
+  a line under the message that counts them. `message(..., full=true)` and `urd message
   --full` print the message as before; `messages` and `contains` do not
   change. See docs/profiles.md, "Folded stack traces".
 - `inline_messages = N` in a profile ends `timeline` with `## Messages`,
@@ -21,8 +22,12 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   the first line of each, in time order, with the ids of `messages`. Cut
   by the budget, the section keeps its block closed and says
   `next: messages(h-..., offset=K)`. `card_width` (80 to 1000, 200 by
-  default) sets the width of a card here and in `messages`. See
-  docs/profiles.md, "Messages in the timeline".
+  default) sets the width of a card here and in `messages`, cut before a
+  token, never inside it; without it `messages` cards are as before. Both
+  keys, like `[[fold]]`, are refused under the profile's own
+  `rules-only`; under `rules-only` from `config.toml` `urd profile check`
+  warns and they have no effect. See docs/profiles.md, "Messages in the
+  timeline".
 
 ### Changed
 

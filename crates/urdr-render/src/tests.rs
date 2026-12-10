@@ -277,7 +277,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
-        CARD,
+        None,
     )
     .to_string();
     insta::assert_snapshot!(out);
@@ -295,7 +295,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
-        CARD,
+        None,
     )
     .to_string();
     assert!(
@@ -315,7 +315,7 @@ fn rules_only_cards_have_no_block() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
-        CARD,
+        None,
     )
     .to_string();
     assert_eq!(
@@ -328,7 +328,30 @@ fn rules_only_cards_have_no_block() {
 fn a_long_card_is_cut() {
     let long = "x".repeat(400);
     let messages = sanitized("", &[&long]);
-    for width in [CARD, 300] {
+    for (set, width) in [(None, CARD), (Some(300), 300)] {
+        let out = cards(
+            &[(ExternalId::from_position(0), &messages[0])],
+            1,
+            &handle(),
+            &Filters::default(),
+            0,
+            Days::of(messages.iter().map(|m| m.time)),
+            &LongTokens::default(),
+            set,
+        )
+        .to_string();
+        // Below the date of the day and the fence.
+        let line = out.lines().nth(2).unwrap();
+        assert_eq!(line.chars().count(), width);
+        assert!(line.ends_with("..."));
+    }
+}
+
+#[test]
+fn a_card_of_a_set_width_is_cut_before_a_token() {
+    let text = format!("{} stored by bob@example.com", "a".repeat(40));
+    let messages = sanitized("", &[&text]);
+    let card = |width: Option<usize>| {
         let out = cards(
             &[(ExternalId::from_position(0), &messages[0])],
             1,
@@ -340,11 +363,14 @@ fn a_long_card_is_cut() {
             width,
         )
         .to_string();
-        // Below the date of the day and the fence.
-        let line = out.lines().nth(2).unwrap();
-        assert_eq!(line.chars().count(), width);
-        assert!(line.ends_with("..."));
-    }
+        out.lines().nth(2).unwrap().to_string()
+    };
+    let whole = card(None);
+    let token = whole.find("<email:").unwrap();
+    let width = token + 10;
+    let cut = card(Some(width));
+    assert_eq!(cut, format!("{}...", &whole[..token]));
+    assert!(cut.chars().count() <= width, "{cut}");
 }
 
 #[test]
@@ -366,7 +392,7 @@ fn cards_of_several_days_date_each_and_stay_within_their_width() {
         0,
         days,
         &LongTokens::default(),
-        CARD,
+        None,
     )
     .to_string();
     assert!(!out.contains("messages on"), "{out}");
@@ -710,7 +736,7 @@ fn reasons(messages: &[SafeMessage], contains: &str) -> Vec<Option<String>> {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
-        CARD,
+        None,
     )
     .to_string();
     let lines: Vec<&str> = out.lines().collect();
@@ -1056,7 +1082,7 @@ Suppressed: x.Other: s
 \tat a.App.one(App.java:1)
 \t... 3 frames
 \tat a.App.two(App.java:2)
-\tat s.Lib.d(Lib.java:4)
+\t... 1 frame
 Caused by: x.Io: boom
 \tat s.Lib.e(Lib.java:5)
 \t... 2 frames
@@ -1075,7 +1101,7 @@ Suppressed: x.Other: s
         assert_eq!(
             out.as_str(),
             full.as_str().replace(STACK, FOLDED)
-                + "\nfolded frames: stack_trace 7 of 11; full: UNFOLD"
+                + "\nfolded frames: stack_trace 8 of 11; full: UNFOLD"
         );
     }
 
@@ -1088,13 +1114,59 @@ Suppressed: x.Other: s
         );
         assert_eq!(
             out.as_str(),
-            full.as_str().replace(STACK, FOLDED) + "\nfolded frames: text 7 of 11; full: UNFOLD"
+            full.as_str().replace(STACK, FOLDED) + "\nfolded frames: text 8 of 11; full: UNFOLD"
+        );
+    }
+
+    #[test]
+    fn a_single_frame_folds_and_counts() {
+        let stack = "x.Err: boom\n\tat a.App.one(App.java:1)\n\tat s.Lib.a(Lib.java:1)";
+        let (full, out) = folded(
+            "[[fold]]\nfield = \"stack_trace\"\nframe = '^\\s+at '\n",
+            "no",
+            serde_json::json!({ "stack_trace": stack }),
+        );
+        assert_eq!(
+            out.as_str(),
+            full.as_str().replace(
+                stack,
+                "x.Err: boom\n\tat a.App.one(App.java:1)\n\t... 1 frame"
+            ) + "\nfolded frames: stack_trace 1 of 2; full: UNFOLD"
+        );
+    }
+
+    #[test]
+    fn a_line_both_patterns_match_is_a_cause() {
+        let stack = "x.Top: a
+\tat s.L.a(L.java:1)
+\tat s.L.b(L.java:2)
+\tat s.L.c(L.java:3)
+Caused by: x.In: b
+\tat s.L.d(L.java:4)
+\tat s.L.e(L.java:5)";
+        let (full, out) = folded(
+            "[[fold]]\ntext = true\nframe = '^(\\s+at |Caused by: )'\ncause = '^Caused by: '\n",
+            stack,
+            serde_json::json!({}),
+        );
+        // The cause stays, and with head = 1 the first frame after it too.
+        assert_eq!(
+            out.as_str(),
+            full.as_str().replace(
+                stack,
+                "x.Top: a
+\tat s.L.a(L.java:1)
+\t... 2 frames
+Caused by: x.In: b
+\tat s.L.d(L.java:4)
+\t... 1 frame"
+            ) + "\nfolded frames: text 3 of 5; full: UNFOLD"
         );
     }
 
     #[test]
     fn nothing_folded_is_the_message_as_it_is() {
-        let short = "x.BadRequest: no\n\tat a.App.one(App.java:1)\n\tat s.Lib.a(Lib.java:1)";
+        let short = "x.BadRequest: no\n\tat a.App.one(App.java:1)";
         for (folds, text, fields) in [
             ("", STACK, serde_json::json!({ "stack_trace": STACK })),
             (

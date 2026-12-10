@@ -372,12 +372,12 @@ folded frames: stack_trace 118 of 131; full: message(handle=h-3fa91c0e7b2d4f18, 
   or with an object, an array or text with decoded payloads there, prints
   as it is.
 - The first line, the exception and its message, always stays. A line
-  `cause` matches stays and starts the next cause. A frame stays when it
-  is one of the first `head` frames of its cause (1 by default) or `keep`
-  matches it; the other frames in a row become `... N frames`, a single
-  one stays as it is. Any other line stays: `... 42 more`, the rest of a
-  message, `Suppressed:`, which starts a cause only when `cause` matches
-  it.
+  `cause` matches stays and starts the next cause, even when `frame`
+  matches it too. A frame stays when it is one of the first `head` frames
+  of its cause (1 by default) or `keep` matches it; the other frames in a
+  row become `... N frames`, a single one `... 1 frame`, and count as
+  folded. Any other line stays: `... 42 more`, the rest of a message,
+  `Suppressed:`, which starts a cause only when `cause` matches it.
 - Patterns match the text as `message` prints it, after every detector.
   Package names here may be shortened by the encoder (`c.e.s.` for
   `com.example.shop`): `keep` follows what the field holds.
@@ -417,7 +417,8 @@ m3 10:03:58.120 mailer warn | Resolved [org.springframework.http.converter.HttpM
 - `card_width` (80 to 1000, 200 by default) is the most characters of a
   card, its id, time, service and level included, here and in
   `messages`. A card is cut before a token, never inside it, with one
-  `...` whether the line was cut, the text goes on, or both.
+  `...` whether the line was cut, the text goes on, or both. Without
+  `card_width`, `messages` cuts its cards at 200 characters as before.
 - The section is the last one and the first to give way to the budget.
   Cut, it keeps its block closed and ends with `Messages: shown 12 of 30,
   next: messages(h-..., offset=12)`; past the budget it keeps its title
@@ -674,7 +675,8 @@ Without `group_by`, all rows are one group.
 
 Each names one value; the same value twice is refused, and so is any
 `[[fold]]` under the profile's own `text = "rules-only"`. Under
-`rules-only` from `config.toml`, `urd profile check` warns.
+`rules-only` from `config.toml`, `urd profile check` warns and `message`
+prints without folding, as no text or field goes out.
 
 | Key | Value | Default | What it does |
 |---|---|---|---|
