@@ -357,6 +357,57 @@ fn timeline_cards_hide_quoted_values_in_both_layouts() {
 }
 
 #[test]
+fn edges_after_cards_the_budget_cut_hide_quoted_values() {
+    // 30 cards of about 900 characters are over the page's 24 000.
+    let dir = scratch().join("quoted-budget");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    let steps = "step ".repeat(180);
+    let lines: String = (1..=30)
+        .map(|i| {
+            format!(
+                "{{\"time\":\"2026-11-25T10:{i:02}:00Z\",\"service\":\"api\",\"level\":\"info\",\
+                 \"text\":\"order 1042 note=\\\"Ivan Petrov\\\" {steps}\"}}\n"
+            )
+        })
+        .collect();
+    std::fs::write(dir.join("many.jsonl"), lines).unwrap();
+    std::fs::write(
+        dir.join("sources/app.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            dir.join("many.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("profiles/many.toml"),
+        "description = \"an order\"\nkey = '^[0-9]+$'\nexample = \"1042\"\n\
+         search = [{ contains = \"{key}\" }]\nquoted_values = \"hidden\"\n\
+         inline_messages = 30\ncard_width = 1000\nedge_messages = true\n",
+    )
+    .unwrap();
+    let mut args = vec!["--config-dir", dir.to_str().unwrap(), "timeline"];
+    args.extend_from_slice(&["--profile", "many", "--key", "1042", "--source", "app"]);
+    args.extend_from_slice(&[
+        "--from",
+        "2026-11-25T10:00:00Z",
+        "--to",
+        "2026-11-25T11:00:00Z",
+    ]);
+    let out = urd(&args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let page = text(&out.stdout);
+    assert!(
+        page.contains("first and last of 30 messages")
+            && page.contains("\nMessages: shown ")
+            && page.contains("note=\"<opaque:")
+            && !page.contains("Ivan"),
+        "{page}"
+    );
+}
+
+#[test]
 fn messages_message_and_full_hide_quoted_values() {
     let page = quoted(&["messages"], "cards", &[]);
     hides_the_quoted_values(&page);

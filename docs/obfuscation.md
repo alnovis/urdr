@@ -226,8 +226,9 @@ before.
      `contact="ivan@example.com"` gives an email token, and so does the
      base64 of an address, decoded whole;
   3. anything else, one `opaque` token: a value a detector takes only in
-     part, a bare number, the requested key itself, a mask such as `"xxx"`
-     or `"null"`. `urd reveal` treats it as a credential.
+     part, a bare number, the requested key when no detector takes it
+     whole (one that does writes it as `<key>`, as in any text), a mask
+     such as `"xxx"` or `"null"`. `urd reveal` treats it as a credential.
 
   A secret's or a personal key's value that covers only part of a quoted
   value is taken into it: no tail of the quoted value stays in clear.
