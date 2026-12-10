@@ -1211,3 +1211,176 @@ mod key_values {
         }
     }
 }
+
+mod quoted_values {
+    use super::*;
+
+    const VALUE: &str = "Ivan Petrov Sergeevich";
+
+    /// The text of `line` with quoted values hidden by config.toml and the
+    /// profile's `extra`.
+    fn hidden(extra: &str, line: &str) -> String {
+        let config = "quoted_values = \"hidden\"\n";
+        run(config, extra, "checkout", line, json!({}), None)
+            .0
+            .unwrap()
+    }
+
+    #[test]
+    fn a_quoted_value_nothing_recognises_is_one_opaque_token() {
+        let line = format!("note=\"{VALUE}\" n=5 tail: '{VALUE}' rest");
+        assert_eq!(
+            hidden("", &line),
+            "note=\"<opaque>\" n=5 tail: '<opaque>' rest"
+        );
+        // Unquoted, unclosed, across a line, and empty values stay.
+        for line in [
+            format!("note={VALUE}"),
+            format!("note=\"{VALUE}"),
+            "note=\"a\nb\"".to_string(),
+            "note=\"\" mode=''".to_string(),
+        ] {
+            assert_eq!(hidden("", &line), line);
+        }
+        // What a secret's key would take for a mask is a value here.
+        assert_eq!(
+            hidden("", "mode='null' note=\"xxx\""),
+            "mode='<opaque>' note=\"<opaque>\""
+        );
+        // Off by default.
+        assert_eq!(
+            text_of("", &format!("note=\"{VALUE}\"")),
+            format!("note=\"{VALUE}\"")
+        );
+    }
+
+    fn text_of(extra: &str, line: &str) -> String {
+        run("", extra, "checkout", line, json!({}), None).0.unwrap()
+    }
+
+    #[test]
+    fn the_profile_alone_hides_them_too() {
+        let extra = "quoted_values = \"hidden\"\n";
+        assert_eq!(
+            text_of(extra, &format!("note=\"{VALUE}\"")),
+            "note=\"<opaque>\""
+        );
+    }
+
+    #[test]
+    fn a_detector_that_takes_the_whole_value_keeps_its_category() {
+        assert_eq!(
+            hidden("", "contact=\"ivan@example.com\""),
+            "contact=\"<email>\""
+        );
+        // A part is not enough: the whole value goes.
+        assert_eq!(
+            hidden("", "contact=\"mail ivan@example.com\""),
+            "contact=\"<opaque>\""
+        );
+    }
+
+    #[test]
+    fn the_requested_key_quoted_is_no_exception() {
+        // `run` requests key 42; no detector takes a bare number.
+        assert_eq!(hidden("", "orderId=\"42\""), "orderId=\"<opaque>\"");
+        assert_eq!(text_of("", "orderId=\"42\""), "orderId=\"42\"");
+    }
+
+    #[test]
+    fn a_secret_or_person_key_keeps_its_handling() {
+        assert_eq!(
+            hidden("", &format!("password=\"{VALUE}\" operatorName='{VALUE}'")),
+            "password=\"<secret>\" operatorName='<person>'"
+        );
+    }
+
+    #[test]
+    fn a_key_value_inside_a_quoted_value_leaves_no_tail() {
+        assert_eq!(
+            hidden("", "note=\"password=abc def\" rest"),
+            "note=\"<opaque>\" rest"
+        );
+    }
+
+    #[test]
+    fn text_keys_free_a_key_exactly_as_written() {
+        let extra = "text_keys = [\"status\", \"name\"]\n";
+        assert_eq!(
+            hidden(extra, "status=\"shipped\" Status=\"shipped\""),
+            "status=\"shipped\" Status=\"<opaque>\""
+        );
+        assert_eq!(
+            hidden(extra, "name=\"shipped\" user.name=\"shipped\""),
+            "name=\"shipped\" user.name=\"<opaque>\""
+        );
+        // A freed value still goes through the detectors.
+        assert_eq!(
+            hidden(extra, "status=\"ivan@example.com\""),
+            "status=\"<email>\""
+        );
+    }
+
+    #[test]
+    fn a_pair_inside_a_quoted_value_is_the_value() {
+        let extra = "text_keys = [\"status\"]\n";
+        assert_eq!(
+            hidden(extra, "note='text status=\"x\" tail' rest"),
+            "note='<opaque>' rest"
+        );
+    }
+
+    #[test]
+    fn a_key_starts_a_line_or_follows_a_separator_and_keeps_its_line() {
+        assert_eq!(
+            hidden("", "{note: \"a b\", (x='c d'), [y=\"e f\"]"),
+            "{note: \"<opaque>\", (x='<opaque>'), [y=\"<opaque>\"]"
+        );
+        assert_eq!(hidden("", "a\nnote=\"a b\""), "a\nnote=\"<opaque>\"");
+        // Glued to a word, or with a line break before `=`, it is no key.
+        for line in ["x;note=\"a b\"", "note\n=\"a b\""] {
+            assert_eq!(hidden("", line), line);
+        }
+    }
+
+    #[test]
+    fn an_encoded_value_is_bounded_by_the_source() {
+        for form in [STANDARD.encode(VALUE), VALUE.replace(' ', "%20")] {
+            assert_eq!(hidden("", &format!("note=\"{form}\"")), "note=\"<opaque>\"");
+        }
+        let payload = STANDARD.encode("a\"b\nc");
+        assert_eq!(
+            hidden("", &format!("note=\"{payload} tail\" rest")),
+            "note=\"<opaque>\" rest"
+        );
+        // Decoded whole, an email is still an email.
+        let email = STANDARD.encode("ivan@example.com");
+        assert_eq!(hidden("", &format!("note=\"{email}\"")), "note=\"<email>\"");
+    }
+
+    #[test]
+    fn a_text_escaped_whole_hides_its_quoted_values() {
+        assert_eq!(
+            hidden("", &format!(r#"note=\"{VALUE}\" rest"#)),
+            "note=\"<opaque>\" rest"
+        );
+    }
+
+    #[test]
+    fn quoted_json_alone_goes_by_paths_but_not_under_a_secret_key() {
+        let extra =
+            "allow = [\"body.user\"]\n[[json_root]]\nservice = \"checkout\"\nroot = \"body\"\n";
+        assert_eq!(
+            hidden(extra, r#"data='{"user":"ivan","pin":"1234"}' rest"#),
+            "data='{user: ivan, hidden 1}' rest"
+        );
+        assert_eq!(
+            hidden(extra, r#"password='{"user":"ivan"}' rest"#),
+            "password='<secret>' rest"
+        );
+        assert_eq!(
+            hidden(extra, r#"data='x {"user":"ivan"}' rest"#),
+            "data='<opaque>' rest"
+        );
+    }
+}

@@ -12,6 +12,7 @@ use phonenumber::country;
 use regex::Regex;
 use urdr_config::config::{Canonical, Checksum, Config};
 use urdr_config::pattern;
+use urdr_config::text_key;
 use urdr_model::norm::NormText;
 use urdr_model::tree::{Layer, Tree};
 
@@ -175,6 +176,16 @@ static CONNECTION: LazyLock<Regex> = LazyLock::new(|| {
 /// swallows the next key.
 static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b([a-z0-9][a-z0-9_-]*)["']?\s*[:=]"#).unwrap());
+/// A key whose quoted value `quoted_values` hides: a whole name at the
+/// start of a line or after a space, a tab, `{`, `(`, `[` or `,`, before
+/// `:` or `=` on the same line.
+static TEXT_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?m)(?:^|[ \t{{(\[,])({})[ \t]*[:=]",
+        text_key::NAME
+    ))
+    .unwrap()
+});
 static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*["']?([^\s"',;&]+)"#).unwrap());
 /// A person's unquoted value: to a separator or the end of the line, cut
 /// later at the next key; a quoted one is `quoted_value`'s.
@@ -1137,6 +1148,40 @@ pub(crate) fn quoted_value(rest: &str) -> Option<(usize, usize)> {
         }
     }
     None
+}
+
+/// A quoted value after a key of `TEXT_KEY`.
+pub(crate) struct Quoted<'t> {
+    pub name: &'t str,
+    /// Where the key starts.
+    pub key: usize,
+    /// The bytes inside the quotes.
+    pub start: usize,
+    pub end: usize,
+}
+
+/// The quoted values in `text` by their keys, in order; the search goes on
+/// after a value's closing quote, so a pair inside a value is the value's.
+pub(crate) fn quoted_values(text: &str) -> Vec<Quoted<'_>> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while let Some(c) = TEXT_KEY.captures_at(text, at) {
+        let (Some(all), Some(name)) = (c.get(0), c.get(1)) else {
+            break;
+        };
+        at = all.end();
+        if let Some((start, end)) = quoted_value(&text[at..]) {
+            found.push(Quoted {
+                name: name.as_str(),
+                key: name.start(),
+                start: at + start,
+                end: at + end,
+            });
+            // Past the closing quote, one byte.
+            at += end + 1;
+        }
+    }
+    found
 }
 
 /// Values after secret keys in free text: a quoted value whole, a header's

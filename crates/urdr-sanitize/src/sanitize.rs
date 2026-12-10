@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use regex::Regex;
 use serde_json::Number;
-use urdr_config::config::{Config, TextMode};
+use urdr_config::config::{Config, QuotedValues, TextMode};
 use urdr_config::logical;
 use urdr_config::path::{Entered, Matcher, Path, State, enters};
 use urdr_config::profile::{GroupType, Profile};
@@ -16,7 +16,7 @@ use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
 use urdr_model::tree::{Layer, Tree};
 
-use crate::detect::{Detectors, Piece, is_unset, node_token};
+use crate::detect::{Detectors, Piece, is_unset, node_token, quoted_values};
 use crate::safe::SafeText;
 use crate::token::{Token, Tokenizer};
 
@@ -159,6 +159,27 @@ pub struct Sanitizer<'a> {
     pub(crate) text: TextMode,
     pub(crate) key: Option<NormText>,
     pub(crate) links: BTreeMap<String, LinkTarget>,
+    /// When quoted values in text are hidden: the keys whose values are
+    /// not.
+    quoted_hidden: Option<BTreeSet<String>>,
+}
+
+/// A value bounded where the log wrote it, which goes as one piece.
+#[derive(Debug, Clone, Copy)]
+struct Bounded {
+    /// Where its key starts.
+    key: usize,
+    start: usize,
+    end: usize,
+    by: By,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// After a secret or person key: a token of that category.
+    Key(&'static str),
+    /// Quoted, when quoted values are hidden.
+    Quoted,
 }
 
 /// What a link's value must be to be printed: a key of the target profile.
@@ -211,6 +232,8 @@ impl<'a> Sanitizer<'a> {
             text: config.text_for(profile),
             key: key.map(NormText::new),
             links: BTreeMap::new(),
+            quoted_hidden: (config.quoted_values_for(profile) == QuotedValues::Hidden)
+                .then(|| profile.text_keys.iter().cloned().collect()),
         })
     }
 
@@ -382,6 +405,27 @@ impl<'a> Sanitizer<'a> {
         projected: &mut Vec<Projected>,
     ) -> SafeNode {
         match node {
+            // Plain text stays one text node, as without hiding.
+            Tree::Text(_) if self.quoted_hidden.is_some() => {
+                match self.join_node(
+                    std::slice::from_ref(node),
+                    Vec::new(),
+                    states,
+                    counts,
+                    projected,
+                ) {
+                    SafeNode::Join(nodes) => SafeNode::Text(
+                        nodes
+                            .into_iter()
+                            .flat_map(|n| match n {
+                                SafeNode::Text(pieces) => pieces,
+                                _ => Vec::new(),
+                            })
+                            .collect(),
+                    ),
+                    other => other,
+                }
+            }
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
             Tree::Join(parts) => self.join_node(parts, Vec::new(), states, counts, projected),
             Tree::Decoded {
@@ -403,12 +447,13 @@ impl<'a> Sanitizer<'a> {
     }
 
     /// Text a URL or escape layer decoded as a whole. A value after a
-    /// secret or person key is bounded in the source, decoded alone, and
-    /// found at the same place of the decoded text, where it becomes one
-    /// token of the key's category; the rest goes as before. A value that
-    /// cannot be placed so takes the whole text into one opaque token: it
-    /// may hold values of several keys, and no one key's category, a
-    /// contact one least of all, may stand for a secret among them.
+    /// secret or person key, or a quoted one, is bounded in the source,
+    /// decoded alone, and found at the same place of the decoded text,
+    /// where it becomes one piece (`join_node`); the rest goes as before. A
+    /// value that cannot be placed so takes the whole text into one opaque
+    /// token: it may hold values of several keys, and no one key's
+    /// category, a contact one least of all, may stand for a secret among
+    /// them.
     fn layer_node(
         &self,
         layer: Layer,
@@ -418,7 +463,7 @@ impl<'a> Sanitizer<'a> {
         counts: &mut Counts,
         projected: &mut Vec<Projected>,
     ) -> SafeNode {
-        let found = self.detectors.key_values(original.as_str());
+        let found = self.bounded(original.as_str());
         if found.is_empty() {
             return self.text_node(decoded, states, counts, projected);
         }
@@ -441,7 +486,7 @@ impl<'a> Sanitizer<'a> {
         let Some(text) = source(decoded) else {
             return whole();
         };
-        let mut forced: Vec<(usize, usize, Token)> = Vec::new();
+        let mut forced: Vec<(usize, usize, By)> = Vec::new();
         for found in &found {
             if forced.last().is_some_and(|&(_, end, _)| found.start < end) {
                 continue;
@@ -457,10 +502,7 @@ impl<'a> Sanitizer<'a> {
             if text.get(start..end) != Some(value.as_str()) {
                 return whole();
             }
-            let token = self
-                .detectors
-                .key_value_token(found.category, &value, self.tokens);
-            forced.push((start, end, token));
+            forced.push((start, end, found.by));
         }
         match decoded {
             Tree::Join(parts) => self.join_node(parts, forced, states, counts, projected),
@@ -476,28 +518,30 @@ impl<'a> Sanitizer<'a> {
     }
 
     /// Text with decoded payloads in it. A value after a secret or person
-    /// key is bounded by the source, as it was written: when it takes in a
-    /// decoded payload, the whole value, payload, tail and all, is one
-    /// token of the key's category, whatever decoding made of it (a quote,
-    /// a line break, JSON). A pair wholly inside one payload is that
-    /// payload's own. `forced` are values a layer around the parts found
-    /// already, in the parts' source. Every other part goes as it would
-    /// alone.
+    /// key, or a quoted one, is bounded by the source, as it was written:
+    /// when it takes in a decoded payload, the whole value, payload, tail
+    /// and all, is one piece (`bounded_piece`), whatever decoding made of it
+    /// (a quote, a line break, JSON). A pair wholly inside one payload is
+    /// that payload's own. A quoted value is one piece in plain text too,
+    /// unless it is one JSON object or array alone, which goes by paths.
+    /// `forced` are values a layer around the parts found already, in the
+    /// parts' source. Every other part goes as it would alone.
     fn join_node(
         &self,
         parts: &[Tree<NormText>],
-        forced: Vec<(usize, usize, Token)>,
+        forced: Vec<(usize, usize, By)>,
         states: &[State],
         counts: &mut Counts,
         projected: &mut Vec<Projected>,
     ) -> SafeNode {
-        let alone = |counts: &mut Counts, projected: &mut Vec<Projected>| {
-            SafeNode::Join(
+        let alone = |counts: &mut Counts, projected: &mut Vec<Projected>| match parts {
+            [Tree::Text(text)] => SafeNode::Text(self.scan(text, counts)),
+            _ => SafeNode::Join(
                 parts
                     .iter()
                     .map(|p| self.text_node(p, states, counts, projected))
                     .collect(),
-            )
+            ),
         };
         let Some(sources) = parts.iter().map(source).collect::<Option<Vec<String>>>() else {
             return alone(counts, projected);
@@ -510,16 +554,35 @@ impl<'a> Sanitizer<'a> {
         }
         let source = sources.concat();
         let part_at = |at: usize| (0..parts.len()).find(|&i| bounds[i].0 <= at && at < bounds[i].1);
-        let mut spans = forced;
-        for found in self.detectors.key_values(&source) {
-            let (mut start, mut end) = (found.start, found.end);
-            let touched: Vec<usize> = (0..parts.len())
+        let touched = |start: usize, end: usize| -> Vec<usize> {
+            (0..parts.len())
                 .filter(|&i| bounds[i].0 < end && bounds[i].1 > start)
-                .collect();
+                .collect()
+        };
+        // A quoted JSON object or array alone goes by paths.
+        let structure = |touched: &[usize], start: usize, end: usize| {
+            matches!(touched, [i] if bounds[*i] == (start, end)
+                && !matches!(shape(&parts[*i]), Shape::Scalar))
+        };
+        let mut spans: Vec<(usize, usize, Piece)> = Vec::new();
+        for (start, end, by) in forced {
+            if by == By::Quoted && structure(&touched(start, end), start, end) {
+                continue;
+            }
+            spans.push((start, end, self.bounded_piece(by, &source[start..end])));
+        }
+        for found in self.bounded(&source) {
+            let (mut start, mut end) = (found.start, found.end);
+            let touched = touched(start, end);
             let decoded = touched.iter().any(|&i| !matches!(parts[i], Tree::Text(_)));
             let own = part_at(found.key).is_some_and(|k| touched.iter().all(|&i| i == k));
             let taken = spans.iter().any(|&(s, e, _)| s < end && e > start);
-            if !decoded || own || taken {
+            let skip = match found.by {
+                // Scanning plain text finds these by itself.
+                By::Key(_) => !decoded || own,
+                By::Quoted => (own && decoded) || structure(&touched, start, end),
+            };
+            if taken || skip {
                 continue;
             }
             // A payload is never split: the value takes all of it.
@@ -539,10 +602,7 @@ impl<'a> Sanitizer<'a> {
                     part => plain(part).unwrap_or_else(|| sources[i].clone()),
                 })
                 .collect();
-            let token = self
-                .detectors
-                .key_value_token(found.category, &value, self.tokens);
-            spans.push((start, end, token));
+            spans.push((start, end, self.bounded_piece(found.by, &value)));
         }
         if spans.is_empty() {
             return alone(counts, projected);
@@ -553,8 +613,8 @@ impl<'a> Sanitizer<'a> {
             let (a, b) = bounds[i];
             let Tree::Text(text) = part else {
                 match spans.iter().find(|&&(s, e, _)| s < b && e > a) {
-                    Some((s, _, token)) if *s >= a => {
-                        out.push(SafeNode::Text(vec![Piece::Token(token.clone())]));
+                    Some((s, _, piece)) if *s >= a => {
+                        out.push(SafeNode::Text(vec![piece.clone()]));
                     }
                     Some(_) => {}
                     None => out.push(self.text_node(part, states, counts, projected)),
@@ -564,13 +624,13 @@ impl<'a> Sanitizer<'a> {
             let mut at = a;
             while at < b {
                 match spans.iter().find(|&&(s, e, _)| s < b && e > at) {
-                    Some((s, e, token)) => {
+                    Some((s, e, piece)) => {
                         if *s > at {
                             let before = NormText::new(&text.as_str()[at - a..s - a]);
                             out.push(SafeNode::Text(self.scan(&before, counts)));
                         }
                         if *s >= at {
-                            out.push(SafeNode::Text(vec![Piece::Token(token.clone())]));
+                            out.push(SafeNode::Text(vec![piece.clone()]));
                         }
                         at = (*e).min(b);
                     }
@@ -583,6 +643,80 @@ impl<'a> Sanitizer<'a> {
             }
         }
         SafeNode::Join(out)
+    }
+
+    /// The values in `text` that go as one piece each, bounded where the
+    /// log wrote them: those after secret and person keys, and, when quoted
+    /// values are hidden, the quoted ones but those of `text_keys` and empty
+    /// ones. A key's
+    /// value that takes in a quoted one whole keeps it; a quoted value it
+    /// overlaps only in part takes it in.
+    fn bounded(&self, text: &str) -> Vec<Bounded> {
+        let mut found: Vec<Bounded> = self
+            .detectors
+            .key_values(text)
+            .into_iter()
+            .map(|v| Bounded {
+                key: v.key,
+                start: v.start,
+                end: v.end,
+                by: By::Key(v.category),
+            })
+            .collect();
+        let Some(open) = &self.quoted_hidden else {
+            return found;
+        };
+        for quoted in quoted_values(text) {
+            if open.contains(quoted.name) || quoted.start == quoted.end {
+                continue;
+            }
+            let (mut start, mut end) = (quoted.start, quoted.end);
+            let kept = |v: &Bounded| matches!(v.by, By::Key(_)) && v.start <= start && end <= v.end;
+            if found.iter().any(kept) {
+                continue;
+            }
+            loop {
+                let before = found.len();
+                found.retain(|v| {
+                    let overlaps = v.start < end && v.end > start;
+                    if overlaps {
+                        start = start.min(v.start);
+                        end = end.max(v.end);
+                    }
+                    !overlaps
+                });
+                if found.len() == before {
+                    break;
+                }
+            }
+            found.push(Bounded {
+                key: quoted.key,
+                start,
+                end,
+                by: By::Quoted,
+            });
+        }
+        found.sort_by_key(|v| v.start);
+        found
+    }
+
+    /// The piece of a bounded `value`: a key's value as a token of its
+    /// category; a quoted one as a detector writes it whole, else one
+    /// opaque token.
+    fn bounded_piece(&self, by: By, value: &str) -> Piece {
+        let category = match by {
+            By::Key(category) => category,
+            By::Quoted => {
+                let scan =
+                    self.detectors
+                        .scan(&NormText::new(value), self.key.as_ref(), self.tokens);
+                if let [piece @ (Piece::Token(_) | Piece::Key)] = scan.pieces.as_slice() {
+                    return piece.clone();
+                }
+                "opaque"
+            }
+        };
+        Piece::Token(self.detectors.key_value_token(category, value, self.tokens))
     }
 
     /// An object or array reached by `states`: only what paths allow. The
