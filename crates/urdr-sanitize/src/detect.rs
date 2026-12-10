@@ -176,21 +176,18 @@ static CONNECTION: LazyLock<Regex> = LazyLock::new(|| {
 static KEY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b([a-z0-9][a-z0-9_-]*)["']?\s*[:=]"#).unwrap());
 static VALUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^\s*["']?([^\s"',;&]+)"#).unwrap());
-/// A person's value: inside its quotes when quoted, a name of several words
-/// included; else to a separator or the end of the line, cut later at the
-/// next key.
-static PERSON_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^"'\r\n,;&]*[^\s"',;&]))"#).unwrap()
-});
+/// A person's unquoted value: to a separator or the end of the line, cut
+/// later at the next key; a quoted one is `quoted_value`'s.
+static PERSON_VALUE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^[ \t]*([^"'\r\n,;&]*[^\s"',;&])"#).unwrap());
 /// A dump of bytes as hex pairs apart, 16 bytes or more: what it holds no
 /// detector can see, so it goes whole.
 static HEX_DUMP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b[0-9A-Fa-f]{2}(?:[ :][0-9A-Fa-f]{2}){15,}\b").unwrap());
-/// A header value: inside its quotes when quoted, else to the end of the
-/// line, quotes within it included.
-static HEADER_VALUE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"^[ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\r\n]*[^\r\n \t]))"#).unwrap()
-});
+/// A header's unquoted value: to the end of the line, quotes within it
+/// included; a quoted one is `quoted_value`'s.
+static HEADER_VALUE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^[ \t]*([^\r\n]*[^\r\n \t])").unwrap());
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"[\p{L}\p{N}._%+-]+@[\p{L}\p{N}-]+(?:\.[\p{L}\p{N}-]+)*\.\p{L}{2,}").unwrap()
 });
@@ -306,25 +303,57 @@ impl Detectors {
 
     /// Values after person keys in free text: a quoted value whole, an
     /// unquoted one to a separator, the next key or the end of the line.
-    fn persons(&self, text: &str) -> Vec<(usize, usize)> {
-        KEY.captures_iter(text)
-            .filter_map(|c| {
-                if !self.person_name(c.get(1)?.as_str()) {
+    fn persons(&self, text: &str) -> Vec<(usize, usize, usize)> {
+        pairs(text)
+            .filter_map(|Pair { name, key, after }| {
+                if !self.person_name(name) {
                     return None;
                 }
-                let after = c.get(0)?.end();
-                let captures = PERSON_VALUE.captures(&text[after..])?;
-                let m = (1..captures.len()).find_map(|i| captures.get(i))?;
+                if let Some((start, end)) = quoted_value(&text[after..]) {
+                    let value = &text[after + start..after + end];
+                    return (!is_unset(value)).then_some((key, after + start, after + end));
+                }
+                let m = PERSON_VALUE.captures(&text[after..])?.get(1)?;
                 let mut value = m.as_str();
-                if captures.get(3).is_some()
-                    && let Some(next) = KEY.find_iter(value).find(|k| k.start() > 0)
-                {
+                if let Some(next) = KEY.find_iter(value).find(|k| k.start() > 0) {
                     value = value[..next.start()].trim_end();
                 }
                 let start = after + m.start();
-                (!is_unset(value)).then_some((start, start + value.len()))
+                (!is_unset(value)).then_some((key, start, start + value.len()))
             })
             .collect()
+    }
+
+    /// The values after secret and person keys in `text`, by the detectors
+    /// turned on: the category each takes, where its key starts and the
+    /// value's byte range. For the source of text with decoded payloads in
+    /// it, so a value is bounded by what was written, not by what decoding
+    /// made of it.
+    pub fn key_values(&self, text: &str) -> Vec<KeyValue> {
+        let on = self.kinds();
+        let mut found = Vec::new();
+        let mut add = |category, list: Vec<(usize, usize, usize)>| {
+            found.extend(list.into_iter().map(|(key, start, end)| KeyValue {
+                category,
+                key,
+                start,
+                end,
+            }));
+        };
+        if on.contains(&Kind::Secret) {
+            add("secret", secrets(text));
+        }
+        if on.contains(&Kind::Person) {
+            add("person", self.persons(text));
+        }
+        found.sort_by_key(|v| v.start);
+        found
+    }
+
+    /// The token of a value a key names, as the detector of `category`
+    /// would write it.
+    pub fn key_value_token(&self, category: &str, value: &str, tokens: &Tokenizer) -> Token {
+        tokens.token(category, &self.canonical_for(category, value))
     }
 
     /// Escapes forged tokens, finds values and replaces them; `key` is the
@@ -550,8 +579,12 @@ impl Detectors {
                 found
             }
             Kind::Connection => group(&CONNECTION),
-            Kind::Secret => secrets(text),
-            Kind::Person => self.persons(text),
+            Kind::Secret => secrets(text).into_iter().map(|(_, s, e)| (s, e)).collect(),
+            Kind::Person => self
+                .persons(text)
+                .into_iter()
+                .map(|(_, s, e)| (s, e))
+                .collect(),
             Kind::Email => whole(&EMAIL),
             Kind::Iban => checked(text, &IBAN, |c| {
                 let m = c.get(0)?;
@@ -1050,26 +1083,86 @@ pub fn is_unset(value: &str) -> bool {
     ) || lower.chars().all(|c| matches!(c, '*' | 'x' | '\u{2022}'))
 }
 
-/// Values after secret keys in free text; a header's value runs to the end
-/// of its line.
-fn secrets(text: &str) -> Vec<(usize, usize)> {
-    KEY.captures_iter(text)
-        .filter_map(|c| {
-            let name = c.get(1)?.as_str();
+/// A value after a secret or person key, as `Detectors::key_values` finds
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyValue {
+    pub category: &'static str,
+    pub key: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// A key before `=` or `:` in text and where what follows the separator
+/// starts: the grammar the key-name detectors share.
+pub(crate) struct Pair<'t> {
+    pub name: &'t str,
+    /// Where the key starts.
+    pub key: usize,
+    pub after: usize,
+}
+
+pub(crate) fn pairs(text: &str) -> impl Iterator<Item = Pair<'_>> {
+    KEY.captures_iter(text).filter_map(|c| {
+        let name = c.get(1)?;
+        Some(Pair {
+            name: name.as_str(),
+            key: name.start(),
+            after: c.get(0)?.end(),
+        })
+    })
+}
+
+/// The bytes inside the quotes of a value that opens with `"` or `'` after
+/// spaces, relative to `rest`: `\"`, `\'` and `\\` are escapes, and the
+/// value ends at its own quote on the same line. None when no quote opens
+/// there or it does not close on the line.
+pub(crate) fn quoted_value(rest: &str) -> Option<(usize, usize)> {
+    let open = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    let quote = rest[open..]
+        .chars()
+        .next()
+        .filter(|&c| c == '"' || c == '\'')?;
+    let start = open + 1;
+    let mut chars = rest[start..].char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some((_, '\n' | '\r')) | None => return None,
+                Some(_) => {}
+            },
+            '\n' | '\r' => return None,
+            c if c == quote => return Some((start, start + i)),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Values after secret keys in free text: a quoted value whole, a header's
+/// unquoted value to the end of its line, any other to a separator.
+fn secrets(text: &str) -> Vec<(usize, usize, usize)> {
+    pairs(text)
+        .filter_map(|Pair { name, key, after }| {
             if !is_secret_key(name) {
                 return None;
             }
-            let after = c.get(0)?.end();
             let normalized = name.to_lowercase().replace(['-', '_'], "");
             let header = SECRET_HEADERS.contains(&normalized.as_str());
-            let value = if header { &HEADER_VALUE } else { &VALUE };
-            let captures = value.captures(&text[after..])?;
-            let m = (1..captures.len()).find_map(|i| captures.get(i))?;
+            let (start, end) = match quoted_value(&text[after..]) {
+                Some((start, end)) => (after + start, after + end),
+                None => {
+                    let value = if header { &HEADER_VALUE } else { &VALUE };
+                    let m = value.captures(&text[after..])?.get(1)?;
+                    (after + m.start(), after + m.end())
+                }
+            };
+            let found = &text[start..end];
             // Bearer and Basic credentials are the bearer detector's.
-            let scheme = m.as_str().split_whitespace().next().unwrap_or_default();
+            let scheme = found.split_whitespace().next().unwrap_or_default();
             let bearer = normalized == "authorization"
                 && (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"));
-            (!is_unset(m.as_str()) && !bearer).then_some((after + m.start(), after + m.end()))
+            (!is_unset(found) && !bearer).then_some((key, start, end))
         })
         .collect()
 }

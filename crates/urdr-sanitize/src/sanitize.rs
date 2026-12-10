@@ -11,9 +11,10 @@ use urdr_config::config::{Config, TextMode};
 use urdr_config::logical;
 use urdr_config::path::{Entered, Matcher, Path, State, enters};
 use urdr_config::profile::{GroupType, Profile};
+use urdr_model::escape;
 use urdr_model::message::{Level, Message};
 use urdr_model::norm::NormText;
-use urdr_model::tree::Tree;
+use urdr_model::tree::{Layer, Tree};
 
 use crate::detect::{Detectors, Piece, is_unset, node_token};
 use crate::safe::SafeText;
@@ -382,12 +383,12 @@ impl<'a> Sanitizer<'a> {
     ) -> SafeNode {
         match node {
             Tree::Text(text) => SafeNode::Text(self.scan(text, counts)),
-            Tree::Join(parts) => SafeNode::Join(
-                parts
-                    .iter()
-                    .map(|p| self.text_node(p, states, counts, projected))
-                    .collect(),
-            ),
+            Tree::Join(parts) => self.join_node(parts, Vec::new(), states, counts, projected),
+            Tree::Decoded {
+                layer: layer @ (Layer::Url | Layer::Escape),
+                original,
+                decoded,
+            } => self.layer_node(*layer, original, decoded, states, counts, projected),
             Tree::Decoded { decoded, .. } if !atomic(node) => {
                 self.text_node(decoded, states, counts, projected)
             }
@@ -399,6 +400,189 @@ impl<'a> Sanitizer<'a> {
                 }),
             _ => self.scalar(node, counts),
         }
+    }
+
+    /// Text a URL or escape layer decoded as a whole. A value after a
+    /// secret or person key is bounded in the source, decoded alone, and
+    /// found at the same place of the decoded text, where it becomes one
+    /// token of the key's category; the rest goes as before. A value that
+    /// cannot be placed so takes the whole text into one opaque token: it
+    /// may hold values of several keys, and no one key's category, a
+    /// contact one least of all, may stand for a secret among them.
+    fn layer_node(
+        &self,
+        layer: Layer,
+        original: &NormText,
+        decoded: &Tree<NormText>,
+        states: &[State],
+        counts: &mut Counts,
+        projected: &mut Vec<Projected>,
+    ) -> SafeNode {
+        let found = self.detectors.key_values(original.as_str());
+        if found.is_empty() {
+            return self.text_node(decoded, states, counts, projected);
+        }
+        let whole = || {
+            let token = self
+                .detectors
+                .key_value_token("opaque", original.as_str(), self.tokens);
+            SafeNode::Text(vec![Piece::Token(token)])
+        };
+        let json = layer == Layer::Escape && escape::json_escaped(original.as_str());
+        let resolve = |text: &str| -> Option<String> {
+            match layer {
+                Layer::Url => match escape::percent_decoded(text) {
+                    None => Some(text.to_string()),
+                    Some(decoded) => decoded,
+                },
+                _ => Some(escape::unescape_as(text, json)),
+            }
+        };
+        let Some(text) = source(decoded) else {
+            return whole();
+        };
+        let mut forced: Vec<(usize, usize, Token)> = Vec::new();
+        for found in &found {
+            if forced.last().is_some_and(|&(_, end, _)| found.start < end) {
+                continue;
+            }
+            let source = original.as_str();
+            let (Some(before), Some(value)) = (
+                resolve(&source[..found.start]),
+                resolve(&source[found.start..found.end]),
+            ) else {
+                return whole();
+            };
+            let (start, end) = (before.len(), before.len() + value.len());
+            if text.get(start..end) != Some(value.as_str()) {
+                return whole();
+            }
+            let token = self
+                .detectors
+                .key_value_token(found.category, &value, self.tokens);
+            forced.push((start, end, token));
+        }
+        match decoded {
+            Tree::Join(parts) => self.join_node(parts, forced, states, counts, projected),
+            Tree::Text(_) => self.join_node(
+                std::slice::from_ref(decoded),
+                forced,
+                states,
+                counts,
+                projected,
+            ),
+            _ => whole(),
+        }
+    }
+
+    /// Text with decoded payloads in it. A value after a secret or person
+    /// key is bounded by the source, as it was written: when it takes in a
+    /// decoded payload, the whole value, payload, tail and all, is one
+    /// token of the key's category, whatever decoding made of it (a quote,
+    /// a line break, JSON). A pair wholly inside one payload is that
+    /// payload's own. `forced` are values a layer around the parts found
+    /// already, in the parts' source. Every other part goes as it would
+    /// alone.
+    fn join_node(
+        &self,
+        parts: &[Tree<NormText>],
+        forced: Vec<(usize, usize, Token)>,
+        states: &[State],
+        counts: &mut Counts,
+        projected: &mut Vec<Projected>,
+    ) -> SafeNode {
+        let alone = |counts: &mut Counts, projected: &mut Vec<Projected>| {
+            SafeNode::Join(
+                parts
+                    .iter()
+                    .map(|p| self.text_node(p, states, counts, projected))
+                    .collect(),
+            )
+        };
+        let Some(sources) = parts.iter().map(source).collect::<Option<Vec<String>>>() else {
+            return alone(counts, projected);
+        };
+        let mut bounds = Vec::with_capacity(parts.len());
+        let mut at = 0;
+        for s in &sources {
+            bounds.push((at, at + s.len()));
+            at += s.len();
+        }
+        let source = sources.concat();
+        let part_at = |at: usize| (0..parts.len()).find(|&i| bounds[i].0 <= at && at < bounds[i].1);
+        let mut spans = forced;
+        for found in self.detectors.key_values(&source) {
+            let (mut start, mut end) = (found.start, found.end);
+            let touched: Vec<usize> = (0..parts.len())
+                .filter(|&i| bounds[i].0 < end && bounds[i].1 > start)
+                .collect();
+            let decoded = touched.iter().any(|&i| !matches!(parts[i], Tree::Text(_)));
+            let own = part_at(found.key).is_some_and(|k| touched.iter().all(|&i| i == k));
+            let taken = spans.iter().any(|&(s, e, _)| s < end && e > start);
+            if !decoded || own || taken {
+                continue;
+            }
+            // A payload is never split: the value takes all of it.
+            for &i in &touched {
+                if !matches!(parts[i], Tree::Text(_)) {
+                    start = start.min(bounds[i].0);
+                    end = end.max(bounds[i].1);
+                }
+            }
+            let value: String = touched
+                .iter()
+                .map(|&i| match &parts[i] {
+                    Tree::Text(text) => {
+                        let (a, b) = bounds[i];
+                        text.as_str()[start.max(a) - a..end.min(b) - a].to_string()
+                    }
+                    part => plain(part).unwrap_or_else(|| sources[i].clone()),
+                })
+                .collect();
+            let token = self
+                .detectors
+                .key_value_token(found.category, &value, self.tokens);
+            spans.push((start, end, token));
+        }
+        if spans.is_empty() {
+            return alone(counts, projected);
+        }
+        spans.sort_by_key(|&(start, _, _)| start);
+        let mut out = Vec::new();
+        for (i, part) in parts.iter().enumerate() {
+            let (a, b) = bounds[i];
+            let Tree::Text(text) = part else {
+                match spans.iter().find(|&&(s, e, _)| s < b && e > a) {
+                    Some((s, _, token)) if *s >= a => {
+                        out.push(SafeNode::Text(vec![Piece::Token(token.clone())]));
+                    }
+                    Some(_) => {}
+                    None => out.push(self.text_node(part, states, counts, projected)),
+                }
+                continue;
+            };
+            let mut at = a;
+            while at < b {
+                match spans.iter().find(|&&(s, e, _)| s < b && e > at) {
+                    Some((s, e, token)) => {
+                        if *s > at {
+                            let before = NormText::new(&text.as_str()[at - a..s - a]);
+                            out.push(SafeNode::Text(self.scan(&before, counts)));
+                        }
+                        if *s >= at {
+                            out.push(SafeNode::Text(vec![Piece::Token(token.clone())]));
+                        }
+                        at = (*e).min(b);
+                    }
+                    None => {
+                        let rest = NormText::new(&text.as_str()[at - a..b - a]);
+                        out.push(SafeNode::Text(self.scan(&rest, counts)));
+                        at = b;
+                    }
+                }
+            }
+        }
+        SafeNode::Join(out)
     }
 
     /// An object or array reached by `states`: only what paths allow. The
@@ -589,6 +773,33 @@ impl<'a> Sanitizer<'a> {
             [Piece::Key] => SafeKey::Key,
             _ => SafeKey::Token(self.tokens.token("opaque", key)),
         }
+    }
+}
+
+/// A part of text as the log wrote it: a payload by its original. None for
+/// a part that has no text of its own.
+fn source(node: &Tree<NormText>) -> Option<String> {
+    match node {
+        Tree::Text(text) => Some(text.to_string()),
+        Tree::Decoded { original, .. } | Tree::Opaque { original, .. } => {
+            Some(original.to_string())
+        }
+        Tree::Join(parts) => parts.iter().map(source).collect(),
+        _ => None,
+    }
+}
+
+/// What a part says once decoded, for the token of a value it is in; None
+/// where decoding made structure rather than text.
+fn plain(node: &Tree<NormText>) -> Option<String> {
+    match node {
+        Tree::Text(text) => Some(text.to_string()),
+        Tree::Join(parts) => parts.iter().map(plain).collect(),
+        Tree::Decoded {
+            decoded, original, ..
+        } => plain(decoded).or_else(|| Some(original.to_string())),
+        Tree::Opaque { original, .. } => Some(original.to_string()),
+        _ => None,
     }
 }
 

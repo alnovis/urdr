@@ -249,11 +249,29 @@ other categories (`postgres://u:p@host` holds something like an email):
   `x-api-key`; not `token_count` or `password_changed_at`), or is one of the
   headers `authorization`, `cookie`, `set-cookie`. In free text only keys
   are searched and each value is read apart, so the value of `url` never
-  swallows a `token=` inside it; a header's value runs inside its quotes,
-  else to the end of the line, so a second cookie is not left in clear.
+  swallows a `token=` inside it. A quoted value goes whole, a passphrase
+  of several words included; an unquoted header's value runs to the end
+  of the line, so a second cookie is not left in clear, and any other
+  unquoted value to the next space or separator.
   `Authorization: Bearer` and `Basic` stay with the `bearer` detector. In a
   tree, see "No exemptions per field". The cost: `PWD=/home/user` becomes a
   token too.
+- **Values a key names, bounded by the source.** After a secret or a
+  personal key name, the value is bounded by the text as the log wrote
+  it, before any decoding: a value in `"..."` or `'...'` runs to its own
+  quote on the same line, `\"`, `\'` and `\\` being escapes inside it.
+  What decoding makes of the value never moves its bounds: a quote, a
+  backslash or a line break that a base64 or URL payload decodes to stays
+  inside the value. So `password="<base64>"`, `operatorName: <base64>`,
+  `?user=x&password=Ivan%20Petrov&mode=read` and `password: "a\"b c"`
+  each hide the whole value, payload, tail and escapes included, as one
+  token of the key's category, while the other parameters stay readable.
+  A value decoded to JSON is the key's value too, not structure for
+  `allow`. A value whose decoded place in the text cannot be found takes
+  the whole text it was decoded with into one `opaque` token, a
+  credential to `urd reveal`: that text may hold the values of several
+  keys, and the category of none of them may stand for a secret among
+  them.
 - **Personal key names.** A name, a personal id or a birth date has no
   form a detector could see; only the key in front of it tells. A key,
   lower-cased and without `_` and `-`, is personal when it is `address`
