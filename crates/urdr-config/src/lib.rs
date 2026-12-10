@@ -18,3 +18,4 @@ pub mod scenario;
 pub mod source;
 pub mod template;
 pub mod text;
+pub mod text_key;

@@ -274,6 +274,20 @@ fn the_stricter_text_mode_applies() {
 }
 
 #[test]
+fn the_stricter_quoted_values_apply() {
+    let strict = Config::from_toml("quoted_values = \"hidden\"").unwrap();
+    let open = Config::default();
+    let shown = profile("quoted_values = \"shown\"");
+    let hidden = profile("quoted_values = \"hidden\"");
+    let unset = profile("");
+    assert_eq!(strict.quoted_values_for(&shown), QuotedValues::Hidden);
+    assert_eq!(strict.quoted_values_for(&unset), QuotedValues::Hidden);
+    assert_eq!(open.quoted_values_for(&hidden), QuotedValues::Hidden);
+    assert_eq!(open.quoted_values_for(&unset), QuotedValues::Shown);
+    assert!(Config::from_toml("quoted_values = \"masked\"").is_err());
+}
+
+#[test]
 fn a_profile_takes_allow_paths() {
     let profile = profile("allow = [\"trace_id\", \"body.items[].sku\", \"limits.*.used\"]\n");
     assert_eq!(profile.allow.len(), 3);

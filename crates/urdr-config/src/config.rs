@@ -1,6 +1,7 @@
 //! `config.toml` (obfuscation.md, "Configuration"): categories of the
 //! user's own, categories of fields, built-in categories turned off, the
-//! strictest text mode a profile may use, the region of phone numbers.
+//! strictest text mode a profile may use, whether quoted values in text
+//! are hidden, the region of phone numbers.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,6 +41,8 @@ pub struct Config {
     pub disable: Vec<String>,
     /// The strictest of this and a profile's mode applies.
     pub text: Option<TextMode>,
+    /// The stricter of this and a profile's setting applies.
+    pub quoted_values: Option<QuotedValues>,
     /// Categories of fields, for every profile.
     #[serde(default)]
     pub categories: BTreeMap<Path, String>,
@@ -65,6 +68,17 @@ pub enum TextMode {
     Full,
     /// No message text at all: rule labels, services, levels and times.
     RulesOnly,
+}
+
+/// What a quoted value in message text that no detector recognises shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuotedValues {
+    /// The value as written.
+    #[default]
+    Shown,
+    /// One opaque token.
+    Hidden,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -317,6 +331,13 @@ impl Config {
         self.text
             .unwrap_or_default()
             .max(profile.text.unwrap_or_default())
+    }
+
+    /// Quoted values for `profile`: the stricter of the two.
+    pub fn quoted_values_for(&self, profile: &Profile) -> QuotedValues {
+        self.quoted_values
+            .unwrap_or_default()
+            .max(profile.quoted_values.unwrap_or_default())
     }
 }
 

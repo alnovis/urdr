@@ -7,13 +7,14 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
-use crate::config::TextMode;
+use crate::config::{QuotedValues, TextMode};
 use crate::error::TomlError;
 use crate::path::{Part, Path};
 use crate::pattern;
 use crate::place::{Place, Problem, Step, item, keys};
 use crate::template::{self, placeholders};
 use crate::text::{self, ConfigText};
+use crate::text_key;
 
 /// The key itself, which every template may use and which never needs a type.
 const KEY: &str = "key";
@@ -85,6 +86,12 @@ pub struct Profile {
     /// Whether a fetch needs both ends of its window.
     #[serde(default)]
     pub window: WindowMode,
+    /// What a quoted value in text shows; config.toml can make it stricter.
+    pub quoted_values: Option<QuotedValues>,
+    /// Key names in text whose quoted values go to the detectors even when
+    /// quoted values are hidden; compared as written.
+    #[serde(default)]
+    pub text_keys: Vec<String>,
 }
 
 /// How output shows the key the model gave.
@@ -863,6 +870,16 @@ impl Profile {
                 "\"scanned\" goes with a key the model writes; a key_category key is shown as its token",
             ));
         }
+        for (i, name) in self.text_keys.iter().enumerate() {
+            if !text_key::is_name(name) {
+                problems.push(Problem::new(
+                    Place::new("text_keys", item(&["text_keys"], i, &[])),
+                    format!(
+                        "'{name}' is never a key in text: a key starts with a letter or '_', then letters, digits, '_', '.' and '-'"
+                    ),
+                ));
+            }
+        }
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
                 problems.push(Problem::new(place, problem));
@@ -1599,6 +1616,29 @@ mod tests {
             )),
             [
                 "key_shown: \"scanned\" goes with a key the model writes; a key_category key is shown as its token"
+            ]
+        );
+    }
+
+    #[test]
+    fn text_keys_are_keys_of_text() {
+        let profile = |extra: &str| format!("key = '^[0-9]+$'\nexample = \"1\"\n{extra}");
+        let plain = Profile::from_toml(&profile("")).unwrap();
+        assert_eq!(plain.quoted_values, None);
+        assert!(plain.text_keys.is_empty());
+        let set = Profile::from_toml(&profile(
+            "quoted_values = \"hidden\"\ntext_keys = [\"status\", \"order-id\", \"user.name\", \"_x\"]\n",
+        ))
+        .unwrap();
+        assert_eq!(set.quoted_values, Some(QuotedValues::Hidden));
+        assert_eq!(set.text_keys, ["status", "order-id", "user.name", "_x"]);
+        let never = "is never a key in text: a key starts with a letter or '_', then letters, digits, '_', '.' and '-'";
+        assert_eq!(
+            problems(&profile("text_keys = [\"2fa\", \"\", \"a b\"]\n")),
+            [
+                format!("text_keys: '2fa' {never}"),
+                format!("text_keys: '' {never}"),
+                format!("text_keys: 'a b' {never}"),
             ]
         );
     }
