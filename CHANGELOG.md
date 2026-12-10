@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-11
+
 ### Fixed
 
 - A value after a secret or a personal key name (`password`, `token`,
