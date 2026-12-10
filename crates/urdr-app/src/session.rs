@@ -1381,6 +1381,7 @@ impl App {
             unattached,
             budget: BUDGET,
             long: self.shared.tokens.long_tokens(),
+            messages: &handle.messages,
         }))
     }
 
@@ -1462,6 +1463,14 @@ impl App {
         let first = matching
             .first()
             .map(|(id, m)| urdr_render::message(*id, m, &long));
+        // Under rules-only a card is its head alone: the width is not used.
+        let config = &self.shared.catalog.config;
+        let card_width = match self.shared.catalog.profiles.get(handle.profile.as_str()) {
+            Some(profile) if config.text_for(profile) == TextMode::Full => {
+                profile.card_width.unwrap_or(urdr_render::CARD)
+            }
+            _ => urdr_render::CARD,
+        };
         Ok(urdr_render::cards(
             &page,
             matching.len(),
@@ -1473,6 +1482,7 @@ impl App {
             request.offset,
             handle.days,
             &long,
+            card_width,
         ))
     }
 

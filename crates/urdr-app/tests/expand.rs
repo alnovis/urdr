@@ -126,6 +126,25 @@ fn a_payment_on_the_orders_trace_joins_its_row() {
 }
 
 #[test]
+fn inline_messages_counts_the_expansion_too() {
+    run(async {
+        // The key's fetch has 3 messages, the expansion 1 more.
+        let app = file_app("", &format!("inline_messages = 4\n{PROFILE}"));
+        let page = app.timeline(&request("logs")).await.unwrap();
+        let page = page.as_str();
+        assert!(page.contains("| 4 messages"), "{page}");
+        assert!(
+            page.contains("\n## Messages\n")
+                && page.contains("\nm4 10:04:00.000 payment unknown | Charged\n"),
+            "{page}"
+        );
+        let app = file_app("", &format!("inline_messages = 3\n{PROFILE}"));
+        let page = app.timeline(&request("logs")).await.unwrap();
+        assert!(!page.as_str().contains("## Messages"), "{page}");
+    });
+}
+
+#[test]
 fn too_many_values_stop_the_expansion() {
     run(async {
         let app = file_app("", &PROFILE.replace("max_values = 2", "max_values = 1"));

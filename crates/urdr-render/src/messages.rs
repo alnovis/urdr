@@ -83,7 +83,9 @@ pub struct Filters<'a> {
 /// `days`: those of all the handle's messages, whatever a filter leaves, so
 /// a page never changes how times read: one day is said above the cards,
 /// several put the date in each. `long`: the session's tokens printed with
-/// sixteen digits.
+/// sixteen digits. `card_width`: the most characters of a card line,
+/// [`CARD`] unless the profile sets another.
+#[allow(clippy::too_many_arguments)]
 pub fn cards(
     cards: &[(ExternalId, &SafeMessage)],
     total: usize,
@@ -92,6 +94,7 @@ pub fn cards(
     offset: usize,
     days: Days,
     long: &LongTokens,
+    card_width: usize,
 ) -> SafeText {
     if cards.is_empty() {
         return SafeText::literal("no messages match");
@@ -107,8 +110,8 @@ pub fn cards(
         if let Some(text) = &message.text {
             line = safe_format!(line, " | ", node(text, &widths).escaped_newlines());
         }
-        if width(&line) > CARD {
-            line = safe_format!(line.truncated(CARD - 3), "...");
+        if width(&line) > card_width {
+            line = safe_format!(line.truncated(card_width - 3), "...");
         }
         let reason = filters.contains.and_then(|c| {
             matched(
@@ -145,6 +148,40 @@ pub fn cards(
         );
     }
     out
+}
+
+/// The cards `timeline` shows for a small handle (profiles.md, "Messages in
+/// the timeline"): the head and the first line of the text, ending with
+/// one `...` when the text goes on or the line is cut at `card_width`,
+/// never inside a token. In the order and with the ids of `messages`.
+pub(crate) fn inline_cards(
+    messages: &[SafeMessage],
+    days: Days,
+    widths: &Widths,
+    card_width: usize,
+) -> Vec<SafeText> {
+    let format = if days.dated() {
+        "%Y-%m-%d %H:%M:%S%.3f"
+    } else {
+        "%H:%M:%S%.3f"
+    };
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, message)| {
+            let mut line = head(ExternalId::from_position(i), message, widths, format);
+            if let Some(text) = &message.text {
+                let text = node(text, widths);
+                let first = text.lines().next().unwrap_or_default();
+                line = safe_format!(line, " | ", first.escaped_newlines());
+                // A cut below drops this `...` with the rest of the line.
+                if first.as_str().len() < text.as_str().len() {
+                    line = safe_format!(line, "...");
+                }
+            }
+            cut(&line, card_width)
+        })
+        .collect()
 }
 
 /// One message: its head outside, its text and fields inside a block, the

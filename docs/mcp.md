@@ -159,7 +159,8 @@ It matches the message as `message` prints it with `full=true`: the head,
 the text up to 20 000 characters and the fields that may reach output,
 nothing folded. A match inside folded frames shows only with `full=true`.
 A card shows only
-its first 200 characters and no fields, so a card that does not show its
+its first 200 characters (or the profile's `card_width`) and no fields,
+so a card that does not show its
 match gets one more line under it with the first match and up to 40
 characters around it, within the same part:
 
@@ -179,9 +180,14 @@ than 120 characters is shown to its first 120 with
 ### Sections
 
 The core fixes the order of sections, which is also the truncation priority:
-header, checks, trace, rows, unattached, row links, services. A profile's
-`layout` decides only which sections appear; `rows` brings the unattached
-section with it.
+header, checks, trace, rows, unattached, row links, services, messages. A
+profile's `layout` decides only which sections appear; `rows` brings the
+unattached section with it.
+
+`## Messages` comes only from the profile's `inline_messages`, never from
+`layout`: a handle of 1 to N messages ends with their cards, the first
+line of each, in a data block under the date of a one-day handle
+(profiles.md, "Messages in the timeline").
 
 `## Unattached` lists the events that found no row (profiles.md,
 "Mechanisms"), one line each as a row's events are written under it:
@@ -234,8 +240,14 @@ fetch it narrowed says what it left out (profiles.md, "Row filters").
   are, with no next. A handle with no such event says `no events without
   a row; messages that make no event are not counted`: a message no rule
   turns into an event is neither in a row nor here. `unattached` takes no `offset`, not even `offset=0`.
+- `## Messages` counts its data block and its last line against the
+  budget, so a cut keeps the block closed and ends with `Messages: shown
+  12 of 30, next: messages(h-3fa91c0e7b2d4f18, offset=12)`: the offset of
+  `messages` without filters, whatever the timeline's own offset. Past the
+  budget it keeps its title with `Messages: next:
+  messages(h-3fa91c0e7b2d4f18, offset=0)`.
 - `messages`: `limit` default 50, max 200; a card line is at most 200
-  characters; more cards end with `shown 50 of 312, next:
+  characters, or the profile's `card_width`; more cards end with `shown 50 of 312, next:
   messages(h-3fa91c0e7b2d4f18, offset=50)`, the filters of the request
   repeated before the offset (`level=error, contains="paid", offset=50`),
   so the next page is of the same selection. A filter is said back only

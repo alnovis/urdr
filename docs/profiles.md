@@ -35,6 +35,7 @@ frozen (see "Validation").
 | Row links | `correlate` | Which token categories are reported across rows |
 | Service values | `service_values`, a list of paths | Values of fields per service in the services section, with their first and last time (see "Service values") |
 | Folded frames | `[[fold]]` with `field` or `text = true`, `frame`, `cause`, `keep`, `head` | `message` prints runs of stack frames as one line with their count; `full` unfolds (see "Folded stack traces") |
+| Messages in the timeline | `inline_messages`, `card_width` | A handle of at most N messages shows their cards at the end of `timeline`; `card_width` sets how wide a card is (see "Messages in the timeline") |
 | Links | `links` | Groups whose value is a key of another profile; output offers the follow-up call. The target types the value: it must match the target's `key` whole, and is printed as written, or as a token when the target has a `key_category`; otherwise, or when the target is not configured, the link is left out and counted in the header (`links dropped N`). `urd profile check` fails on a missing target for a file inside `profiles/` of the config directory and warns for a file outside it; at start a missing target is a warning |
 | Output | `[[column]]` with built-in formats, `layout` | Formats: template, `enum`, `money`, `default`. `layout` selects sections; the core fixes their order |
 
@@ -387,6 +388,47 @@ folded frames: stack_trace 118 of 131; full: message(handle=h-3fa91c0e7b2d4f18, 
   (mcp.md, "Filters work on pseudonymized text only").
 - The line under the message shows only when a frame was folded.
 
+## Messages in the timeline
+
+A key that touches a handful of messages, such as one request by its trace
+id, reads best as those messages in time order; the services section has
+second precision and does not show it. `inline_messages = N` makes
+`timeline` end with their cards when the handle holds 1 to N messages,
+the expansion's included:
+
+```toml
+inline_messages = 30
+card_width = 300
+```
+
+````
+## Messages
+messages on 2026-11-25 UTC
+```
+m1 10:03:58.000 order-api info | Order parsed. Order: SALE {...
+m2 10:03:58.080 dedup-worker info | accepted 1042_7_417
+m3 10:03:58.120 mailer warn | Resolved [org.springframework.http.converter.HttpMessageNotReadableException: ...
+```
+````
+
+- A card is the one `messages` shows, with the same id and in the same
+  order, but only the first line of the text, which ends with `...` when
+  the text goes on. Fields are not shown; `message` has them.
+- `card_width` (80 to 1000, 200 by default) is the most characters of a
+  card, its id, time, service and level included, here and in
+  `messages`. A card is cut before a token, never inside it, with one
+  `...` whether the line was cut, the text goes on, or both.
+- The section is the last one and the first to give way to the budget.
+  Cut, it keeps its block closed and ends with `Messages: shown 12 of 30,
+  next: messages(h-..., offset=12)`; past the budget it keeps its title
+  with `Messages: next: messages(h-..., offset=0)`.
+- It shows on every page of the timeline (`timeline(handle, offset)`),
+  not with `unattached`, and not for a handle of more than N messages or
+  of none.
+- Under the profile's own `text = "rules-only"` both keys are refused;
+  under `rules-only` from `config.toml`, `urd profile check` warns, no
+  section shows and cards keep 200 characters.
+
 ## Example: orders of one store
 
 Key: store ID. Entity in text: `<store>_<till>_<seq>`, where `seq` is the
@@ -544,6 +586,8 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
 | `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
 | `service_values` | list of paths | empty | Fields whose values the services section shows per service; each written as it is in `allow` or `[categories]`, without `*` or `[]` (see "Service values") |
+| `inline_messages` | a whole number, 1 to 100 | none | `timeline` ends with the cards of a handle of 1 to this many messages (see "Messages in the timeline") |
+| `card_width` | a whole number, 80 to 1000 | 200 | The most characters of a card, in `messages` and in `timeline` |
 | `field_names` | `"logical"` | the collector's names | Structured fields go by the names a source declares in `[fields]` (see "Logical field names") |
 | `[types]` | group = `"int"`, `"decimal"`, `"text"` or `{ category = "name" }` | none | How a group's value may reach output (see "Group values in output") |
 

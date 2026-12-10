@@ -151,6 +151,23 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
             "fold has no effect: config.toml sets \"rules-only\", so no text or field reaches output",
         ));
     }
+    if profile.text != Some(TextMode::RulesOnly) && config.text_for(profile) == TextMode::RulesOnly
+    {
+        for (name, set) in [
+            ("inline_messages", profile.inline_messages.is_some()),
+            ("card_width", profile.card_width.is_some()),
+        ] {
+            if set {
+                checked.warnings.push(Problem::new(
+                    bare(name),
+                    format!(
+                        "{name} has no effect: config.toml sets \"rules-only\"; \
+                         timeline shows no message cards and cards keep 200 characters"
+                    ),
+                ));
+            }
+        }
+    }
     // A missing key has no place in the file.
     if profile.description.is_none() {
         checked.warnings.push(Problem::new(

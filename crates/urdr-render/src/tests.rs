@@ -74,6 +74,7 @@ fn page(budget: usize, offset: usize) -> String {
         unattached: None,
         budget,
         long: LongTokens::default(),
+        messages: &[],
     })
     .to_string()
 }
@@ -105,6 +106,7 @@ fn levels_line(errors: usize, warnings: usize) -> String {
         unattached: None,
         budget: BUDGET,
         long: LongTokens::default(),
+        messages: &[],
     })
     .to_string();
     page.lines()
@@ -172,6 +174,7 @@ fn a_quote_in_a_value_cannot_leave_its_quotes() {
         unattached: None,
         budget: BUDGET,
         long: LongTokens::default(),
+        messages: &[],
     })
     .to_string();
     assert!(
@@ -274,6 +277,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
+        CARD,
     )
     .to_string();
     insta::assert_snapshot!(out);
@@ -291,6 +295,7 @@ fn cards_sit_in_one_block_and_cannot_forge_another_card() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
+        CARD,
     )
     .to_string();
     assert!(
@@ -310,6 +315,7 @@ fn rules_only_cards_have_no_block() {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
+        CARD,
     )
     .to_string();
     assert_eq!(
@@ -322,20 +328,23 @@ fn rules_only_cards_have_no_block() {
 fn a_long_card_is_cut() {
     let long = "x".repeat(400);
     let messages = sanitized("", &[&long]);
-    let out = cards(
-        &[(ExternalId::from_position(0), &messages[0])],
-        1,
-        &handle(),
-        &Filters::default(),
-        0,
-        Days::of(messages.iter().map(|m| m.time)),
-        &LongTokens::default(),
-    )
-    .to_string();
-    // Below the date of the day and the fence.
-    let line = out.lines().nth(2).unwrap();
-    assert_eq!(line.chars().count(), CARD);
-    assert!(line.ends_with("..."));
+    for width in [CARD, 300] {
+        let out = cards(
+            &[(ExternalId::from_position(0), &messages[0])],
+            1,
+            &handle(),
+            &Filters::default(),
+            0,
+            Days::of(messages.iter().map(|m| m.time)),
+            &LongTokens::default(),
+            width,
+        )
+        .to_string();
+        // Below the date of the day and the fence.
+        let line = out.lines().nth(2).unwrap();
+        assert_eq!(line.chars().count(), width);
+        assert!(line.ends_with("..."));
+    }
 }
 
 #[test]
@@ -357,6 +366,7 @@ fn cards_of_several_days_date_each_and_stay_within_their_width() {
         0,
         days,
         &LongTokens::default(),
+        CARD,
     )
     .to_string();
     assert!(!out.contains("messages on"), "{out}");
@@ -421,6 +431,7 @@ mod service_values {
             unattached: None,
             budget,
             long: LongTokens::default(),
+            messages: &[],
         })
         .to_string();
         page.lines()
@@ -699,6 +710,7 @@ fn reasons(messages: &[SafeMessage], contains: &str) -> Vec<Option<String>> {
         0,
         Days::of(messages.iter().map(|m| m.time)),
         &LongTokens::default(),
+        CARD,
     )
     .to_string();
     let lines: Vec<&str> = out.lines().collect();
@@ -833,6 +845,7 @@ fn unattached_page(
         unattached: from,
         budget,
         long: LongTokens::default(),
+        messages: &[],
     })
     .to_string()
 }
@@ -1126,6 +1139,162 @@ Suppressed: x.Other: s
             out.as_str()
                 .ends_with("\nfolded frames: text 999 of 1001; full: UNFOLD"),
             "{out}"
+        );
+    }
+}
+
+mod inline {
+    use super::*;
+
+    /// The store page with `extra` on top of the store profile and the 22
+    /// messages of its fixture in the handle.
+    fn inline_page(extra: &str, budget: usize, offset: usize) -> String {
+        let profile =
+            Profile::from_toml(&format!("{extra}\n{}", read("profiles/store/profile.toml")))
+                .unwrap();
+        let (_, messages) = store();
+        let days = days(&messages);
+        let config = Config::default();
+        let detectors = Detectors::new(&config).unwrap();
+        let tokens = Tokenizer::new(b"master", [7; 8]);
+        let sanitizer =
+            Sanitizer::new(&config, &profile, &detectors, &tokens, Some("1042")).unwrap();
+        let safe: Vec<SafeMessage> = messages
+            .iter()
+            .map(|m| {
+                sanitizer.message(
+                    m,
+                    &urdr_decode::tree::text(&m.text).tree,
+                    &urdr_decode::tree::fields(&m.fields).tree,
+                    None,
+                )
+            })
+            .collect();
+        let report = safe_report(&config, &profile, messages);
+        timeline(&Timeline {
+            header: SafeText::literal("handle: h-0000000000000003 | key 1042 | profile store"),
+            report: &report,
+            profile: &profile,
+            handle: handle(),
+            row_links: Vec::new(),
+            service_values: Vec::new(),
+            days,
+            offset,
+            unattached: None,
+            budget,
+            long: LongTokens::default(),
+            messages: &safe,
+        })
+        .to_string()
+    }
+
+    /// The card lines inside the section's data block.
+    fn cards(page: &str) -> Vec<&str> {
+        let section = page.split_once("\n## Messages\n").unwrap().1;
+        let inside = section.split_once("```\n").unwrap().1;
+        inside.split("\n```").next().unwrap().lines().collect()
+    }
+
+    #[test]
+    fn a_handle_of_at_most_n_messages_shows_its_cards_last() {
+        let page = inline_page("inline_messages = 22", BUDGET, 0);
+        assert!(
+            page.contains(
+                "\n## Messages\nmessages on 2026-11-25 UTC\n```\nm1 10:00:00.000 order-api warn | "
+            ),
+            "{page}"
+        );
+        assert!(page.ends_with("\n```"), "{page}");
+        let cards = cards(&page);
+        assert_eq!(cards.len(), 22);
+        for (i, card) in cards.iter().enumerate() {
+            assert!(card.starts_with(&format!("m{} ", i + 1)), "{card}");
+        }
+        // The other sections are as without the key.
+        assert_eq!(
+            page.split_once("\n\n## Messages").unwrap().0,
+            self::super::page(BUDGET, 0)
+        );
+        // One message more than N: no section, the page as without the key.
+        assert_eq!(
+            inline_page("inline_messages = 21", BUDGET, 0),
+            self::super::page(BUDGET, 0)
+        );
+    }
+
+    #[test]
+    fn a_card_is_the_first_line_with_one_ellipsis_when_the_text_goes_on() {
+        let page = inline_page("inline_messages = 22", BUDGET, 0);
+        let card = cards(&page)[1];
+        assert!(
+            card.ends_with(" | Order parsed. Order: SALE {..."),
+            "{card}"
+        );
+        // Cut at the width, with the text going on too: one `...`.
+        let narrow = inline_page("inline_messages = 22\ncard_width = 80", BUDGET, 0);
+        let cards = cards(&narrow);
+        assert!(cards.iter().all(|c| c.chars().count() <= 80), "{cards:?}");
+        let cut = cards[1];
+        assert!(cut.ends_with("...") && !cut.ends_with("......"), "{cut}");
+        assert_eq!(cut.matches("...").count(), 1, "{cut}");
+    }
+
+    #[test]
+    fn a_card_is_cut_before_a_token_not_inside_it() {
+        let text = format!("{} stored by bob@example.com", "a".repeat(40));
+        let messages = sanitized("", &[&text]);
+        let widths = urdr_sanitize::token::Widths::with_long(LongTokens::default());
+        let whole = crate::messages::inline_cards(&messages, days_of(&messages), &widths, 1000);
+        let token = whole[0].as_str().find("<email:").unwrap();
+        // A width that ends inside the token.
+        let cards =
+            crate::messages::inline_cards(&messages, days_of(&messages), &widths, token + 10);
+        let card = cards[0].as_str();
+        assert_eq!(
+            card,
+            format!("{}...", &whole[0].as_str()[..token]),
+            "{card}"
+        );
+    }
+
+    fn days_of(messages: &[SafeMessage]) -> Days {
+        Days::of(messages.iter().map(|m| m.time))
+    }
+
+    #[test]
+    fn a_page_from_an_offset_shows_every_card() {
+        let page = inline_page("inline_messages = 22", BUDGET, 3);
+        assert_eq!(cards(&page).len(), 22);
+        assert!(cards(&page)[0].starts_with("m1 "));
+    }
+
+    #[test]
+    fn the_budget_cuts_cards_and_keeps_the_block_closed() {
+        let full = inline_page("inline_messages = 22", BUDGET, 0);
+        let start = full.find("\n\n## Messages").unwrap();
+        let budget = start + 400;
+        let page = inline_page("inline_messages = 22", budget, 0);
+        assert!(
+            page.chars().count() <= budget,
+            "{} > {budget}",
+            page.chars().count()
+        );
+        let shown = cards(&page).len();
+        assert!((1..22).contains(&shown), "{page}");
+        assert!(
+            page.ends_with(&format!(
+                "\n```\nMessages: shown {shown} of 22, next: messages(h-0000000000000003, offset={shown})"
+            )),
+            "{page}"
+        );
+        // A budget an earlier section already took: the title, its size
+        // and where to go on.
+        let page = inline_page("inline_messages = 22", start - 200, 0);
+        assert!(
+            page.ends_with(
+                "\n\n## Messages -- omitted, 22 lines\nMessages: next: messages(h-0000000000000003, offset=0)"
+            ),
+            "{page}"
         );
     }
 }

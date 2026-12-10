@@ -16,6 +16,13 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   message that counts them. `message(..., full=true)` and `urd message
   --full` print the message as before; `messages` and `contains` do not
   change. See docs/profiles.md, "Folded stack traces".
+- `inline_messages = N` in a profile ends `timeline` with `## Messages`,
+  the cards of a handle of 1 to N messages (the expansion's included):
+  the first line of each, in time order, with the ids of `messages`. Cut
+  by the budget, the section keeps its block closed and says
+  `next: messages(h-..., offset=K)`. `card_width` (80 to 1000, 200 by
+  default) sets the width of a card here and in `messages`. See
+  docs/profiles.md, "Messages in the timeline".
 
 ### Changed
 

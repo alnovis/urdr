@@ -12,10 +12,10 @@ use urdr_sanitize::detect::Piece;
 use urdr_sanitize::report::{SafeReport, SafeValue, TEXT_LIMIT};
 use urdr_sanitize::safe::SafeText;
 use urdr_sanitize::safe_format;
-use urdr_sanitize::sanitize::SafeNode;
+use urdr_sanitize::sanitize::{SafeMessage, SafeNode};
 use urdr_sanitize::token::{LongTokens, Token, Widths};
 
-use crate::text::{Days, delay, duration, joined, padded, time, value, width};
+use crate::text::{Days, delay, duration, fence, joined, padded, time, value, width};
 
 /// What a `timeline` page shows.
 pub struct Timeline<'a> {
@@ -41,6 +41,8 @@ pub struct Timeline<'a> {
     pub budget: usize,
     /// The session's tokens printed with sixteen digits.
     pub long: LongTokens,
+    /// The handle's messages, for the cards of `inline_messages`.
+    pub messages: &'a [SafeMessage],
 }
 
 /// A token that occurs in several rows (profiles.md, "Row links").
@@ -151,7 +153,113 @@ pub fn timeline(page: &Timeline) -> SafeText {
     if shown(Layout::Services) {
         sections.push(services(page, &widths));
     }
-    budgeted(page, sections)
+    if !inline(page) {
+        return budgeted(page, sections).0;
+    }
+    // The cards' tokens print at the width of this response too.
+    for message in page.messages {
+        crate::messages::add_tokens(&message.service, &mut widths);
+        message
+            .text
+            .iter()
+            .for_each(|t| crate::messages::add_tokens(t, &mut widths));
+    }
+    let card_width = page.profile.card_width.unwrap_or(crate::messages::CARD);
+    let cards = crate::messages::inline_cards(page.messages, page.days, &widths, card_width);
+    let (out, used, full) = budgeted(page, sections);
+    inline_section(page, out, used, full, &cards)
+}
+
+/// Whether the profile's `inline_messages` takes the handle: 1 to N
+/// messages, which carry text.
+fn inline(page: &Timeline) -> bool {
+    page.profile.inline_messages.is_some_and(|n| {
+        (1..=n).contains(&page.messages.len()) && page.messages.iter().any(|m| m.text.is_some())
+    })
+}
+
+/// `## Messages`, last: the date of a one-day handle, then the cards in a
+/// data block. Within the budget the block is always closed: the fences
+/// and the line that says how to go on count as the section's own.
+fn inline_section(
+    page: &Timeline,
+    mut out: SafeText,
+    used: usize,
+    full: bool,
+    cards: &[SafeText],
+) -> SafeText {
+    let title = heading("Messages");
+    let total = cards.len();
+    let next = |from: usize| {
+        safe_format!(
+            "messages(",
+            page.handle.clone(),
+            ", offset=",
+            SafeText::from(from),
+            ")"
+        )
+    };
+    let fence = fence(&joined(cards.iter().cloned(), "\n"));
+    let date = page
+        .days
+        .date()
+        .map(|date| safe_format!("messages on ", date, " UTC\n"));
+    let mut fixed = width(&title) + 2 + 2 * (width(&fence) + 1);
+    fixed += date.as_ref().map_or(0, width);
+    let sizes: Vec<usize> = cards.iter().map(|c| width(c) + 1).collect();
+    let all: usize = sizes.iter().sum();
+    let shown = if !full {
+        0
+    } else if used + fixed + all <= page.budget {
+        total
+    } else {
+        let tail = |k: usize| {
+            width(&safe_format!(
+                "\nMessages: shown ",
+                SafeText::from(k),
+                " of ",
+                SafeText::from(total),
+                ", next: ",
+                next(k)
+            ))
+        };
+        let mut room = used + fixed;
+        let mut k = 0;
+        while k < total && room + sizes[k] + tail(k + 1) <= page.budget {
+            room += sizes[k];
+            k += 1;
+        }
+        k
+    };
+    if shown == 0 {
+        return safe_format!(
+            out,
+            "\n\n",
+            title,
+            " -- omitted, ",
+            SafeText::from(total),
+            " lines\nMessages: next: ",
+            next(0)
+        );
+    }
+    let body = joined(cards[..shown].iter().cloned(), "\n");
+    out = safe_format!(out, "\n\n", title, "\n");
+    if let Some(date) = date {
+        out.push(&date);
+    }
+    out = safe_format!(out, fence.clone(), "\n", body, "\n", fence);
+    if shown < total {
+        out = safe_format!(
+            out,
+            "\nMessages: shown ",
+            SafeText::from(shown),
+            " of ",
+            SafeText::from(total),
+            ", next: ",
+            next(shown)
+        );
+    }
+    out
 }
 
 /// Every token of the report, so each is written at the width of this
@@ -684,7 +792,7 @@ fn unattached_page(page: &Timeline, from: usize, widths: &Widths) -> SafeText {
         *first = crate::messages::cut(first, room.max(id + 4));
     }
     section.head = 1;
-    budgeted(page, vec![section])
+    budgeted(page, vec![section]).0
 }
 
 fn row_links(page: &Timeline, widths: &Widths) -> Section {
@@ -911,7 +1019,8 @@ fn heading(title: &'static str) -> SafeText {
 /// The page within the budget: whole sections while they fit, then the
 /// lines of the next one that fit with a line saying how to go on, then
 /// only the titles of the rest with their size. Nothing goes silently.
-fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
+/// With the characters used and whether every section fit whole.
+fn budgeted(page: &Timeline, sections: Vec<Section>) -> (SafeText, usize, bool) {
     let mut out = page.header.clone();
     let mut used = width(&out);
     let mut full = true;
@@ -1032,5 +1141,5 @@ fn budgeted(page: &Timeline, sections: Vec<Section>) -> SafeText {
         };
         out.push(&next);
     }
-    out
+    (out, used, full)
 }

@@ -71,7 +71,16 @@ pub struct Profile {
     /// Values `message` prints with runs of stack frames folded.
     #[serde(default, rename = "fold")]
     pub folds: Vec<Fold>,
+    /// `timeline` shows the cards of a handle of at most this many messages.
+    pub inline_messages: Option<usize>,
+    /// The most characters of a card line; 200 by default.
+    pub card_width: Option<usize>,
 }
+
+/// The most messages `inline_messages` may name.
+pub const MAX_INLINE_MESSAGES: usize = 100;
+/// The range of `card_width`.
+pub const CARD_WIDTHS: std::ops::RangeInclusive<usize> = 80..=1000;
 
 /// One value whose stack frames `message` folds: a field of the message or
 /// its text, never both.
@@ -813,6 +822,7 @@ impl Profile {
             }
         }
         self.fold_problems(&mut problems);
+        self.card_problems(&mut problems);
         for (place, written) in self.printed() {
             if let Some(problem) = text::problem(written) {
                 problems.push(Problem::new(place, problem));
@@ -911,6 +921,51 @@ impl Profile {
                     Place::new(&at, item(&["fold"], i, &[])),
                     "fold has no effect: text is \"rules-only\", so no text or field reaches output",
                 ));
+            }
+        }
+    }
+
+    /// `inline_messages` and `card_width` in their ranges, in a mode where
+    /// message text goes out.
+    fn card_problems(&self, problems: &mut Vec<Problem>) {
+        if let Some(n) = self.inline_messages
+            && !(1..=MAX_INLINE_MESSAGES).contains(&n)
+        {
+            problems.push(Problem::new(
+                Place::new("inline_messages", keys(&["inline_messages"])),
+                format!("{n} is not from 1 to {MAX_INLINE_MESSAGES}"),
+            ));
+        }
+        if let Some(width) = self.card_width
+            && !CARD_WIDTHS.contains(&width)
+        {
+            problems.push(Problem::new(
+                Place::new("card_width", keys(&["card_width"])),
+                format!(
+                    "{width} is not from {} to {}",
+                    CARD_WIDTHS.start(),
+                    CARD_WIDTHS.end()
+                ),
+            ));
+        }
+        if self.text == Some(TextMode::RulesOnly) {
+            for (name, set) in [
+                ("inline_messages", self.inline_messages.is_some()),
+                ("card_width", self.card_width.is_some()),
+            ] {
+                if set {
+                    // The message names its place itself.
+                    let place = Place {
+                        label: None,
+                        path: keys(&[name]),
+                    };
+                    problems.push(Problem::new(
+                        place,
+                        format!(
+                            "{name} has no effect: text is \"rules-only\", so cards carry no text"
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -1431,6 +1486,44 @@ mod tests {
             )),
             [
                 "fold 1: fold has no effect: text is \"rules-only\", so no text or field reaches output"
+            ]
+        );
+    }
+
+    #[test]
+    fn inline_messages_and_card_width_are_in_range_and_need_text() {
+        let profile = |extra: &str| format!("key = '^[0-9]+$'\nexample = \"1\"\n{extra}");
+        let valid = profile("inline_messages = 30\ncard_width = 300\n");
+        assert!(problems(&valid).is_empty(), "{:?}", problems(&valid));
+        for edge in [
+            "inline_messages = 1",
+            "inline_messages = 100",
+            "card_width = 80",
+            "card_width = 1000",
+        ] {
+            assert!(problems(&profile(edge)).is_empty(), "{edge}");
+        }
+        assert_eq!(
+            problems(&profile("inline_messages = 0\ncard_width = 79\n")),
+            [
+                "inline_messages: 0 is not from 1 to 100",
+                "card_width: 79 is not from 80 to 1000",
+            ]
+        );
+        assert_eq!(
+            problems(&profile("inline_messages = 101\ncard_width = 1001\n")),
+            [
+                "inline_messages: 101 is not from 1 to 100",
+                "card_width: 1001 is not from 80 to 1000",
+            ]
+        );
+        assert_eq!(
+            problems(&profile(
+                "text = \"rules-only\"\ninline_messages = 30\ncard_width = 300\n"
+            )),
+            [
+                "inline_messages has no effect: text is \"rules-only\", so cards carry no text",
+                "card_width has no effect: text is \"rules-only\", so cards carry no text",
             ]
         );
     }
