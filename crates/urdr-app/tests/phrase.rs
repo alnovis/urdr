@@ -37,13 +37,38 @@ fn fixture() -> PathBuf {
     .clone()
 }
 
+/// A profile whose rows link the address of a failed send to `target`.
+fn linking(target: &str) -> String {
+    format!(
+        "key = '^[a-z]+$'\nexample = \"failed\"\nsearch = [{{ contains = \"{{key}}\" }}]\n\
+         links = [{{ group = \"who\", profile = \"{target}\" }}]\n\
+         [row]\ncreate = \"origin\"\n\
+         [[rule]]\nmatch = '^send failed for (?P<who>\\S+): '\nrole = \"origin\"\n"
+    )
+}
+
 fn app(max_handles: usize) -> App {
     let source = format!(
         "[source.app]\ntype = \"file\"\npath = \"{}\"\nformat = \"jsonl\"\n",
         fixture().display()
     );
     let plain = "key = '^[a-z]+$'\nexample = \"mailer\"\nsearch = [{ field = \"service\", equals = \"{key}\" }]\n";
-    let catalog = Catalog::from_texts("", &source, &[("text", PHRASE), ("plain", plain)]).unwrap();
+    // The phrase profile with its key as written, for the links as before.
+    let written = PHRASE.replace("key_shown = \"scanned\"\n", "");
+    let to_scanned = linking("text");
+    let to_written = linking("written");
+    let catalog = Catalog::from_texts(
+        "",
+        &source,
+        &[
+            ("text", PHRASE),
+            ("plain", plain),
+            ("written", &written),
+            ("to_scanned", &to_scanned),
+            ("to_written", &to_written),
+        ],
+    )
+    .unwrap();
     App::with_limits(
         catalog,
         Tokenizer::new(b"master", [7; 8]),
@@ -181,6 +206,30 @@ fn a_fetch_needs_both_ends_of_the_window_and_a_handle_does_not() {
             page.contains("| 2026-11-24 12:00:00..2026-11-25 12:00:00 UTC |"),
             "{page}"
         );
+    });
+}
+
+#[test]
+fn a_link_to_a_scanned_key_is_dropped_and_counted() {
+    run(async {
+        let app = app(4);
+        let linked = |profile| TimelineRequest {
+            profile,
+            key: "failed",
+            ..request(KEY, FROM, TO)
+        };
+        let page = text(app.timeline(&linked("to_scanned")).await);
+        assert!(page.contains("links dropped 1"), "{page}");
+        assert!(!page.contains("bob@example.com"), "{page}");
+        assert!(!page.contains("follow:"), "{page}");
+        assert!(!page.contains("<email:"), "{page}");
+        // A link to a key shown as written prints as before.
+        let page = text(app.timeline(&linked("to_written")).await);
+        assert!(
+            page.contains("follow: timeline(profile=written, key=bob@example.com) for r1"),
+            "{page}"
+        );
+        assert!(!page.contains("links dropped"), "{page}");
     });
 }
 

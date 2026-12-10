@@ -1621,6 +1621,11 @@ fn link_targets(catalog: &Catalog, profile: &Profile) -> BTreeMap<String, LinkTa
         .iter()
         .filter_map(|link| {
             let target = catalog.profiles.get(link.profile.as_str())?;
+            // A scanned key is no key to follow, and its broad format would
+            // print a value of the log as written: dropped and counted.
+            if target.key_shown == KeyShown::Scanned {
+                return None;
+            }
             let key = pattern::compile(&target.key).ok()?;
             let category = target.key_category.as_deref().map(str::to_string);
             Some((link.profile.to_string(), LinkTarget { key, category }))

@@ -16,7 +16,9 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   again ask for the key instead of repeating it. Refused with
   `key_category`. `window = "explicit"` refuses a fetch without both
   `from` and `to`; pages of a handle read its window, and `profiles` says
-  the window is required. Both are for a profile keyed by a phrase. See
+  the window is required. Both are for a profile keyed by a phrase. A
+  link to a profile with `key_shown = "scanned"` is dropped and counted in
+  `links dropped`, and `urd profile check` warns about it. See
   docs/profiles.md, "Phrase keys".
 
 ## [0.5.0] - 2026-12-11

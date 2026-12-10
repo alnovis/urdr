@@ -481,6 +481,11 @@ edge_messages = true
   `urd timeline` ends its `rerun:` line with `add --key with the phrase
   as given`. With `key_category` it is refused: such a key is shown as its
   token already.
+- A link to a profile with `key_shown = "scanned"` is dropped and counted
+  in the header's `links dropped N`: a scanned phrase is no key to follow,
+  and a broad key format would print a value of the log as written. `urd
+  profile check` warns about such a link and names the target; the
+  catalog loads.
 - `window = "explicit"` refuses a fetch without both `from` and `to`
   (`profile text requires both from and to`), before anything is asked
   of the source: a phrase carries no time, and a window that ends now

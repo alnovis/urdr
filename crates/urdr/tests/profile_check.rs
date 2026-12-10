@@ -278,6 +278,37 @@ fn a_logical_profile_is_checked_against_the_source_named() {
 }
 
 #[test]
+fn a_link_to_a_scanned_key_warns_and_the_catalog_loads() {
+    let dir = config_dir("links-scanned", "");
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    let inside = dir.join("profiles/store.toml");
+    std::fs::copy(store(), &inside).unwrap();
+    std::fs::write(
+        dir.join("profiles/payments.toml"),
+        "description = \"a phrase\"\nkey = '^\\S.{1,198}\\S$'\nexample = \"pay-71\"\n\
+         key_shown = \"scanned\"\n",
+    )
+    .unwrap();
+    let out = urd(&[
+        "profile",
+        "check",
+        "--config-dir",
+        dir.to_str().unwrap(),
+        inside.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let (row, column) = place(&store(), "links", "profile");
+    assert_eq!(
+        text(&out.stderr),
+        format!(
+            "{}:{row}:{column}: warning: links: target profile 'payments' shows its key scanned, \
+             so the link is dropped\n",
+            inside.display()
+        )
+    );
+}
+
+#[test]
 fn a_missing_link_target_fails_inside_the_catalog_and_warns_outside() {
     let dir = config_dir("links", "");
     std::fs::create_dir_all(dir.join("profiles")).unwrap();

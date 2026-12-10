@@ -23,7 +23,7 @@ use urdr_config::catalog::Catalog;
 use urdr_config::config::{Config, ConfigError};
 use urdr_config::error::TomlError;
 use urdr_config::place::{Place, Positions, Problem, item};
-use urdr_config::profile::{Profile, ProfileError};
+use urdr_config::profile::{KeyShown, Profile, ProfileError};
 
 #[derive(Parser)]
 #[command(name = "urd", version, about = "Prepares log data for an LLM")]
@@ -1023,6 +1023,18 @@ fn link_targets(
         .is_some_and(|(parent, dir)| parent == dir);
     for (k, link) in profile.links.iter().enumerate() {
         if names.iter().any(|n| n == link.profile.as_str()) {
+            let target = std::fs::read_to_string(profiles.join(format!("{}.toml", link.profile)))
+                .ok()
+                .and_then(|text| Profile::from_toml(&text).ok());
+            if target.is_some_and(|t| t.key_shown == KeyShown::Scanned) {
+                warnings.push(Problem::new(
+                    Place::new("links", item(&["links"], k, &["profile"])),
+                    format!(
+                        "target profile '{}' shows its key scanned, so the link is dropped",
+                        link.profile
+                    ),
+                ));
+            }
             continue;
         }
         let problem = Problem::new(
