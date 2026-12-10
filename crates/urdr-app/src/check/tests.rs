@@ -274,6 +274,76 @@ fn inline_messages_and_card_width_under_rules_only_of_the_config_have_no_effect(
 }
 
 #[test]
+fn quoted_values_and_text_keys_that_change_nothing_are_warnings() {
+    let head = |extra: &str| format!("key = '^[0-9]+$'\nexample = \"1042\"\n{extra}");
+    let hidden = "quoted_values = \"hidden\"";
+    assert_eq!(
+        run(
+            "",
+            &head("quoted_values = \"hidden\"\ntext_keys = [\"status\"]")
+        ),
+        Checked::default()
+    );
+    assert_eq!(
+        run(hidden, &head("quoted_values = \"shown\"")).warnings,
+        ["quoted_values: \"shown\" has no effect: config.toml sets \"hidden\""]
+    );
+    assert_eq!(
+        run("", &head("text_keys = [\"status\"]")).warnings,
+        ["text_keys has no effect: quoted values are shown"]
+    );
+    assert_eq!(
+        run(
+            "text = \"rules-only\"",
+            &head("quoted_values = \"hidden\"\ntext_keys = [\"status\"]")
+        )
+        .warnings,
+        [
+            "quoted_values has no effect: text is \"rules-only\", so no message text reaches output",
+            "text_keys has no effect: text is \"rules-only\", so no message text reaches output",
+        ]
+    );
+}
+
+#[test]
+fn a_text_key_a_detector_of_key_names_takes_is_a_warning() {
+    let profile = "key = '^[0-9]+$'\nexample = \"1042\"\n\
+                   text_keys = [\"status\", \"password\", \"user.password\", \"operatorName\"]";
+    let still = "text_keys lifts only the hiding of quoted values";
+    assert_eq!(
+        run("quoted_values = \"hidden\"", profile).warnings,
+        [
+            format!(
+                "text_keys: 'password' is still hidden: the secret detector takes its value; {still}"
+            ),
+            format!(
+                "text_keys: 'user.password' is still hidden: the secret detector takes its value; {still}"
+            ),
+            format!(
+                "text_keys: 'operatorName' is still hidden: the person detector takes its value; {still}"
+            ),
+        ]
+    );
+    // A detector turned off takes nothing.
+    assert_eq!(
+        run(
+            "quoted_values = \"hidden\"\ndisable = [\"person\"]",
+            profile
+        )
+        .warnings,
+        [
+            "categories turned off in config.toml: person".to_string(),
+            format!(
+                "text_keys: 'password' is still hidden: the secret detector takes its value; {still}"
+            ),
+            format!(
+                "text_keys: 'user.password' is still hidden: the secret detector takes its value; {still}"
+            ),
+        ]
+    );
+}
+
+#[test]
 fn config_and_profile_together() {
     let checked = run(
         "disable = [\"iban\", \"ip\"]\ntext = \"rules-only\"",

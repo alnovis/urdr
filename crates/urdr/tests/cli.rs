@@ -277,6 +277,98 @@ fn a_hidden_quoted_value_keeps_the_text_folded() {
     );
 }
 
+/// A config directory whose messages hold quoted values, one of them past
+/// the first line, under two profiles that hide them: `cards` shows the
+/// cards of all three messages, `edges` only the first and the last.
+fn quoted_catalog() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = scratch().join("quoted");
+        std::fs::create_dir_all(dir.join("sources")).unwrap();
+        std::fs::create_dir_all(dir.join("profiles")).unwrap();
+        std::fs::write(
+            dir.join("quoted.jsonl"),
+            r#"{"time":"2026-11-25T10:01:00Z","service":"api","level":"info","text":"order 1042 note=\"Ivan Petrov\" status=\"shipped\" Status=\"shipped\""}
+{"time":"2026-11-25T10:02:00Z","service":"api","level":"info","text":"order 1042 started\nnote=\"Ivan Petrov\""}
+{"time":"2026-11-25T10:03:00Z","service":"api","level":"info","text":"order 1042 done by='Ivan Petrov'"}
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("sources/app.toml"),
+            format!(
+                "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+                dir.join("quoted.jsonl").display()
+            ),
+        )
+        .unwrap();
+        let profile = |cards: usize| {
+            format!(
+                "description = \"an order\"\nkey = '^[0-9]+$'\nexample = \"1042\"\n\
+                 search = [{{ contains = \"{{key}}\" }}]\nquoted_values = \"hidden\"\n\
+                 text_keys = [\"status\"]\ninline_messages = {cards}\nedge_messages = true\n"
+            )
+        };
+        std::fs::write(dir.join("profiles/cards.toml"), profile(3)).unwrap();
+        std::fs::write(dir.join("profiles/edges.toml"), profile(2)).unwrap();
+        dir
+    })
+    .clone()
+}
+
+/// `urd <command> --profile <profile> --key 1042 --source app <window>
+/// <rest>` over `quoted_catalog`.
+fn quoted(command: &[&str], profile: &str, rest: &[&str]) -> String {
+    let dir = quoted_catalog();
+    let mut args = vec!["--config-dir", dir.to_str().unwrap()];
+    args.extend_from_slice(command);
+    args.extend_from_slice(&["--profile", profile, "--key", "1042", "--source", "app"]);
+    args.extend_from_slice(&WINDOW);
+    args.extend_from_slice(rest);
+    let out = urd(&args);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    text(&out.stdout)
+}
+
+/// What every page over `quoted_catalog` shows of the first message.
+fn hides_the_quoted_values(page: &str) {
+    assert!(
+        page.contains("note=\"<opaque:")
+            && page.contains("status=\"shipped\" Status=\"<opaque:")
+            && !page.contains("Ivan"),
+        "{page}"
+    );
+}
+
+#[test]
+fn timeline_cards_hide_quoted_values_in_both_layouts() {
+    let cards = quoted(&["timeline"], "cards", &[]);
+    hides_the_quoted_values(&cards);
+    assert!(
+        cards.contains("\n## Messages\n") && cards.contains("by='<opaque:"),
+        "{cards}"
+    );
+    let edges = quoted(&["timeline"], "edges", &[]);
+    hides_the_quoted_values(&edges);
+    assert!(
+        edges.contains("first and last of 3 messages") && edges.contains("by='<opaque:"),
+        "{edges}"
+    );
+}
+
+#[test]
+fn messages_message_and_full_hide_quoted_values() {
+    let page = quoted(&["messages"], "cards", &[]);
+    hides_the_quoted_values(&page);
+    for full in [&[][..], &["--full"][..]] {
+        let one = quoted(&["message", "m2"], "cards", full);
+        assert!(
+            one.contains("started\nnote=\"<opaque:") && !one.contains("Ivan"),
+            "{one}"
+        );
+    }
+}
+
 #[test]
 fn another_count_of_messages_is_refused() {
     let mut rest = WINDOW.to_vec();

@@ -361,6 +361,14 @@ impl Detectors {
         found
     }
 
+    /// The category of the detector turned on that takes the value of key
+    /// `name` written `name="value"` in text, by the parse of `key_values`;
+    /// none when no such detector takes it.
+    pub fn key_name_category(&self, name: &str) -> Option<&'static str> {
+        let text = format!("{name}=\"value\"");
+        self.key_values(&text).first().map(|v| v.category)
+    }
+
     /// The token of a value a key names, as the detector of `category`
     /// would write it.
     pub fn key_value_token(&self, category: &str, value: &str, tokens: &Tokenizer) -> Token {

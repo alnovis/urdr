@@ -186,11 +186,63 @@ works only while the backend keeps the messages.
 | email, phone, card number (Luhn), IBAN (mod-97), JWT, bearer and basic credentials, connection string, secret after a key name, IP address | Anywhere, including free text and decoded bodies |
 | opaque high-entropy strings | Anywhere |
 | config categories (regex, optional checksum) | Anywhere |
-| names, postal addresses | Not in free text (no NER); in structure by a category on a field, or by dropping fields and keys that are not allowed |
+| names, postal addresses | Not in free text (no NER), except in quotes after a key with `quoted_values = "hidden"` (see "Quoted values"); in structure by a category on a field, or by dropping fields and keys that are not allowed |
 | anything nobody configured | Not caught |
 
 `text = "rules-only"` is the strict mode: no original message text and no
 fields in the output at all, only rule labels, services, levels and times.
+
+## Quoted values
+
+A name, an id or any value with no form a detector could see passes in
+free text under a key nobody configured. `quoted_values = "hidden"`, in
+`config.toml` or in a profile, closes the part of that gap a log writes in
+quotes: a value in `"..."` or `'...'` after a key in the message text goes
+as one piece. It is off by default (`"shown"`); the stricter of
+`config.toml` and the profile applies, so a profile cannot undo the
+config's `"hidden"`. Structured fields go by `allow` and categories as
+before.
+
+- **A key** is a letter or `_`, then letters, digits, `_`, `.` and `-`
+  (`user.name`, `order-id`, `_x`), at the start of a line or after a space,
+  a tab, `{`, `(`, `[` or `,`, and before `:` or `=` with only spaces or
+  tabs between. The whole name is the key: in `user.name="..."` it is
+  `user.name`, never `name`. `?` and `&` start no key, so the parameters of
+  a query string are not quoted values; known secret and personal key
+  names in a URL keep their protection (see "Built-in detectors", "Values
+  a key names, bounded by the source").
+- **A value** is quoted on one line, `\"`, `\'` and `\\` being escapes in
+  it, and bounded by the source as a secret's value is: what a base64 or
+  URL payload in it decodes to never moves its bounds. The search goes on
+  after the closing quote, so in `note='text status="x" tail'` the pair
+  `status="x"` is part of the value of `note`. An unquoted value, a quote
+  that does not close on its line and an empty value (`""`) stay as
+  written. A doubled quote, as SQL writes `'O''Brien'`, is not read as one
+  value.
+- **What a value becomes**, the first that applies:
+  1. after a secret or personal key name, that detector's token, as
+     without `quoted_values`;
+  2. a value one detector takes whole, that detector's token:
+     `contact="ivan@example.com"` gives an email token, and so does the
+     base64 of an address, decoded whole;
+  3. anything else, one `opaque` token: a value a detector takes only in
+     part, a bare number, the requested key itself, a mask such as `"xxx"`
+     or `"null"`. `urd reveal` treats it as a credential.
+
+  A secret's or a personal key's value that covers only part of a quoted
+  value is taken into it: no tail of the quoted value stays in clear.
+- **JSON.** A quoted JSON object or array alone (`data='{"user":"ivan"}'`)
+  goes by paths, as JSON in text always does (see "Allow-list paths"),
+  unless its key is a secret or personal name, which hides it whole.
+- **`text_keys`** in a profile names keys, compared as written, case
+  included, whose quoted values go to the detectors as without hiding:
+  with `text_keys = ["status"]`, `status="shipped"` shows and
+  `Status="shipped"` is a token. The secret and personal key names keep
+  their detectors there; `urd profile check` warns about such a name in
+  `text_keys`, and about `text_keys` while quoted values are shown.
+
+`contains` and the `match:` line under a card search the sanitized text:
+they find a hidden value by its token, never by the value.
 
 ## Detectors
 
@@ -740,14 +792,15 @@ gives the leaves categories.
 ## Configuration
 
 Built-in categories are on by default. `config.toml` adds categories of its
-own, categories of fields, and the strictest text mode; a profile holds its
-allow list (`allow`), may add categories of fields and may choose a text
-mode.
+own, categories of fields, the strictest text mode and whether quoted values
+are hidden; a profile holds its allow list (`allow`), may add categories of
+fields and may choose a text mode and hide quoted values.
 
 ```toml
 phone_region = "DE"          # for numbers written without a country code
 disable = ["iban"]           # built-in categories turned off
 text = "rules-only"          # the floor: a profile can be stricter, never looser
+quoted_values = "hidden"     # quoted values in text go as tokens; no profile undoes it
 audit_log = "/var/log/urdr/audit.jsonl"  # default: urdr/audit.jsonl in the state directory
 person_keys = ["courier"]        # whole key names whose values are a person's
 person_key_endings = ["nickname"]  # endings of such names, beyond the built-in ones
@@ -789,6 +842,10 @@ class = "contact"
   `config.toml` and the profile applies; a profile asking for `"full"` under
   a `"rules-only"` config gets `"rules-only"` and a warning from
   `urd profile check`.
+- **Quoted values:** `"shown"` (the default) or `"hidden"`. The stricter of
+  `config.toml` and the profile applies; a profile asking for `"shown"`
+  under a `"hidden"` config gets `"hidden"` and a warning from
+  `urd profile check` (see "Quoted values").
 - **Names.** A category name is a lower-case letter, then up to 31
   lower-case letters, digits or `_`: it is printed in tokens. The names of
   built-in categories (`email`, `phone`, `card`, `iban`, `jwt`, `bearer`,

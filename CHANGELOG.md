@@ -20,6 +20,23 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
   link to a profile with `key_shown = "scanned"` is dropped and counted in
   `links dropped`, and `urd profile check` warns about it. See
   docs/profiles.md, "Phrase keys".
+- `quoted_values = "hidden"` in `config.toml` or a profile hides a value
+  in `"..."` or `'...'` after a key in message text: one `opaque` token
+  (a credential to `urd reveal`), or a detector's token when one takes the
+  whole value. A secret or personal key name keeps its detector, a quoted
+  JSON object or array alone goes by paths, and the value is bounded by
+  the text as written. `text_keys` in a profile names keys whose quoted
+  values stay shown. Off by default; the stricter of the two settings
+  applies. `urd profile check` warns about settings that change nothing
+  and about a name in `text_keys` a detector of key names takes anyway.
+  See docs/obfuscation.md, "Quoted values".
+
+### Fixed
+
+- `message` did not fold the stack frames of a message text written with
+  escapes (`\"`, `\uXXXX`) when a secret or personal value was in it: the
+  text went out as text with decoded payloads, which `[[fold]]` does not
+  read.
 
 ## [0.5.1] - 2026-12-11
 

@@ -97,6 +97,72 @@ fn message_folds_what_the_profile_folds_and_full_unfolds_it() {
 }
 
 #[test]
+fn contains_finds_a_hidden_value_by_its_token_only() {
+    let dir = scratch().join("quoted-mcp");
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    std::fs::create_dir_all(dir.join("profiles")).unwrap();
+    // Past the 200 characters of a card.
+    let steps = "step ".repeat(50);
+    std::fs::write(
+        dir.join("quoted.jsonl"),
+        format!(
+            r#"{{"time":"2026-11-25T10:01:00Z","service":"api","level":"info","text":"order 1042 {steps}\nnote=\"Ivan Petrov\""}}
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("sources/sources.toml"),
+        format!(
+            "[source.app]\ntype = \"file\"\npath = '{}'\nformat = \"jsonl\"\n",
+            dir.join("quoted.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("profiles/quoted.toml"),
+        "key = '^[0-9]+$'\nexample = \"1042\"\nsearch = [{ contains = \"{key}\" }]\n\
+         quoted_values = \"hidden\"\n",
+    )
+    .unwrap();
+    let mut session = Session::start(&dir, "warn", json!({}));
+    let (page, failed) = session.call(
+        "timeline",
+        json!({
+            "profile": "quoted",
+            "key": "1042",
+            "source": "app",
+            "from": "2026-11-25T10:00:00Z",
+            "to": "2026-11-25T10:30:00Z"
+        }),
+    );
+    assert!(!failed, "{page}");
+    let handle = page
+        .strip_prefix("handle: ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap()
+        .to_owned();
+    let (one, failed) = session.call("message", json!({ "handle": handle, "id": "m1" }));
+    assert!(!failed && !one.contains("Ivan"), "{one}");
+    let start = one.find("<opaque:").unwrap();
+    let token = &one[start..start + one[start..].find('>').unwrap() + 1];
+    // The card does not show the token, the line under it does.
+    let (cards, failed) = session.call("messages", json!({ "handle": handle, "contains": token }));
+    let under = cards.lines().find(|l| l.contains(token));
+    assert!(
+        !failed
+            && under.is_some_and(|l| l.starts_with("  match: ...")
+                && l.ends_with(&format!("step \\nnote=\"{token}\""))),
+        "{cards}"
+    );
+    let card = cards.lines().find(|l| l.starts_with("m1 ")).unwrap();
+    assert!(!card.contains("<opaque:"), "{cards}");
+    let (none, failed) = session.call("messages", json!({ "handle": handle, "contains": "Ivan" }));
+    assert!(!failed && !none.contains("m1 "), "{none}");
+    session.finish();
+}
+
+#[test]
 fn five_read_only_tools_and_only_timeline_reaches_out() {
     let mut session = Session::start(&config("tools", &file_source()), "warn", json!({}));
     let listed = session.request("tools/list", json!({}));

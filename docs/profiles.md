@@ -25,6 +25,7 @@ frozen (see "Validation").
 | Field categories | `[categories]`, path -> category | Categories for structured fields in any format, names and addresses included; added to those of `config.toml`, never changing one (obfuscation.md, "Configuration") |
 | Allowed fields | `allow`, a list of paths | Structured fields and JSON keys that may reach output; `*` for any key, `[]` for array items, the longest existing key at every level (obfuscation.md, "Allow-list paths") |
 | Text mode | `text = "full"` or `"rules-only"` | `"rules-only"` sends no message text and no fields at all; `config.toml` can make it stricter, never looser |
+| Quoted values | `quoted_values`, `text_keys` | `"hidden"`: a value in quotes after a key in the message text goes as a token, `opaque` unless a detector takes it whole; `text_keys` names keys whose quoted values are shown; `config.toml` can make it stricter, never looser (obfuscation.md, "Quoted values") |
 | JSON roots | `[[json_root]]` with `service`, `root` | Names JSON inside the text of a service's messages for paths; a rule's `root` wins (obfuscation.md, "Allow-list paths") |
 | Repeated sub-matches | `each = { group, match }`, `label` template with groups, `tag` | One message yields one event per item of a list |
 | Row identity | `identity`, `required`; a value absent on either side matches any, but the two sides must share at least one value | Events attach to rows by values of named groups; `int` groups compare as numbers (`0418` is `418`) |
@@ -649,6 +650,8 @@ of its `fields`. A template is text with `{group}` and `{key}` in it.
 | `links` | list of `{ group, profile }` | empty | A group whose value is a key of another profile; the group must be defined by some pattern |
 | `layout` | list of `rows`, `trace`, `row_links`, `checks`, `services` | empty: all of them | The sections shown; their order is fixed. `rows` brings the events that found no row with it (`## Unattached`, mcp.md, "Sections") |
 | `text` | `"full"` or `"rules-only"` | the mode of `config.toml`, `full` by default | Whether message text and fields go out at all; `config.toml` can make it stricter, never looser |
+| `quoted_values` | `"shown"` or `"hidden"` | the setting of `config.toml`, `"shown"` by default | `"hidden"`: values in quotes after a key in the message text go as tokens; `config.toml` can make it stricter, never looser (obfuscation.md, "Quoted values") |
+| `text_keys` | list of key names | empty | Keys, compared as written, whose quoted values go to the detectors while quoted values are hidden; a secret or personal key name keeps its detector |
 | `allow` | list of paths | empty: no field passes | Fields and JSON keys that may reach output (obfuscation.md, "Allow-list paths") |
 | `[categories]` | path = category name | none | Categories of structured fields, added to those of `config.toml` |
 | `service_values` | list of paths | empty | Fields whose values the services section shows per service; each written as it is in `allow` or `[categories]`, without `*` or `[]` (see "Service values") |
@@ -838,7 +841,12 @@ This is where outside users come in, so it gets its own tooling:
     a failed check are cut at 32 groups, obfuscation.md, "Checksum
     primitives"); `expand` with no rule `bind = "expand"`, so no event is
     bound by an expanded value (its messages still show in cards and
-    services).
+    services); `quoted_values = "shown"` under a `"hidden"` config;
+    `text_keys` while quoted values are shown; `quoted_values` or
+    `text_keys` under `rules-only`; a name of `text_keys` whose value a
+    detector of secret or personal key names takes anyway, found by the
+    sanitizer's own parse (`user.password` is one; a category turned off
+    takes nothing).
   - `--source <name>`: a profile with `field_names = "logical"` is also
     checked against that source of the config directory (see "Logical
     field names"); a profile without it passes this part as it is.

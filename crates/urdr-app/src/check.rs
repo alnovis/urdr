@@ -4,9 +4,9 @@
 
 use std::collections::BTreeSet;
 
-use urdr_config::config::{Class, Config, MARKS, TextMode};
+use urdr_config::config::{Class, Config, MARKS, QuotedValues, TextMode};
 use urdr_config::pattern;
-use urdr_config::place::{Place, Problem, keys};
+use urdr_config::place::{Place, Problem, item, keys};
 use urdr_config::profile::{Bind, Profile, Section};
 use urdr_model::norm::NormText;
 use urdr_sanitize::detect::{Detectors, MAX_GROUPS, Piece};
@@ -169,6 +169,7 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
             }
         }
     }
+    quoted(config, profile, &detectors, &mut checked);
     // A missing key has no place in the file.
     if profile.description.is_none() {
         checked.warnings.push(Problem::new(
@@ -178,6 +179,55 @@ pub fn placed_check(config: &Config, profile: &Profile) -> Placed {
     }
     narrowing(profile, &mut checked);
     checked
+}
+
+/// `quoted_values` and `text_keys` that change nothing, and names of
+/// `text_keys` whose values a detector of key names takes anyway.
+fn quoted(config: &Config, profile: &Profile, detectors: &Detectors, checked: &mut Placed) {
+    if config.text_for(profile) == TextMode::RulesOnly {
+        for (name, set) in [
+            ("quoted_values", profile.quoted_values.is_some()),
+            ("text_keys", !profile.text_keys.is_empty()),
+        ] {
+            if set {
+                checked.warnings.push(Problem::new(
+                    bare(name),
+                    format!(
+                        "{name} has no effect: text is \"rules-only\", so no message text reaches output"
+                    ),
+                ));
+            }
+        }
+        return;
+    }
+    if profile.quoted_values == Some(QuotedValues::Shown)
+        && config.quoted_values == Some(QuotedValues::Hidden)
+    {
+        checked.warnings.push(Problem::new(
+            at("quoted_values", "quoted_values"),
+            "\"shown\" has no effect: config.toml sets \"hidden\"",
+        ));
+    }
+    if config.quoted_values_for(profile) == QuotedValues::Shown {
+        if !profile.text_keys.is_empty() {
+            checked.warnings.push(Problem::new(
+                bare("text_keys"),
+                "text_keys has no effect: quoted values are shown",
+            ));
+        }
+        return;
+    }
+    for (i, name) in profile.text_keys.iter().enumerate() {
+        if let Some(category) = detectors.key_name_category(name) {
+            checked.warnings.push(Problem::new(
+                Place::new("text_keys", item(&["text_keys"], i, &[])),
+                format!(
+                    "'{name}' is still hidden: the {category} detector takes its value; \
+                     text_keys lifts only the hiding of quoted values"
+                ),
+            ));
+        }
+    }
 }
 
 /// The price of each `filter_search`: it replaces the search and drops the

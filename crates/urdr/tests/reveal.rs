@@ -230,6 +230,48 @@ fn a_credential_needs_the_flag_and_asks_its_own_question() {
 
 #[cfg(unix)]
 #[test]
+fn a_hidden_quoted_value_is_a_credential_revealed_with_the_flag() {
+    let dir = config("reveal-quoted");
+    std::fs::write(
+        dir.join("fixture.jsonl"),
+        "{\"time\":\"2026-11-25T10:01:00Z\",\"service\":\"shop\",\"level\":\"info\",\
+         \"text\":\"order 1042 note=\\\"Ivan Petrov\\\"\"}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("profiles/orders.toml"),
+        "description = \"an order by number\"\nkey = '^[0-9]+$'\nexample = \"1042\"\n\
+         search = [{ contains = \"{key}\" }]\nquoted_values = \"hidden\"\n",
+    )
+    .unwrap();
+    let (line, page) = messages(&dir);
+    assert!(!page.contains("Ivan"), "{page}");
+    let (epoch, token) = (epoch(&line), token(&page, "opaque"));
+    let args = reveal_args(&dir, &token, &epoch, &[]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let out = urd_env(&dir, &args, &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        format!("error: {token} is a credential (opaque); add --credential to reveal it\n")
+    );
+
+    let stdout_file = dir.join("stdout.txt");
+    let args = reveal_args(&dir, &token, &epoch, &["--credential"]);
+    let mut session = at_terminal(&dir, &args, &stdout_file);
+    session
+        .exp_string(
+            "this token is a credential (opaque); its value will be shown in this terminal. reveal? [y/N] ",
+        )
+        .unwrap();
+    session.send_line("y").unwrap();
+    let shown = session.exp_eof().unwrap();
+    assert!(shown.contains(&format!("{token} = Ivan Petrov")), "{shown}");
+    assert_eq!(std::fs::read_to_string(&stdout_file).unwrap(), "");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_window_older_than_the_retention_is_named_before_the_question() {
     let dir = config("reveal-retention");
     let source = dir.join("sources/app.toml");
