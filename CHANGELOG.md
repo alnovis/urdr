@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.6.2] - 2026-12-12
+
 ### Fixed
 
 - A URL or file path of words and numbers (`.../documents/1796907928/1776`)
