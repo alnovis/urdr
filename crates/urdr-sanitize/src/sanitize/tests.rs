@@ -1162,10 +1162,30 @@ mod key_values {
 
     #[test]
     fn a_layer_whose_value_cannot_be_placed_is_one_opaque_token() {
-        // A zero-width space the Unicode step drops from the decoded text:
-        // the secret decoded alone no longer matches its place there.
-        let line = "?operatorName=Ivan&password=ab%E2%80%8Bcd&mode=read";
+        // A combining long solidus composes with the "=" before it into
+        // U+2260 in the decoded text: the prefix and the secret decoded apart
+        // no longer match their place there.
+        let line = "?operatorName=Ivan&password=%CC%B8cd&mode=read";
         assert_eq!(text(line), "<opaque>");
+    }
+
+    #[test]
+    fn a_character_the_unicode_step_changes_keeps_the_value_in_its_place() {
+        // The numero sign becomes "No" and the ligature "fi" in the decoded
+        // text, so the value lies one byte further there than in the source.
+        for (escaped, shown) in [(r"\342\204\226", "No"), (r"\357\254\201", "fi")] {
+            let line = format!("user: \"{escaped} 47\"\noperatorName: \"{VALUE}\"");
+            assert_eq!(
+                text(&line),
+                format!("user: \"{shown} 47\"\noperatorName: \"<person>\""),
+                "{escaped}"
+            );
+        }
+        // A zero-width space the Unicode step drops inside the secret.
+        assert_eq!(
+            text("?operatorName=Ivan&password=ab%E2%80%8Bcd&mode=read"),
+            "?operatorName=<person>&password=<secret>&mode=read"
+        );
     }
 
     #[test]

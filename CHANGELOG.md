@@ -8,6 +8,16 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Fixed
+
+- A message text written with escapes (`\320\263`, `%E2%84%96`) went out
+  as one `opaque` token when a character the Unicode step changes, such as
+  U+2116 (becomes `No`), a ligature or a zero-width space, came before a
+  value after a secret or personal key name, or a quoted value under
+  `quoted_values = "hidden"`: the value was looked for in the decoded text
+  at an offset counted before normalization. It is now placed and hidden
+  alone, and the rest of the text is shown.
+
 ## [0.6.0] - 2026-12-11
 
 ### Added

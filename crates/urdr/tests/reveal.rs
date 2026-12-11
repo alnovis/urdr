@@ -182,12 +182,12 @@ fn a_layer_folded_into_one_token_is_a_credential() {
     std::fs::write(
         dir.join("fixture.jsonl"),
         "{\"time\":\"2026-11-25T10:01:00Z\",\"service\":\"auth\",\"level\":\"info\",\
-         \"text\":\"order 1042 ?operatorName=Ivan&password=ab%E2%80%8Bcd&mode=read\"}\n",
+         \"text\":\"order 1042 ?operatorName=Ivan&password=%CC%B8cd&mode=read\"}\n",
     )
     .unwrap();
     let (line, page) = messages(&dir);
     assert!(!page.contains("<person:"), "{page}");
-    assert!(!page.contains("Ivan") && !page.contains("abcd"), "{page}");
+    assert!(!page.contains("Ivan") && !page.contains("cd&"), "{page}");
     let (epoch, token) = (epoch(&line), token(&page, "opaque"));
     let args = reveal_args(&dir, &token, &epoch, &[]);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

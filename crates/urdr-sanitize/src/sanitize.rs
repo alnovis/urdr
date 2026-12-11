@@ -460,14 +460,17 @@ impl<'a> Sanitizer<'a> {
             SafeNode::Text(vec![Piece::Token(token)])
         };
         let json = layer == Layer::Escape && escape::json_escaped(original.as_str());
+        // Normalized as the decoded text is, so offsets in one are offsets
+        // in the other.
         let resolve = |text: &str| -> Option<String> {
-            match layer {
+            let decoded = match layer {
                 Layer::Url => match escape::percent_decoded(text) {
                     None => Some(text.to_string()),
                     Some(decoded) => decoded,
                 },
                 _ => Some(escape::unescape_as(text, json)),
-            }
+            };
+            decoded.map(|decoded| NormText::new(&decoded).as_str().to_string())
         };
         let Some(text) = source(decoded) else {
             return whole();
