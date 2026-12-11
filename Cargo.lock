@@ -3080,7 +3080,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "urdr"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "clap",
@@ -3108,7 +3108,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-app"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "getrandom 0.4.3",
  "jiff 1.0.3",
@@ -3127,7 +3127,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-config"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "jiff 1.0.3",
  "regex",
@@ -3140,7 +3140,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-decode"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -3149,7 +3149,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-engine"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "insta",
  "jiff 1.0.3",
@@ -3163,7 +3163,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-mcp"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "getrandom 0.4.3",
  "insta",
@@ -3178,7 +3178,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-model"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "jiff 1.0.3",
  "percent-encoding",
@@ -3192,7 +3192,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-render"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "insta",
  "jiff 1.0.3",
@@ -3207,7 +3207,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-sanitize"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -3236,7 +3236,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-source"
-version = "0.6.0"
+version = "0.6.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",

@@ -8,6 +8,8 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-12
+
 ### Fixed
 
 - A message text written with escapes (`\320\263`, `%E2%84%96`) went out
