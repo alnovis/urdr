@@ -829,9 +829,11 @@ fn side(mut chars: impl Iterator<Item = char>, sep: char) -> bool {
 /// The opaque spans of a run starting at `at`: the whole run when it is
 /// base64 (cutting it would leave pieces short enough to pass), else its
 /// parts between `/`, `:` and `@`, so a path or an image reference stays
-/// readable and only its hashes go.
+/// readable and only its hashes go. A run with two names between its `/`
+/// is a path, though its length may let it decode as base64.
 fn opaque_parts(run: &str, at: usize) -> Vec<(usize, usize)> {
-    if !run.contains([':', '@']) && base64_run(run) {
+    let path = run.split('/').filter(|part| plain_name(part)).count() >= 2;
+    if !run.contains([':', '@']) && !path && base64_run(run) {
         return if high_entropy(run) {
             vec![(at, at + run.len())]
         } else {

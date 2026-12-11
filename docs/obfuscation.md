@@ -367,7 +367,8 @@ other categories (`postgres://u:p@host` holds something like an email):
   `/var/lib/kubelet/pods/<opaque:...>/volumes`), so they stay readable and
   only their hashes go. A run that is base64 is judged whole, since its
   pieces would be short enough to pass, and the model decodes base64 pieces
-  too. Runs are never split at `-`: UUIDs, base64url and many hashes hold
+  too; a run with two names between its `/` (see below) is a path all the
+  same, as `api/v1/orders/1042/items` is valid base64 by its length alone. Runs are never split at `-`: UUIDs, base64url and many hashes hold
   dashes. A name of words and numbers is not opaque: split at `-` and `_`,
   every part is digits, or words followed by digits, with one word at
   least; a word is an optional capital and three or more lower-case

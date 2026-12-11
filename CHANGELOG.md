@@ -8,6 +8,14 @@ with the rules for what counts as breaking in [docs/releasing.md](docs/releasing
 
 ## [Unreleased]
 
+### Fixed
+
+- A URL or file path of words and numbers (`.../documents/1796907928/1776`)
+  went out as one `opaque` token when its length let it decode as base64,
+  about one path in four: a run of letters, digits and `/` was judged whole
+  as base64 before being split at `/`. A run with two names between its `/`
+  is now split as a path, and only its high-entropy parts are hidden.
+
 ## [0.6.1] - 2026-12-12
 
 ### Fixed

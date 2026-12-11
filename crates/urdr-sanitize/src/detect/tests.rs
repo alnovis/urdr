@@ -443,6 +443,12 @@ checksum = { weighted = [{ weights = [2, 4, 10, 3, 5, 9, 4, 6, 8], modulus = 11,
         // A base64 run with slashes goes whole: its pieces would pass.
         let blob = "Zk9vQmFyQmF6/Q3V4UXV1eA+R2FycGx5V2FsZG8xMjM0NTY3ODkw";
         assert_eq!(plain(blob), token("opaque", blob));
+        // A path of words and numbers whose length lets it decode as base64
+        // is still a path.
+        let path = "nov/endpoint/v105/ofds/ofd1/kkts/9014908713030373/fss/\
+                    9014908713030372/documents/1796907928/1776/107";
+        assert!(base64_run(path));
+        assert_eq!(plain(path), path);
     }
 
     #[test]
