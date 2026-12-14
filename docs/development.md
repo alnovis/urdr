@@ -28,6 +28,12 @@ cargo deny check
 workspace (architecture.md); `check-names` keeps backend names out of the
 core. A separate job builds the workspace with Rust 1.89.
 
+CI runs the tests under `cargo llvm-cov` and hands the coverage to
+SonarQube Cloud (`sonar-project.properties`); the scan runs once the
+repository variable `SONAR_ENABLED` is `true` and the secret `SONAR_TOKEN`
+is set. CodeQL (`codeql.yml`) analyzes the Rust code and the workflows on
+every push, pull request and weekly.
+
 Docs, comments and code are ASCII only, as `LC_ALL=C grep -rn '[^ -~	]'`
 over them shows; a change that adds a non-ASCII character gets one of
 `->`, `--`, `...`, `x`, `>=`, `<=` instead.
