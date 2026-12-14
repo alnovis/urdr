@@ -154,28 +154,59 @@ pub(crate) fn apply(
     let Some(name) = named.as_str() else {
         return Err(vec![format!("{at}: preset must be a name")]);
     };
-    // The layers under the source, the base first.
-    let mut layers: Vec<(String, toml::Table)> = Vec::new();
+    let mut layers = layers(presets, name, &at)?;
+    // Values are chosen first and filled in once, after every layer is
+    // merged.
+    let declared = declared(&mut layers);
+    let mut origins = Origins {
+        preset: Some(name.to_string()),
+        base: (layers.len() > 1).then(|| layers[0].0.clone()),
+        ..Origins::default()
+    };
+    let values = values(&declared, &mut table, &at, name, &mut origins.parameters)?;
+    let mut base = merged(layers, table, &at, &mut origins.nodes)?;
+    fill(&mut base, &values);
+    if let Some(unknown) = unfilled(&base) {
+        return Err(vec![format!(
+            "{at}: preset {name} declares no parameter for {unknown}"
+        )]);
+    }
+    Ok((base, origins))
+}
+
+/// The layers under a source, the base first: a preset of the config
+/// directory over the built-in one it names, or a built-in one alone.
+fn layers(
+    presets: &Presets,
+    name: &str,
+    at: &str,
+) -> Result<Vec<(String, toml::Table)>, Vec<String>> {
     if let Some(user) = presets.user.get(name) {
         let mut user = user.clone();
+        let mut layers = Vec::new();
         if let Some(toml::Value::String(base)) = user.remove("preset") {
             let built = presets.built_in.get(&base).expect("checked at load");
             layers.push((base, built.clone()));
         }
         layers.push((name.to_string(), user));
+        Ok(layers)
     } else if let Some(built) = presets.built_in.get(name) {
-        layers.push((name.to_string(), built.clone()));
+        Ok(vec![(name.to_string(), built.clone())])
     } else {
         let known: Vec<&str> = presets.names().collect();
-        return Err(vec![format!(
+        Err(vec![format!(
             "{at}: unknown preset '{name}'; presets: {}",
             known.join(", ")
-        )]);
+        )])
     }
-    // Declarations of every layer; a later one sets the default anew. Values
-    // are chosen first and filled in once, after every layer is merged.
+}
+
+/// The parameters every layer declares, taken out of the layers, each
+/// with the layer its default comes from; a later layer sets the default
+/// anew.
+fn declared(layers: &mut [(String, toml::Table)]) -> BTreeMap<String, (toml::Table, String)> {
     let mut declared: BTreeMap<String, (toml::Table, String)> = BTreeMap::new();
-    for (layer, preset) in &mut layers {
+    for (layer, preset) in layers {
         if let Some(toml::Value::Table(found)) = preset.remove("parameters") {
             for (parameter, spec) in found {
                 let spec = spec.as_table().cloned().unwrap_or_default();
@@ -195,16 +226,24 @@ pub(crate) fn apply(
             }
         }
     }
+    declared
+}
+
+/// The value of every declared parameter, from the source's table, which
+/// gives them up, or the default; every problem at once, before anything
+/// is merged.
+fn values(
+    declared: &BTreeMap<String, (toml::Table, String)>,
+    table: &mut toml::Table,
+    at: &str,
+    name: &str,
+    parameters: &mut Vec<(String, Kind)>,
+) -> Result<BTreeMap<String, String>, Vec<String>> {
     let mut problems = Vec::new();
     let mut values = BTreeMap::new();
-    let mut origins = Origins {
-        preset: Some(name.to_string()),
-        base: (layers.len() > 1).then(|| layers[0].0.clone()),
-        ..Origins::default()
-    };
-    for (parameter, (spec, by)) in &declared {
+    for (parameter, (spec, by)) in declared {
         let given = table.remove(parameter);
-        origins.parameters.push((
+        parameters.push((
             parameter.clone(),
             if given.is_some() {
                 Kind::Source
@@ -235,53 +274,56 @@ pub(crate) fn apply(
             }
         }
     }
-    if !problems.is_empty() {
-        return Err(problems);
+    if problems.is_empty() {
+        Ok(values)
+    } else {
+        Err(problems)
     }
+}
+
+/// The layers merged from the base up, then the source's own table; the
+/// first layer that sets two ways to read the answer stops it.
+fn merged(
+    layers: Vec<(String, toml::Table)>,
+    table: toml::Table,
+    at: &str,
+    nodes: &mut BTreeMap<Vec<String>, Kind>,
+) -> Result<toml::Table, Vec<String>> {
     let mut layers = layers.into_iter();
     let (first, mut base) = layers.next().expect("one layer at least");
     one_way(&base).map_err(|both| vec![format!("{at}: preset {first} {both}")])?;
-    mark(
-        &mut Vec::new(),
-        &base,
-        &Kind::Preset(first),
-        &mut origins.nodes,
-    );
+    mark(&mut Vec::new(), &base, &Kind::Preset(first), nodes);
     for (layer, preset) in layers {
-        switch(&mut base, &preset, &mut origins.nodes)
+        switch(&mut base, &preset, nodes)
             .map_err(|both| vec![format!("{at}: preset {layer} {both}")])?;
         merge(
             &mut base,
             preset,
             &Kind::Preset(layer),
             &mut Vec::new(),
-            &mut origins.nodes,
+            nodes,
         );
     }
-    switch(&mut base, &table, &mut origins.nodes)
-        .map_err(|both| vec![format!("{at}: its own table {both}")])?;
-    merge(
-        &mut base,
-        table,
-        &Kind::Source,
-        &mut Vec::new(),
-        &mut origins.nodes,
-    );
-    fill(&mut base, &values);
-    let mut left = Vec::new();
-    strings(&toml::Value::Table(base.clone()), &mut |text| {
-        if let Some(start) = text.find("{param.") {
-            let rest = &text[start..];
-            let end = rest.find('}').map_or(rest.len(), |i| i + 1);
-            left.push(rest[..end].to_string());
-        }
-    });
-    if let Some(unknown) = left.first() {
-        return Err(vec![format!(
-            "{at}: preset {name} declares no parameter for {unknown}"
-        )]);
+    switch(&mut base, &table, nodes).map_err(|both| vec![format!("{at}: its own table {both}")])?;
+    merge(&mut base, table, &Kind::Source, &mut Vec::new(), nodes);
+    Ok(base)
+}
+
+/// The first `{param.NAME}` no value replaced, in the order of the table.
+fn unfilled(table: &toml::Table) -> Option<String> {
+    let mut first = None;
+    for value in table.values() {
+        strings(value, &mut |text| {
+            if first.is_none()
+                && let Some(start) = text.find("{param.")
+            {
+                let rest = &text[start..];
+                let end = rest.find('}').map_or(rest.len(), |i| i + 1);
+                first = Some(rest[..end].to_string());
+            }
+        });
     }
-    Ok((base, origins))
+    first
 }
 
 /// The way a source reads its answer is one: a layer that sets `map`
