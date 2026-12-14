@@ -132,7 +132,7 @@ regex = '(?P<label>TAX)\s*(?P<value>\d+)'
 
 [[category]]
 name = "c"
-regex = '\d{9}'
+regex = '(?P<id>\d{9})'
 checksum = { weighted = [
   { weights = [], modulus = 1, remap = { 1 = 0 }, at = 9 },
   { weights = [1, 1, 1], modulus = 11, at = 2 },
@@ -141,18 +141,27 @@ checksum = { weighted = [
 [[category]]
 name = "d"
 regex = '('
+checksum = { weighted = [{ weights = [], modulus = 10, at = 1 }] }
+
+[[category]]
+name = "e"
+regex = '\d{9}'
+checksum = { weighted = [] }
 "#,
     );
+    // A wrong group name still bounds the length; steps are checked under
+    // a regex that does not compile too.
     assert_eq!(
-        found[..3],
+        found[..4],
         [
             "category 'a': a checksum needs a regex: it checks what the regex matched",
             "category 'b': regex group 'label': the only named group a category takes is 'value'",
+            "category 'c': regex group 'id': the only named group a category takes is 'value'",
             "category 'c': checksum step 1: no weights",
         ]
     );
     assert_eq!(
-        found[3..7],
+        found[4..8],
         [
             "category 'c': checksum step 1: modulus must be 2 or more",
             "category 'c': checksum step 1: remap key 1 never occurs: a sum modulo 1 is below it",
@@ -160,8 +169,14 @@ regex = '('
             "category 'c': checksum step 2: 3 weights reach the check digit at 2",
         ]
     );
-    assert!(found[7].starts_with("category 'd': regex does not compile"));
-    assert_eq!(found.len(), 8);
+    assert!(found[8].starts_with("category 'd': regex does not compile"));
+    assert_eq!(
+        found[9..],
+        [
+            "category 'd': checksum step 1: no weights",
+            "category 'e': checksum: 'weighted' has no step",
+        ]
+    );
 }
 
 #[test]
