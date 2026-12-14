@@ -164,6 +164,24 @@ struct Built {
     roots: Vec<Option<String>>,
 }
 
+/// What the passes of `build` read, by message position: the first rule
+/// that matched, the entities mentioned, whether the expansion fetch
+/// brought the message.
+struct Scan<'m> {
+    messages: &'m [&'m Message],
+    matched: Vec<Option<(usize, Groups)>>,
+    mentions: Vec<Vec<Groups>>,
+    expanded: &'m [bool],
+}
+
+/// What the passes of `build` write: rows, the events no row took, and
+/// which messages a rule or a new row classified.
+struct Bound {
+    rows: Vec<RowState>,
+    unattached: Vec<Event<Raw, ConfigText>>,
+    classified: Vec<bool>,
+}
+
 /// The report, and what the engine decided per message that the output
 /// lane needs and the report does not show: the `root` of the rule that
 /// applies to each message, by position in `run_sorted`'s input.
@@ -373,37 +391,64 @@ impl<'p> Engine<'p> {
         inputs: &[Input],
         expanded: &[bool],
     ) -> Built {
-        let matched: Vec<Option<(usize, Groups)>> = inputs
-            .iter()
-            .zip(ids)
-            .map(|(input, id)| self.first_rule(input, *id))
-            .collect();
-        let mentions: Vec<Vec<Groups>> = inputs
-            .iter()
-            .map(|i| {
-                self.entity
-                    .as_ref()
-                    .map(|e| e.mentions(i.text()))
-                    .unwrap_or_default()
+        let scan = Scan {
+            messages,
+            matched: inputs
+                .iter()
+                .zip(ids)
+                .map(|(input, id)| self.first_rule(input, *id))
+                .collect(),
+            mentions: inputs.iter().map(|input| self.mentioned(input)).collect(),
+            expanded,
+        };
+        let mut bound = Bound {
+            rows: Vec::new(),
+            unattached: Vec::new(),
+            classified: vec![false; messages.len()],
+        };
+        self.create_rows(&scan, &mut bound);
+        let deferred = self.bind_events(&scan, &mut bound);
+        self.bind_mentions(&scan, &mut bound);
+        // After the mentions, which may carry a value alone; rows are
+        // filtered after, so the filter never changes the candidates.
+        self.bind_expansions(&scan, deferred, &mut bound);
+        for row in &mut bound.rows {
+            row.messages.sort();
+            row.messages.dedup();
+        }
+        bound.rows.retain(|row| self.passes(&row.values));
+        Built {
+            rows: bound.rows,
+            unattached: bound.unattached,
+            roots: self.roots(&scan),
+        }
+    }
+
+    /// The entities a message mentions, their values plain.
+    fn mentioned(&self, input: &Input) -> Vec<Groups> {
+        self.entity
+            .as_ref()
+            .map(|e| e.mentions(input.text()))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mention| {
+                mention
                     .into_iter()
-                    .map(|mention| {
-                        mention
-                            .into_iter()
-                            .map(|(group, text)| (group, Value::plain(&text)))
-                            .collect()
-                    })
+                    .map(|(group, text)| (group, Value::plain(&text)))
                     .collect()
             })
-            .collect();
-        let mut classified = vec![false; messages.len()];
+            .collect()
+    }
 
-        let mut rows: Vec<RowState> = Vec::new();
-        for (index, message) in messages.iter().enumerate() {
-            if expanded[index] {
+    /// Rows from origin messages, or from the first mention of each entity;
+    /// a message of the expansion fetch makes none.
+    fn create_rows(&self, scan: &Scan, bound: &mut Bound) {
+        for (index, message) in scan.messages.iter().enumerate() {
+            if scan.expanded[index] {
                 continue;
             }
             let (created, stage): (Vec<&Groups>, &str) = match self.profile.row.create {
-                Create::Origin => match &matched[index] {
+                Create::Origin => match &scan.matched[index] {
                     Some((rule, groups)) if self.rules[*rule].origin => (
                         vec![groups],
                         self.profile.rules[*rule]
@@ -413,14 +458,14 @@ impl<'p> Engine<'p> {
                     ),
                     _ => (Vec::new(), &message.service),
                 },
-                Create::Mention => (mentions[index].iter().collect(), &message.service),
+                Create::Mention => (scan.mentions[index].iter().collect(), &message.service),
             };
             for values in created {
                 let known = self.profile.row.create == Create::Mention
-                    && rows.iter().any(|r| self.same(&r.values, values));
+                    && bound.rows.iter().any(|r| self.same(&r.values, values));
                 if self.complete(values) && !known {
-                    classified[index] = true;
-                    rows.push(RowState {
+                    bound.classified[index] = true;
+                    bound.rows.push(RowState {
                         values: values.clone(),
                         start: message.time,
                         origin: ExternalId::from_position(index),
@@ -433,11 +478,15 @@ impl<'p> Engine<'p> {
                 }
             }
         }
+    }
 
-        let mut unattached = Vec::new();
-        let mut by_expansion = Vec::new();
-        for (index, message) in messages.iter().enumerate() {
-            let Some((rule_index, groups)) = &matched[index] else {
+    /// The events of rules on their rows. Expand events are only collected
+    /// here, a message of the expansion fetch among them, and returned to be
+    /// bound last; any other event of that fetch is dropped.
+    fn bind_events(&self, scan: &Scan, bound: &mut Bound) -> Vec<usize> {
+        let mut deferred = Vec::new();
+        for (index, message) in scan.messages.iter().enumerate() {
+            let Some((rule_index, groups)) = &scan.matched[index] else {
                 continue;
             };
             let config = &self.profile.rules[*rule_index];
@@ -445,72 +494,119 @@ impl<'p> Engine<'p> {
                 continue;
             };
             if bind == Bind::Expand {
-                classified[index] = true;
-                by_expansion.push(index);
+                bound.classified[index] = true;
+                deferred.push(index);
                 continue;
             }
-            if expanded[index] {
+            if scan.expanded[index] {
                 continue;
             }
-            classified[index] = true;
+            bound.classified[index] = true;
             let outcome = outcome_of(outcome);
             let targets: Vec<(Target, Groups)> = match bind {
                 Bind::Expand => unreachable!("bound in the last pass"),
-                Bind::Follows => vec![(follows(&rows, message.time), groups.clone())],
+                Bind::Follows => vec![(follows(&bound.rows, message.time), groups.clone())],
                 Bind::Group => vec![(
-                    self.choose(&rows, groups, outcome, message.time),
+                    self.choose(&bound.rows, groups, outcome, message.time),
                     groups.clone(),
                 )],
-                Bind::Entity => {
-                    let mut targets = Vec::new();
-                    for mention in distinct(&mentions[index]) {
-                        let target = self.choose(&rows, mention, outcome, message.time);
-                        if let Some((row, _)) = target {
-                            self.backfill(&mut rows[row], mention);
-                        }
-                        let mut event_groups = mention.clone();
-                        event_groups.extend(groups.clone());
-                        targets.push((target, event_groups));
-                    }
-                    if targets.is_empty() {
-                        targets.push((None, groups.clone()));
-                    }
-                    targets
-                }
+                Bind::Entity => self.entity_targets(
+                    &scan.mentions[index],
+                    groups,
+                    outcome,
+                    message.time,
+                    &mut bound.rows,
+                ),
             };
             self.place(
-                &mut rows,
-                &mut unattached,
+                &mut bound.rows,
+                &mut bound.unattached,
                 index,
                 message,
                 *rule_index,
                 targets,
             );
         }
+        deferred
+    }
 
-        // A message no rule classified still belongs to the row it mentions,
-        // chosen as for a passed event: `-` in the trace means no log line.
-        for (index, message) in messages.iter().enumerate() {
-            if classified[index] || expanded[index] {
+    /// One target per distinct entity a message mentions, each chosen after
+    /// the backfill the one before made; with none, the event is
+    /// unattached.
+    fn entity_targets(
+        &self,
+        mentions: &[Groups],
+        groups: &Groups,
+        outcome: Outcome,
+        time: Timestamp,
+        rows: &mut [RowState],
+    ) -> Vec<(Target, Groups)> {
+        let mut targets = Vec::new();
+        for mention in distinct(mentions) {
+            let target = self.choose(rows, mention, outcome, time);
+            if let Some((row, _)) = target {
+                self.backfill(&mut rows[row], mention);
+            }
+            let mut event_groups = mention.clone();
+            event_groups.extend(groups.clone());
+            targets.push((target, event_groups));
+        }
+        if targets.is_empty() {
+            targets.push((None, groups.clone()));
+        }
+        targets
+    }
+
+    /// A message no rule classified still belongs to the row it mentions,
+    /// chosen as for a passed event: `-` in the trace means no log line.
+    fn bind_mentions(&self, scan: &Scan, bound: &mut Bound) {
+        for (index, message) in scan.messages.iter().enumerate() {
+            if bound.classified[index] || scan.expanded[index] {
                 continue;
             }
-            for mention in distinct(&mentions[index]) {
+            for mention in distinct(&scan.mentions[index]) {
                 if let Some((row, ambiguous)) =
-                    self.choose(&rows, mention, Outcome::Passed, message.time)
+                    self.choose(&bound.rows, mention, Outcome::Passed, message.time)
                 {
-                    rows[row].bind(ExternalId::from_position(index), !ambiguous);
+                    bound.rows[row].bind(ExternalId::from_position(index), !ambiguous);
                 }
             }
         }
+    }
 
-        // Events bound by expansion value, now that rows hold all their
-        // messages. A value several rows carry, or one a row holds only
-        // through doubtful bindings, makes the event `(ambiguous)`.
+    /// Events bound by expansion value, now that rows hold all their
+    /// messages. A value several rows carry, or one a row holds only
+    /// through doubtful bindings, makes the event `(ambiguous)`.
+    fn bind_expansions(&self, scan: &Scan, deferred: Vec<usize>, bound: &mut Bound) {
+        let carriers = self.carriers(scan, &bound.rows);
+        for index in deferred {
+            let Some((rule_index, groups)) = &scan.matched[index] else {
+                continue;
+            };
+            let target = self
+                .expansion_value(scan.messages[index])
+                .and_then(|value| carriers.get(&value))
+                .map(|rows| (rows[0].0, rows.len() > 1 || !rows[0].1));
+            let targets = vec![(target, groups.clone())];
+            self.place(
+                &mut bound.rows,
+                &mut bound.unattached,
+                index,
+                scan.messages[index],
+                *rule_index,
+                targets,
+            );
+        }
+    }
+
+    /// The rows that carry each expansion value, each with whether it holds
+    /// the value through a certain binding.
+    fn carriers(&self, scan: &Scan, rows: &[RowState]) -> BTreeMap<String, Vec<(usize, bool)>> {
         let mut carriers: BTreeMap<String, Vec<(usize, bool)>> = BTreeMap::new();
         for (row_index, row) in rows.iter().enumerate() {
             let mut values: BTreeMap<String, bool> = BTreeMap::new();
             for (id, certain) in &row.certain {
-                if let Some(value) = self.expansion_value(messages[id.position()]) {
+                if let Some(value) = self.expansion_value(scan.messages[id.position()]) {
                     *values.entry(value).or_insert(false) |= certain;
                 }
             }
@@ -521,36 +617,17 @@ impl<'p> Engine<'p> {
                     .push((row_index, certain));
             }
         }
-        for index in by_expansion {
-            let Some((rule_index, groups)) = &matched[index] else {
-                continue;
-            };
-            let target = self
-                .expansion_value(messages[index])
-                .and_then(|value| carriers.get(&value))
-                .map(|rows| (rows[0].0, rows.len() > 1 || !rows[0].1));
-            let targets = vec![(target, groups.clone())];
-            self.place(
-                &mut rows,
-                &mut unattached,
-                index,
-                messages[index],
-                *rule_index,
-                targets,
-            );
-        }
-        for row in &mut rows {
-            row.messages.sort();
-            row.messages.dedup();
-        }
-        rows.retain(|row| self.passes(&row.values));
-        // The rule that applies names a message's JSON, also when its event
-        // found no row. A message of the expansion fetch takes only an
-        // expansion rule; when its first match is another, none applies
-        // and the service's root names it.
-        let roots = matched
+        carriers
+    }
+
+    /// The rule that applies names a message's JSON, also when its event
+    /// found no row. A message of the expansion fetch takes only an
+    /// expansion rule; when its first match is another, none applies
+    /// and the service's root names it.
+    fn roots(&self, scan: &Scan) -> Vec<Option<String>> {
+        scan.matched
             .iter()
-            .zip(expanded)
+            .zip(scan.expanded)
             .map(|(matched, &expanded)| {
                 let (rule, _) = matched.as_ref()?;
                 let config = &self.profile.rules[*rule];
@@ -559,12 +636,7 @@ impl<'p> Engine<'p> {
                 }
                 config.root.clone()
             })
-            .collect();
-        Built {
-            rows,
-            unattached,
-            roots,
-        }
+            .collect()
     }
 
     /// The events of a rule's message on their targets: a row, or the
