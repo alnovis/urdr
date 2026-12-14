@@ -3,6 +3,15 @@
   <img alt="urdr" src="docs/images/banner.png">
 </picture>
 
+[![CI](https://github.com/alnovis/urdr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/alnovis/urdr/actions/workflows/ci.yml)
+[![Engines](https://github.com/alnovis/urdr/actions/workflows/engines.yml/badge.svg?branch=main)](https://github.com/alnovis/urdr/actions/workflows/engines.yml)
+[![Crates.io](https://img.shields.io/crates/v/urdr)](https://crates.io/crates/urdr)
+[![MSRV](https://img.shields.io/crates/msrv/urdr)](Cargo.toml)
+[![License](https://img.shields.io/crates/l/urdr)](#license)
+[![CodeQL](https://github.com/alnovis/urdr/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/alnovis/urdr/actions/workflows/codeql.yml)
+[![Quality Gate](https://sonarcloud.io/api/project_badges/measure?project=alnovis_urdr&metric=alert_status)](https://sonarcloud.io/project/overview?id=alnovis_urdr)
+[![Coverage](https://sonarcloud.io/api/project_badges/measure?project=alnovis_urdr&metric=coverage)](https://sonarcloud.io/project/overview?id=alnovis_urdr)
+
 urdr prepares log data for an LLM. Given one key -- an order number, a
 transaction ID, a user ID -- it collects the messages that mention it across
 services, rebuilds the path the key took through the pipeline, runs checks,
