@@ -78,6 +78,11 @@ fn unknown_presets_and_parameters_are_refused() {
         problems,
         ["source logs: unknown preset 'other'; presets: backend"]
     );
+    let text = "[source.logs]\npreset = 1\n";
+    let Err(SourceError::Invalid(problems)) = sources_with_presets(text, &presets()) else {
+        panic!("refused");
+    };
+    assert_eq!(problems, ["source logs: preset must be a name"]);
     let typo = load("base = \"https://logs.example\"\nindx = \"audit\"\n").unwrap_err();
     assert!(typo[0].contains("unknown field `indx`"), "{typo:?}");
     let broken =
