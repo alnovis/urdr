@@ -272,6 +272,48 @@ fn field_problem(field: &str) -> Option<String> {
         .then(|| format!("field '{field}' must be dotted names of letters, digits, '_' and '-'"))
 }
 
+/// One plain name, without `.`, `*` or `[]`: what names JSON in a text.
+fn plain_name(text: &str) -> bool {
+    let one = matches!(
+        Path::parse(text).as_ref().map(Path::parts),
+        Ok([Part::Key { arrays: 0, .. }])
+    );
+    one && !text.contains('.')
+}
+
+/// A path that names one value: no `*` or `[]`.
+fn literal(path: &Path) -> bool {
+    path.parts()
+        .iter()
+        .all(|p| matches!(p, Part::Key { arrays: 0, .. }))
+}
+
+/// A rule's field read by a path names one value; its regex, if any, has
+/// one capture group.
+fn field_value_problems(field: &FieldValue, here: impl Fn() -> Place, problems: &mut Vec<Problem>) {
+    let regex = match field {
+        FieldValue::Regex(text) => Some(text),
+        FieldValue::Path(path) => {
+            if !literal(&path.field) {
+                problems.push(Problem::new(
+                    here(),
+                    "a field path names one value: no '*' or '[]'",
+                ));
+            }
+            path.pattern.as_ref()
+        }
+    };
+    if let Some(text) = regex {
+        match pattern::compile(text) {
+            Ok(regex) if regex.captures_len() != 2 => {
+                problems.push(Problem::new(here(), "needs exactly one capture group"));
+            }
+            Ok(_) => {}
+            Err(e) => problems.push(Problem::new(here(), e.to_string())),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Link {
@@ -525,10 +567,28 @@ impl Profile {
         }
     }
 
+    /// Every problem of the profile, section by section in file order; the
+    /// groups `[entity]` and the rules define are checked against later.
     fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
-        let mut defined: BTreeSet<String> = BTreeSet::from([KEY.to_string()]);
+        self.json_root_problems(&mut problems);
+        self.key_problems(&mut problems);
+        self.search_problems(&mut problems);
+        self.expand_problems(&mut problems);
+        let defined = self.group_problems(&mut problems);
+        self.silent(&defined, &mut problems);
+        self.output_group_problems(&defined, &mut problems);
+        self.filter_problems(&defined, &mut problems);
+        self.stage_problems(&mut problems);
+        self.service_value_problems(&mut problems);
+        self.fold_problems(&mut problems);
+        self.card_problems(&mut problems);
+        self.text_problems(&mut problems);
+        problems
+    }
 
+    /// One root per service, each one plain name.
+    fn json_root_problems(&self, problems: &mut Vec<Problem>) {
         let mut rooted = BTreeSet::new();
         for (i, json_root) in self.json_roots.iter().enumerate() {
             let at = format!("json_root {}", i + 1);
@@ -542,11 +602,7 @@ impl Profile {
                     format!("service '{}' has a root already", json_root.service),
                 ));
             }
-            let plain = matches!(
-                Path::parse(&json_root.root).as_ref().map(Path::parts),
-                Ok([Part::Key { arrays: 0, .. }])
-            );
-            if !plain || json_root.root.contains('.') {
+            if !plain_name(&json_root.root) {
                 problems.push(Problem::new(
                     here("root"),
                     format!(
@@ -556,7 +612,10 @@ impl Profile {
                 ));
             }
         }
+    }
 
+    /// The key compiles and the example matches it.
+    fn key_problems(&self, problems: &mut Vec<Problem>) {
         match pattern::compile(&self.key) {
             Ok(key) if !key.is_match(&self.example) => problems.push(Problem::new(
                 Place::new("example", keys(&["example"])),
@@ -568,6 +627,10 @@ impl Profile {
                 e.to_string(),
             )),
         }
+    }
+
+    /// Field terms of the search and of row filters use their placeholder.
+    fn search_problems(&self, problems: &mut Vec<Problem>) {
         for (i, search) in self.search.iter().enumerate() {
             if let Search::Field { field, equals } = search {
                 let at = format!("search {}", i + 1);
@@ -602,6 +665,10 @@ impl Profile {
                 }
             }
         }
+    }
+
+    /// The expansion field, its pattern and how many values it takes.
+    fn expand_problems(&self, problems: &mut Vec<Problem>) {
         if let Some(expand) = &self.expand {
             if let Some(problem) = field_problem(&expand.field) {
                 problems.push(Problem::new(
@@ -625,6 +692,12 @@ impl Profile {
                 ));
             }
         }
+    }
+
+    /// `[entity]` and the rules; returns the groups they define, the key
+    /// among them.
+    fn group_problems(&self, problems: &mut Vec<Problem>) -> BTreeSet<String> {
+        let mut defined: BTreeSet<String> = BTreeSet::from([KEY.to_string()]);
         if let Some(entity) = &self.entity {
             let pattern = entity
                 .pattern
@@ -633,7 +706,7 @@ impl Profile {
                 &pattern,
                 Place::new("entity.pattern", keys(&["entity", "pattern"])),
                 &mut defined,
-                &mut problems,
+                problems,
             );
             if let Some(boundary) = &entity.boundary
                 && let Err(e) = pattern::compile(boundary)
@@ -645,106 +718,111 @@ impl Profile {
             }
         }
         for (i, rule) in self.rules.iter().enumerate() {
-            let at = format!("rule {}", i + 1);
-            let here = |label: String, names: &[&str]| Place::new(label, item(&["rule"], i, names));
-            if rule.bind == Some(Bind::Expand) && self.expand.is_none() {
+            self.rule_problems(i, rule, &mut defined, problems);
+        }
+        defined
+    }
+
+    /// One rule: bind, match, fields, root, each, in that order.
+    fn rule_problems(
+        &self,
+        i: usize,
+        rule: &Rule,
+        defined: &mut BTreeSet<String>,
+        problems: &mut Vec<Problem>,
+    ) {
+        let at = format!("rule {}", i + 1);
+        let here = |label: String, names: &[&str]| Place::new(label, item(&["rule"], i, names));
+        if rule.bind == Some(Bind::Expand) && self.expand.is_none() {
+            problems.push(Problem::new(
+                here(at.clone(), &["bind"]),
+                "bind = \"expand\" needs expand in the profile",
+            ));
+        }
+        names_of(
+            &rule.pattern,
+            here(format!("{at} match"), &["match"]),
+            defined,
+            problems,
+        );
+        for (name, field) in &rule.fields {
+            let field_at = || here(format!("{at} fields.{name}"), &["fields", name.as_str()]);
+            field_value_problems(field, field_at, problems);
+            // Defined even when the field is wrong, so later checks do not
+            // report it again as missing.
+            defined.insert(name.clone());
+        }
+        if let Some(root) = &rule.root {
+            self.rule_root_problems(
+                root,
+                rule,
+                || here(format!("{at} root"), &["root"]),
+                problems,
+            );
+        }
+        if let Some(each) = &rule.each {
+            let in_match = pattern::compile(&rule.pattern)
+                .map(|r| r.capture_names().flatten().any(|n| n == each.group))
+                .unwrap_or(true);
+            if !in_match {
+                // The message names its place itself, without a colon.
                 problems.push(Problem::new(
-                    here(at.clone(), &["bind"]),
-                    "bind = \"expand\" needs expand in the profile",
+                    Place {
+                        label: None,
+                        path: item(&["rule"], i, &["each", "group"]),
+                    },
+                    format!(
+                        "{at} each.group '{}' is not a group of its match",
+                        each.group
+                    ),
                 ));
             }
             names_of(
-                &rule.pattern,
-                here(format!("{at} match"), &["match"]),
-                &mut defined,
-                &mut problems,
+                &each.pattern,
+                here(format!("{at} each.match"), &["each", "match"]),
+                defined,
+                problems,
             );
-            for (name, field) in &rule.fields {
-                let field_at = || here(format!("{at} fields.{name}"), &["fields", name.as_str()]);
-                let regex = match field {
-                    FieldValue::Regex(text) => Some(text),
-                    FieldValue::Path(path) => {
-                        let plain = path
-                            .field
-                            .parts()
-                            .iter()
-                            .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
-                        if !plain {
-                            problems.push(Problem::new(
-                                field_at(),
-                                "a field path names one value: no '*' or '[]'",
-                            ));
-                        }
-                        path.pattern.as_ref()
-                    }
-                };
-                if let Some(text) = regex {
-                    match pattern::compile(text) {
-                        Ok(regex) if regex.captures_len() != 2 => problems
-                            .push(Problem::new(field_at(), "needs exactly one capture group")),
-                        Ok(_) => {}
-                        Err(e) => problems.push(Problem::new(field_at(), e.to_string())),
-                    }
-                }
-                defined.insert(name.clone());
-            }
-            if let Some(root) = &rule.root {
-                let plain = matches!(
-                    Path::parse(root).as_ref().map(Path::parts),
-                    Ok([Part::Key { arrays: 0, .. }])
-                );
-                if !plain || root.contains('.') {
-                    problems.push(Problem::new(
-                        here(format!("{at} root"), &["root"]),
-                        format!("'{root}' must be one plain name, without '.', '*' or '[]'"),
-                    ));
-                }
-                // One message's JSON has one name: the rule reads under its
-                // root, the card and service values under the service's. A
-                // rule without a service may match a message of any.
-                for json_root in &self.json_roots {
-                    let applies = rule
-                        .service
-                        .as_deref()
-                        .is_none_or(|service| service == json_root.service);
-                    if applies && json_root.root != *root {
-                        problems.push(Problem::new(
-                            here(format!("{at} root"), &["root"]),
-                            format!(
-                                "'{root}' differs from root '{}' of service '{}' in [[json_root]]; JSON in the text of one message has one name",
-                                json_root.root, json_root.service
-                            ),
-                        ));
-                    }
-                }
-            }
-            if let Some(each) = &rule.each {
-                let in_match = pattern::compile(&rule.pattern)
-                    .map(|r| r.capture_names().flatten().any(|n| n == each.group))
-                    .unwrap_or(true);
-                if !in_match {
-                    // The message names its place itself, without a colon.
-                    problems.push(Problem::new(
-                        Place {
-                            label: None,
-                            path: item(&["rule"], i, &["each", "group"]),
-                        },
-                        format!(
-                            "{at} each.group '{}' is not a group of its match",
-                            each.group
-                        ),
-                    ));
-                }
-                names_of(
-                    &each.pattern,
-                    here(format!("{at} each.match"), &["each", "match"]),
-                    &mut defined,
-                    &mut problems,
-                );
+        }
+    }
+
+    /// A rule's root is one plain name and the one `[[json_root]]` gives the
+    /// services it may match.
+    fn rule_root_problems(
+        &self,
+        root: &str,
+        rule: &Rule,
+        here: impl Fn() -> Place,
+        problems: &mut Vec<Problem>,
+    ) {
+        if !plain_name(root) {
+            problems.push(Problem::new(
+                here(),
+                format!("'{root}' must be one plain name, without '.', '*' or '[]'"),
+            ));
+        }
+        // One message's JSON has one name: the rule reads under its
+        // root, the card and service values under the service's. A
+        // rule without a service may match a message of any.
+        for json_root in &self.json_roots {
+            let applies = rule
+                .service
+                .as_deref()
+                .is_none_or(|service| service == json_root.service);
+            if applies && json_root.root != root {
+                problems.push(Problem::new(
+                    here(),
+                    format!(
+                        "'{root}' differs from root '{}' of service '{}' in [[json_root]]; JSON in the text of one message has one name",
+                        json_root.root, json_root.service
+                    ),
+                ));
             }
         }
-        self.silent(&defined, &mut problems);
+    }
 
+    /// Groups that reach output are defined and typed.
+    fn output_group_problems(&self, defined: &BTreeSet<String>, problems: &mut Vec<Problem>) {
         for (place, group) in self.groups_in_output() {
             if group == KEY {
                 continue;
@@ -764,7 +842,10 @@ impl Profile {
                 ));
             }
         }
+    }
 
+    /// Row filters name defined number groups; filter_search only those.
+    fn filter_problems(&self, defined: &BTreeSet<String>, problems: &mut Vec<Problem>) {
         // A filter value comes from the caller and may go into a query: only
         // numbers are taken until a filter has its own regex.
         for (k, group) in self.row.filters.iter().enumerate() {
@@ -795,7 +876,10 @@ impl Profile {
                 ));
             }
         }
+    }
 
+    /// Stages in `stages` and in checks are the stage or service of a rule.
+    fn stage_problems(&self, problems: &mut Vec<Problem>) {
         let known: BTreeSet<&str> = self
             .rules
             .iter()
@@ -826,6 +910,10 @@ impl Profile {
                 ));
             }
         }
+    }
+
+    /// Service values name one value output prints by name.
+    fn service_value_problems(&self, problems: &mut Vec<Problem>) {
         // Values come from what output shows, and a key a `*` takes comes
         // out as a token: a path must be one that output prints by name.
         for (k, text) in self.service_values.iter().enumerate() {
@@ -837,11 +925,7 @@ impl Profile {
                     continue;
                 }
             };
-            let literal = path
-                .parts()
-                .iter()
-                .all(|p| matches!(p, Part::Key { arrays: 0, .. }));
-            if !literal {
+            if !literal(&path) {
                 problems.push(Problem::new(
                     here(),
                     format!("'{path}' names one value: no '*' or '[]'"),
@@ -861,8 +945,11 @@ impl Profile {
                 ));
             }
         }
-        self.fold_problems(&mut problems);
-        self.card_problems(&mut problems);
+    }
+
+    /// How the key is shown, text keys, strings printed as written and the
+    /// description.
+    fn text_problems(&self, problems: &mut Vec<Problem>) {
         // A sensitive key is shown as its own token already.
         if self.key_shown == KeyShown::Scanned && self.key_category.is_some() {
             problems.push(Problem::new(
@@ -894,7 +981,6 @@ impl Profile {
                 format!("one line of at most {MAX_DESCRIPTION} characters"),
             ));
         }
-        problems
     }
 
     /// Each fold selects one value once, by a path output prints by name,
@@ -1423,6 +1509,60 @@ mod tests {
         assert!(
             found.iter().any(|p| p.starts_with("rule 2 match:")),
             "{found:?}"
+        );
+    }
+
+    #[test]
+    fn problems_of_several_sections_come_in_section_order_with_their_places() {
+        use crate::place::{Step, key};
+
+        let text = store_profile()
+            .replacen("example = \"1042\"", "example = \"10a2\"", 1)
+            .replacen(
+                "layout = ",
+                "expand = { field = \"trace_id\", match = '(\\w+)', max_values = 0 }\nlayout = ",
+                1,
+            )
+            .replacen(r#"'(?m)^total: "?(\d+)'"#, r#"'(?m)^total: "?\d+'"#, 1)
+            .replacen("filters = [\"till\"]", "filters = [\"till\", \"kind\"]", 1)
+            + "\n[[json_root]]\nservice = \"\"\nroot = \"a.b\"\n";
+        let Err(ProfileError::Invalid(found)) = Profile::from_toml(&text) else {
+            panic!("problems expected");
+        };
+        let found: Vec<(String, Vec<Step>)> = found
+            .iter()
+            .map(|p| (p.to_string(), p.at.path.clone()))
+            .collect();
+        let path = |steps: &[Step]| steps.to_vec();
+        assert_eq!(
+            found,
+            [
+                (
+                    "json_root 1: service is empty".to_string(),
+                    path(&[key("json_root"), Step::Index(0), key("service")])
+                ),
+                (
+                    "json_root 1: root 'a.b' must be one plain name, without '.', '*' or '[]'"
+                        .to_string(),
+                    path(&[key("json_root"), Step::Index(0), key("root")])
+                ),
+                (
+                    "example: '10a2' does not match key '^\\d{1,20}$'".to_string(),
+                    path(&[key("example")])
+                ),
+                (
+                    "expand max_values: 0 is not between 1 and 1000".to_string(),
+                    path(&[key("expand"), key("max_values")])
+                ),
+                (
+                    "rule 1 fields.total: needs exactly one capture group".to_string(),
+                    path(&[key("rule"), Step::Index(0), key("fields"), key("total")])
+                ),
+                (
+                    "row.filters: group 'kind' needs type int or decimal in [types]".to_string(),
+                    path(&[key("row"), key("filters"), Step::Index(1)])
+                ),
+            ]
         );
     }
 
