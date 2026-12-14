@@ -409,67 +409,82 @@ impl Category {
 
     fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        let longest = match &self.regex {
-            None => {
-                if self.checksum.is_some() {
-                    problems
-                        .push("a checksum needs a regex: it checks what the regex matched".into());
-                }
+        let longest = self.regex_problems(&mut problems);
+        self.checksum_problems(longest, &mut problems);
+        problems
+    }
+
+    /// The regex compiles and names no group but `value`. Returns the most
+    /// characters it matches, when bounded; a wrong group name still has a
+    /// length.
+    fn regex_problems(&self, problems: &mut Vec<String>) -> Option<usize> {
+        let Some(regex) = &self.regex else {
+            if self.checksum.is_some() {
+                problems.push("a checksum needs a regex: it checks what the regex matched".into());
+            }
+            return None;
+        };
+        match pattern::compile(regex) {
+            Err(e) => {
+                problems.push(format!("regex does not compile: {e}"));
                 None
             }
-            Some(regex) => match pattern::compile(regex) {
-                Err(e) => {
-                    problems.push(format!("regex does not compile: {e}"));
-                    None
-                }
-                Ok(compiled) => {
-                    for name in compiled.capture_names().flatten() {
-                        if name != "value" {
-                            problems.push(format!(
-                                "regex group '{name}': the only named group a category takes is 'value'"
-                            ));
-                        }
+            Ok(compiled) => {
+                for name in compiled.capture_names().flatten() {
+                    if name != "value" {
+                        problems.push(format!(
+                            "regex group '{name}': the only named group a category takes is 'value'"
+                        ));
                     }
-                    longest_match(regex)
                 }
-            },
-        };
+                longest_match(regex)
+            }
+        }
+    }
+
+    /// The steps of a weighted checksum, in order, whatever the regex was.
+    fn checksum_problems(&self, longest: Option<usize>, problems: &mut Vec<String>) {
         if let Some(Checksum::Weighted { weighted }) = &self.checksum {
             if weighted.is_empty() {
                 problems.push("checksum: 'weighted' has no step".into());
             }
             for (i, step) in weighted.iter().enumerate() {
-                let at = format!("checksum step {}", i + 1);
-                if step.weights.is_empty() {
-                    problems.push(format!("{at}: no weights"));
-                }
-                if step.modulus < 2 {
-                    problems.push(format!("{at}: modulus must be 2 or more"));
-                }
-                if let Some(key) = step.remap.keys().find(|&&k| k >= step.modulus) {
-                    problems.push(format!(
-                        "{at}: remap key {key} never occurs: a sum modulo {} is below it",
-                        step.modulus
-                    ));
-                }
-                if step.weights.len() > step.at {
-                    problems.push(format!(
-                        "{at}: {} weights reach the check digit at {}",
-                        step.weights.len(),
-                        step.at
-                    ));
-                }
-                if let Some(longest) = longest
-                    && step.at + step.width() > longest
-                {
-                    problems.push(format!(
-                        "{at}: the check number ends at digit {}, but the regex matches at most {longest} characters",
-                        step.at + step.width()
-                    ));
-                }
+                step_problems(i, step, longest, problems);
             }
         }
-        problems
+    }
+}
+
+/// One step of a weighted checksum: its weights, modulus and remap, and
+/// where its check number lies against the regex's longest match.
+fn step_problems(i: usize, step: &Step, longest: Option<usize>, problems: &mut Vec<String>) {
+    let at = format!("checksum step {}", i + 1);
+    if step.weights.is_empty() {
+        problems.push(format!("{at}: no weights"));
+    }
+    if step.modulus < 2 {
+        problems.push(format!("{at}: modulus must be 2 or more"));
+    }
+    if let Some(key) = step.remap.keys().find(|&&k| k >= step.modulus) {
+        problems.push(format!(
+            "{at}: remap key {key} never occurs: a sum modulo {} is below it",
+            step.modulus
+        ));
+    }
+    if step.weights.len() > step.at {
+        problems.push(format!(
+            "{at}: {} weights reach the check digit at {}",
+            step.weights.len(),
+            step.at
+        ));
+    }
+    if let Some(longest) = longest
+        && step.at + step.width() > longest
+    {
+        problems.push(format!(
+            "{at}: the check number ends at digit {}, but the regex matches at most {longest} characters",
+            step.at + step.width()
+        ));
     }
 }
 
