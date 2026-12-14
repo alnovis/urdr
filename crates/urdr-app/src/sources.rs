@@ -14,7 +14,7 @@ use urdr_config::http::{
     TlsVerify, Transport, private,
 };
 use urdr_config::source::{
-    FileFormat, FileSource as FileConfig, Origin, Source as SourceConfig, Span,
+    FileFormat, FileSource as FileConfig, Origin, Origins, Source as SourceConfig, Span,
 };
 use urdr_config::text::ConfigText;
 use urdr_model::id::Scope;
@@ -153,247 +153,324 @@ pub fn show(catalog: &Catalog, name: &str) -> Result<String, AppError> {
                 known: catalog.sources.keys().cloned().collect(),
             })?;
     let origins = catalog.origins.get(name).cloned().unwrap_or_default();
-    // A top-level setting, and a node by its path of keys.
-    let at = |key: &str| origin(&origins.of(&[key]));
-    let under = |path: &[&str]| origin(&origins.of(path));
+    let shown = Shown(&origins);
     let mut lines = Lines::default();
     let defined = origin(&Origin::Source(origins.file.clone()));
     match source {
-        SourceConfig::Http(config) => {
-            let on = origins
-                .base
-                .as_ref()
-                .map_or(String::new(), |base| format!(" on {base}"));
-            lines.line(format!(
-                "{name}: http{}{on}, defined in {defined}",
-                preset(config.preset.as_ref())
-            ));
-            lines.line(format!(
-                "  connection {} ({})",
-                connection(&config.url),
-                at("url")
-            ));
-            lines.line(format!(
-                "  transport {} ({}), tls_verify {} ({}), ca {} ({}), pins {} ({})",
-                match config.transport {
-                    Transport::Public => "public",
-                    Transport::PrivateNetwork => "private-network",
-                },
-                at("transport"),
-                match config.tls_verify {
-                    TlsVerify::Full => "full",
-                    TlsVerify::PinOnly => "pin-only",
-                    TlsVerify::None => "none",
-                },
-                at("tls_verify"),
-                if config.ca.is_some() { "set" } else { "none" },
-                at("ca"),
-                config.pins.len(),
-                at("pins")
-            ));
-            match &config.auth {
-                None => lines.line(format!("  auth none ({})", at("auth"))),
-                Some(auth) => {
-                    let names: Vec<String> = taken(&config.secret_prefix(name), Some(auth))
-                        .into_iter()
-                        .map(|(_, variable)| variable.to_string())
-                        .collect();
-                    let set = config.credentials.as_ref().map_or(String::new(), |set| {
-                        format!(", credentials {set} ({})", at("credentials"))
-                    });
-                    lines.line(format!(
-                        "  auth {} ({}){set}: secrets {}",
-                        auth_kind(auth),
-                        at("auth"),
-                        names.join(", ")
-                    ));
-                }
-            }
-            let method = match config.request.method {
-                Method::Get => "GET",
-                Method::Post => "POST",
-            };
-            lines.line(format!(
-                "  request {method} ({}), path set ({})",
-                under(&["request", "method"]),
-                under(&["request", "path"])
-            ));
-            let keys = |table: &[&str]| {
-                let found: Vec<String> = origins
-                    .keys_under(table)
-                    .into_iter()
-                    .map(|(key, from)| format!("{key} ({})", origin(&from)))
-                    .collect();
-                if found.is_empty() {
-                    "none".to_string()
-                } else {
-                    found.join(", ")
-                }
-            };
-            lines.line(format!("    params: {}", keys(&["request", "params"])));
-            lines.line(format!("    headers: {}", keys(&["request", "headers"])));
-            let body = match config.request.body_kind() {
-                "none" => "none".to_string(),
-                "object" => format!("object: {}", keys(&["request", "body"])),
-                kind => format!("{kind} ({})", under(&["request", "body"])),
-            };
-            lines.line(format!("    body: {body}"));
-            // The field only: its value may name a tenant.
-            if let Some(filter) = &config.filter {
-                lines.line(format!(
-                    "  filter field {} ({})",
-                    filter.field,
-                    at("filter")
-                ));
-            }
-            for (logical, field) in &config.fields {
-                let search = match &field.search {
-                    None => "none".to_string(),
-                    Some(FieldSearch::Field(backend)) => format!("field {backend}"),
-                    Some(FieldSearch::Text) => "text".to_string(),
-                    Some(FieldSearch::Entry { field, entry }) => {
-                        format!("field {field} entry {entry}")
-                    }
-                    Some(FieldSearch::Json(path)) => format!("json {path}"),
-                };
-                lines.line(format!(
-                    "  field {logical}: read {} ({}), search {search} ({})",
-                    field.read,
-                    under(&["fields", logical, "read"]),
-                    under(&["fields", logical, "search"])
-                ));
-            }
-            lines.line(format!(
-                "  query {} ({}), time_format {} ({}), time_unit {} ({}), tz {} ({})",
-                language(config.query),
-                at("query"),
-                match config.time_format {
-                    TimeFormat::Rfc3339 => "rfc3339",
-                    TimeFormat::EpochS => "epoch_s",
-                    TimeFormat::EpochMs => "epoch_ms",
-                    TimeFormat::EpochNs => "epoch_ns",
-                },
-                at("time_format"),
-                config.time_unit.map_or("none", time_unit),
-                at("time_unit"),
-                config.tz,
-                at("tz")
-            ));
-            let mut jq = vec![match &config.map {
-                Some(_) => format!("map ({})", at("map")),
-                None => format!("records ({})", at("records")),
-            }];
-            jq.extend(
-                config
-                    .total
-                    .as_ref()
-                    .map(|_| format!("total ({})", at("total"))),
-            );
-            jq.extend(
-                config
-                    .errors
-                    .as_ref()
-                    .map(|_| format!("errors ({})", at("errors"))),
-            );
-            lines.line(format!("  jq: {}", jq.join(", ")));
-            // Field names are config; the prefix is a value, said as set.
-            if let Some(mapping) = &config.mapping {
-                let part = |key: &str, names: &[String]| {
-                    let names = if names.is_empty() {
-                        "none".to_string()
-                    } else {
-                        names.join(" ")
-                    };
-                    format!("{key} {names} ({})", under(&["mapping", key]))
-                };
-                let mut parts = vec![
-                    part("time", std::slice::from_ref(&mapping.time)),
-                    part("service", &mapping.service),
-                    part("level", &mapping.level),
-                    part("text", &mapping.text),
-                    part("drop", &mapping.drop),
-                    part("drop_prefixes", &mapping.drop_prefixes),
-                ];
-                if mapping.strip_service_prefix.is_some() {
-                    parts.push(format!(
-                        "strip_service_prefix set ({})",
-                        under(&["mapping", "strip_service_prefix"])
-                    ));
-                }
-                lines.line(format!("  mapping: {}", parts.join(", ")));
-            }
-            let paging = match &config.paging {
-                None => "none",
-                Some(Paging::Offset) => "offset",
-                Some(Paging::Cursor { .. }) => "cursor",
-                Some(Paging::Time) => "time",
-            };
-            lines.line(format!(
-                "  paging {paging} ({}), page_size {} ({})",
-                at("paging"),
-                config.page_size.map_or("none".into(), |n| n.to_string()),
-                at("page_size")
-            ));
-            let requests = match origins.of(&["max_requests"]) {
-                Origin::Default => "derived from page_size".to_string(),
-                other => origin(&other),
-            };
-            lines.line(format!(
-                "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({}), \
-                 timeout {} ({}), max_fetch_time {} ({}), max_requests {} ({requests}), \
-                 max_page_bytes {} ({})",
-                config.max_messages,
-                at("max_messages"),
-                config.max_window.map_or("none".into(), |s| length(s.0)),
-                at("max_window"),
-                config.retention.map_or("none".into(), |s| length(s.0)),
-                at("retention"),
-                length(config.timeout.0),
-                at("timeout"),
-                length(config.max_fetch_time.0),
-                at("max_fetch_time"),
-                config.max_requests(),
-                bytes(config.max_page_bytes),
-                at("max_page_bytes")
-            ));
-            let parameters: Vec<String> = origins
-                .parameters()
-                .into_iter()
-                .map(|(name, from)| format!("{name} ({})", origin(&from)))
-                .collect();
-            if !parameters.is_empty() {
-                lines.line(format!("  parameters: {}", parameters.join(", ")));
-            }
+        SourceConfig::Http(config) => show_http(name, config, &shown, &defined, &mut lines),
+        SourceConfig::File(config) => show_file(name, config, &shown, &defined, &mut lines),
+    }
+    Ok(lines.text)
+}
+
+/// Where the settings of one source come from, as `show` prints it.
+struct Shown<'a>(&'a Origins);
+
+impl Shown<'_> {
+    /// A top-level setting.
+    fn at(&self, key: &str) -> String {
+        origin(&self.0.of(&[key]))
+    }
+
+    /// A node by its path of keys.
+    fn under(&self, path: &[&str]) -> String {
+        origin(&self.0.of(path))
+    }
+
+    /// The keys of a table, each with where it comes from, or none.
+    fn keys(&self, table: &[&str]) -> String {
+        let found: Vec<String> = self
+            .0
+            .keys_under(table)
+            .into_iter()
+            .map(|(key, from)| format!("{key} ({})", origin(&from)))
+            .collect();
+        if found.is_empty() {
+            "none".to_string()
+        } else {
+            found.join(", ")
         }
-        SourceConfig::File(config) => {
+    }
+}
+
+fn show_http(
+    name: &ConfigText,
+    config: &HttpSource,
+    shown: &Shown,
+    defined: &str,
+    lines: &mut Lines,
+) {
+    let on = shown
+        .0
+        .base
+        .as_ref()
+        .map_or(String::new(), |base| format!(" on {base}"));
+    lines.line(format!(
+        "{name}: http{}{on}, defined in {defined}",
+        preset(config.preset.as_ref())
+    ));
+    http_connection(name, config, shown, lines);
+    http_request(config, shown, lines);
+    http_reading(config, shown, lines);
+    http_limits(config, shown, lines);
+}
+
+/// Where the source is reached, how its certificate is checked, its auth.
+fn http_connection(name: &ConfigText, config: &HttpSource, shown: &Shown, lines: &mut Lines) {
+    lines.line(format!(
+        "  connection {} ({})",
+        connection(&config.url),
+        shown.at("url")
+    ));
+    lines.line(format!(
+        "  transport {} ({}), tls_verify {} ({}), ca {} ({}), pins {} ({})",
+        transport(config.transport),
+        shown.at("transport"),
+        tls_verify(config.tls_verify),
+        shown.at("tls_verify"),
+        if config.ca.is_some() { "set" } else { "none" },
+        shown.at("ca"),
+        config.pins.len(),
+        shown.at("pins")
+    ));
+    match &config.auth {
+        None => lines.line(format!("  auth none ({})", shown.at("auth"))),
+        Some(auth) => {
+            let names: Vec<String> = taken(&config.secret_prefix(name), Some(auth))
+                .into_iter()
+                .map(|(_, variable)| variable.to_string())
+                .collect();
+            let set = config.credentials.as_ref().map_or(String::new(), |set| {
+                format!(", credentials {set} ({})", shown.at("credentials"))
+            });
             lines.line(format!(
-                "{name}: file{}, defined in {defined}",
-                preset(config.preset.as_ref())
-            ));
-            lines.line(format!(
-                "  path {} ({}), format {} ({}), tz {} ({})",
-                config.path.display(),
-                at("path"),
-                match config.format {
-                    FileFormat::Jsonl => "jsonl",
-                    FileFormat::Lines => "lines",
-                },
-                at("format"),
-                config.tz,
-                at("tz")
-            ));
-            lines.line(format!(
-                "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({})",
-                config.max_messages,
-                at("max_messages"),
-                config.max_window.map_or("none".into(), |s| length(s.0)),
-                at("max_window"),
-                config.retention.map_or("none".into(), |s| length(s.0)),
-                at("retention")
+                "  auth {} ({}){set}: secrets {}",
+                auth_kind(auth),
+                shown.at("auth"),
+                names.join(", ")
             ));
         }
     }
-    Ok(lines.text)
+}
+
+/// The request by method and the names of its parts, and the filter.
+fn http_request(config: &HttpSource, shown: &Shown, lines: &mut Lines) {
+    let method = match config.request.method {
+        Method::Get => "GET",
+        Method::Post => "POST",
+    };
+    lines.line(format!(
+        "  request {method} ({}), path set ({})",
+        shown.under(&["request", "method"]),
+        shown.under(&["request", "path"])
+    ));
+    lines.line(format!(
+        "    params: {}",
+        shown.keys(&["request", "params"])
+    ));
+    lines.line(format!(
+        "    headers: {}",
+        shown.keys(&["request", "headers"])
+    ));
+    let body = match config.request.body_kind() {
+        "none" => "none".to_string(),
+        "object" => format!("object: {}", shown.keys(&["request", "body"])),
+        kind => format!("{kind} ({})", shown.under(&["request", "body"])),
+    };
+    lines.line(format!("    body: {body}"));
+    // The field only: its value may name a tenant.
+    if let Some(filter) = &config.filter {
+        lines.line(format!(
+            "  filter field {} ({})",
+            filter.field,
+            shown.at("filter")
+        ));
+    }
+}
+
+/// How the answer is read: logical fields, the query language and times,
+/// the jq programs and the mapping.
+fn http_reading(config: &HttpSource, shown: &Shown, lines: &mut Lines) {
+    for (logical, field) in &config.fields {
+        lines.line(format!(
+            "  field {logical}: read {} ({}), search {} ({})",
+            field.read,
+            shown.under(&["fields", logical, "read"]),
+            search(field.search.as_ref()),
+            shown.under(&["fields", logical, "search"])
+        ));
+    }
+    lines.line(format!(
+        "  query {} ({}), time_format {} ({}), time_unit {} ({}), tz {} ({})",
+        language(config.query),
+        shown.at("query"),
+        time_format(config.time_format),
+        shown.at("time_format"),
+        config.time_unit.map_or("none", time_unit),
+        shown.at("time_unit"),
+        config.tz,
+        shown.at("tz")
+    ));
+    let mut jq = vec![match &config.map {
+        Some(_) => format!("map ({})", shown.at("map")),
+        None => format!("records ({})", shown.at("records")),
+    }];
+    jq.extend(
+        config
+            .total
+            .as_ref()
+            .map(|_| format!("total ({})", shown.at("total"))),
+    );
+    jq.extend(
+        config
+            .errors
+            .as_ref()
+            .map(|_| format!("errors ({})", shown.at("errors"))),
+    );
+    lines.line(format!("  jq: {}", jq.join(", ")));
+    // Field names are config; the prefix is a value, said as set.
+    if let Some(mapping) = &config.mapping {
+        let part = |key: &str, names: &[String]| {
+            let names = if names.is_empty() {
+                "none".to_string()
+            } else {
+                names.join(" ")
+            };
+            format!("{key} {names} ({})", shown.under(&["mapping", key]))
+        };
+        let mut parts = vec![
+            part("time", std::slice::from_ref(&mapping.time)),
+            part("service", &mapping.service),
+            part("level", &mapping.level),
+            part("text", &mapping.text),
+            part("drop", &mapping.drop),
+            part("drop_prefixes", &mapping.drop_prefixes),
+        ];
+        if mapping.strip_service_prefix.is_some() {
+            parts.push(format!(
+                "strip_service_prefix set ({})",
+                shown.under(&["mapping", "strip_service_prefix"])
+            ));
+        }
+        lines.line(format!("  mapping: {}", parts.join(", ")));
+    }
+}
+
+/// Paging, the limits of a fetch and the preset's parameters.
+fn http_limits(config: &HttpSource, shown: &Shown, lines: &mut Lines) {
+    let paging = match &config.paging {
+        None => "none",
+        Some(Paging::Offset) => "offset",
+        Some(Paging::Cursor { .. }) => "cursor",
+        Some(Paging::Time) => "time",
+    };
+    lines.line(format!(
+        "  paging {paging} ({}), page_size {} ({})",
+        shown.at("paging"),
+        config.page_size.map_or("none".into(), |n| n.to_string()),
+        shown.at("page_size")
+    ));
+    // Computed when not set, so it says so instead of "default".
+    let requests = match shown.0.of(&["max_requests"]) {
+        Origin::Default => "derived from page_size".to_string(),
+        other => origin(&other),
+    };
+    lines.line(format!(
+        "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({}), \
+         timeout {} ({}), max_fetch_time {} ({}), max_requests {} ({requests}), \
+         max_page_bytes {} ({})",
+        config.max_messages,
+        shown.at("max_messages"),
+        config.max_window.map_or("none".into(), |s| length(s.0)),
+        shown.at("max_window"),
+        config.retention.map_or("none".into(), |s| length(s.0)),
+        shown.at("retention"),
+        length(config.timeout.0),
+        shown.at("timeout"),
+        length(config.max_fetch_time.0),
+        shown.at("max_fetch_time"),
+        config.max_requests(),
+        bytes(config.max_page_bytes),
+        shown.at("max_page_bytes")
+    ));
+    let parameters: Vec<String> = shown
+        .0
+        .parameters()
+        .into_iter()
+        .map(|(name, from)| format!("{name} ({})", origin(&from)))
+        .collect();
+    if !parameters.is_empty() {
+        lines.line(format!("  parameters: {}", parameters.join(", ")));
+    }
+}
+
+fn show_file(
+    name: &ConfigText,
+    config: &FileConfig,
+    shown: &Shown,
+    defined: &str,
+    lines: &mut Lines,
+) {
+    lines.line(format!(
+        "{name}: file{}, defined in {defined}",
+        preset(config.preset.as_ref())
+    ));
+    lines.line(format!(
+        "  path {} ({}), format {} ({}), tz {} ({})",
+        config.path.display(),
+        shown.at("path"),
+        match config.format {
+            FileFormat::Jsonl => "jsonl",
+            FileFormat::Lines => "lines",
+        },
+        shown.at("format"),
+        config.tz,
+        shown.at("tz")
+    ));
+    lines.line(format!(
+        "  limits: max_messages {} ({}), max_window {} ({}), retention {} ({})",
+        config.max_messages,
+        shown.at("max_messages"),
+        config.max_window.map_or("none".into(), |s| length(s.0)),
+        shown.at("max_window"),
+        config.retention.map_or("none".into(), |s| length(s.0)),
+        shown.at("retention")
+    ));
+}
+
+fn transport(transport: Transport) -> &'static str {
+    match transport {
+        Transport::Public => "public",
+        Transport::PrivateNetwork => "private-network",
+    }
+}
+
+fn tls_verify(verify: TlsVerify) -> &'static str {
+    match verify {
+        TlsVerify::Full => "full",
+        TlsVerify::PinOnly => "pin-only",
+        TlsVerify::None => "none",
+    }
+}
+
+fn time_format(format: TimeFormat) -> &'static str {
+    match format {
+        TimeFormat::Rfc3339 => "rfc3339",
+        TimeFormat::EpochS => "epoch_s",
+        TimeFormat::EpochMs => "epoch_ms",
+        TimeFormat::EpochNs => "epoch_ns",
+    }
+}
+
+/// How a logical field is searched.
+fn search(search: Option<&FieldSearch>) -> String {
+    match search {
+        None => "none".to_string(),
+        Some(FieldSearch::Field(backend)) => format!("field {backend}"),
+        Some(FieldSearch::Text) => "text".to_string(),
+        Some(FieldSearch::Entry { field, entry }) => format!("field {field} entry {entry}"),
+        Some(FieldSearch::Json(path)) => format!("json {path}"),
+    }
 }
 
 fn origin(origin: &Origin) -> String {
