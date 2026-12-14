@@ -182,6 +182,61 @@ enum By {
     Quoted,
 }
 
+/// A value that goes as one piece, from `start` to `end` of the joined
+/// source of a text's parts.
+struct Span {
+    start: usize,
+    end: usize,
+    piece: Piece,
+}
+
+/// The parts of a text laid out in their source: where each starts and
+/// ends in the source of them all.
+struct Layout<'p> {
+    parts: &'p [Tree<NormText>],
+    sources: Vec<String>,
+    bounds: Vec<(usize, usize)>,
+    source: String,
+}
+
+impl<'p> Layout<'p> {
+    /// None when a part has no source text.
+    fn new(parts: &'p [Tree<NormText>]) -> Option<Self> {
+        let sources = parts.iter().map(source).collect::<Option<Vec<String>>>()?;
+        let mut bounds = Vec::with_capacity(parts.len());
+        let mut at = 0;
+        for s in &sources {
+            bounds.push((at, at + s.len()));
+            at += s.len();
+        }
+        let source = sources.concat();
+        Some(Self {
+            parts,
+            sources,
+            bounds,
+            source,
+        })
+    }
+
+    /// The part that holds position `at`.
+    fn part_at(&self, at: usize) -> Option<usize> {
+        (0..self.parts.len()).find(|&i| self.bounds[i].0 <= at && at < self.bounds[i].1)
+    }
+
+    /// The parts a range touches.
+    fn touched(&self, start: usize, end: usize) -> Vec<usize> {
+        (0..self.parts.len())
+            .filter(|&i| self.bounds[i].0 < end && self.bounds[i].1 > start)
+            .collect()
+    }
+
+    /// A quoted JSON object or array alone goes by paths.
+    fn structure(&self, touched: &[usize], start: usize, end: usize) -> bool {
+        matches!(touched, [i] if self.bounds[*i] == (start, end)
+            && !matches!(shape(&self.parts[*i]), Shape::Scalar))
+    }
+}
+
 /// What a link's value must be to be printed: a key of the target profile.
 #[derive(Debug, Clone)]
 pub struct LinkTarget {
@@ -533,105 +588,15 @@ impl<'a> Sanitizer<'a> {
                     .collect(),
             ),
         };
-        let Some(sources) = parts.iter().map(source).collect::<Option<Vec<String>>>() else {
+        let Some(layout) = Layout::new(parts) else {
             return alone(counts, projected);
         };
-        let mut bounds = Vec::with_capacity(parts.len());
-        let mut at = 0;
-        for s in &sources {
-            bounds.push((at, at + s.len()));
-            at += s.len();
-        }
-        let source = sources.concat();
-        let part_at = |at: usize| (0..parts.len()).find(|&i| bounds[i].0 <= at && at < bounds[i].1);
-        let touched = |start: usize, end: usize| -> Vec<usize> {
-            (0..parts.len())
-                .filter(|&i| bounds[i].0 < end && bounds[i].1 > start)
-                .collect()
-        };
-        // A quoted JSON object or array alone goes by paths.
-        let structure = |touched: &[usize], start: usize, end: usize| {
-            matches!(touched, [i] if bounds[*i] == (start, end)
-                && !matches!(shape(&parts[*i]), Shape::Scalar))
-        };
-        let mut spans: Vec<(usize, usize, Piece)> = Vec::new();
-        for (start, end, by) in forced {
-            if by == By::Quoted && structure(&touched(start, end), start, end) {
-                continue;
-            }
-            spans.push((start, end, self.bounded_piece(by, &source[start..end])));
-        }
-        for found in self.bounded(&source) {
-            let (mut start, mut end) = (found.start, found.end);
-            let touched = touched(start, end);
-            let decoded = touched.iter().any(|&i| !matches!(parts[i], Tree::Text(_)));
-            let own = part_at(found.key).is_some_and(|k| touched.iter().all(|&i| i == k));
-            let taken = spans.iter().any(|&(s, e, _)| s < end && e > start);
-            let skip = match found.by {
-                // Scanning plain text finds these by itself.
-                By::Key(_) => !decoded || own,
-                By::Quoted => (own && decoded) || structure(&touched, start, end),
-            };
-            if taken || skip {
-                continue;
-            }
-            // A payload is never split: the value takes all of it.
-            for &i in &touched {
-                if !matches!(parts[i], Tree::Text(_)) {
-                    start = start.min(bounds[i].0);
-                    end = end.max(bounds[i].1);
-                }
-            }
-            let value: String = touched
-                .iter()
-                .map(|&i| match &parts[i] {
-                    Tree::Text(text) => {
-                        let (a, b) = bounds[i];
-                        text.as_str()[start.max(a) - a..end.min(b) - a].to_string()
-                    }
-                    part => plain(part).unwrap_or_else(|| sources[i].clone()),
-                })
-                .collect();
-            spans.push((start, end, self.bounded_piece(found.by, &value)));
-        }
+        let mut spans = self.spans(&layout, forced);
         if spans.is_empty() {
             return alone(counts, projected);
         }
-        spans.sort_by_key(|&(start, _, _)| start);
-        let mut out = Vec::new();
-        for (i, part) in parts.iter().enumerate() {
-            let (a, b) = bounds[i];
-            let Tree::Text(text) = part else {
-                match spans.iter().find(|&&(s, e, _)| s < b && e > a) {
-                    Some((s, _, piece)) if *s >= a => {
-                        out.push(SafeNode::Text(vec![piece.clone()]));
-                    }
-                    Some(_) => {}
-                    None => out.push(self.text_node(part, states, counts, projected)),
-                }
-                continue;
-            };
-            let mut at = a;
-            while at < b {
-                match spans.iter().find(|&&(s, e, _)| s < b && e > at) {
-                    Some((s, e, piece)) => {
-                        if *s > at {
-                            let before = NormText::new(&text.as_str()[at - a..s - a]);
-                            out.push(SafeNode::Text(self.scan(&before, counts)));
-                        }
-                        if *s >= at {
-                            out.push(SafeNode::Text(vec![piece.clone()]));
-                        }
-                        at = (*e).min(b);
-                    }
-                    None => {
-                        let rest = NormText::new(&text.as_str()[at - a..b - a]);
-                        out.push(SafeNode::Text(self.scan(&rest, counts)));
-                        at = b;
-                    }
-                }
-            }
-        }
+        spans.sort_by_key(|span| span.start);
+        let out = self.emit(&layout, &spans, states, counts, projected);
         // One text stays one text node: timeline cuts it and fold reads it.
         if let [Tree::Text(_)] = parts {
             return SafeNode::Text(
@@ -644,6 +609,136 @@ impl<'a> Sanitizer<'a> {
             );
         }
         SafeNode::Join(out)
+    }
+
+    /// The pieces of a text: first those the layer around found, then the
+    /// values found in the parts' source, each left out when it overlaps
+    /// one taken already.
+    fn spans(&self, layout: &Layout, forced: Vec<(usize, usize, By)>) -> Vec<Span> {
+        let mut spans: Vec<Span> = Vec::new();
+        for (start, end, by) in forced {
+            if by == By::Quoted && layout.structure(&layout.touched(start, end), start, end) {
+                continue;
+            }
+            spans.push(Span {
+                start,
+                end,
+                piece: self.bounded_piece(by, &layout.source[start..end]),
+            });
+        }
+        for found in self.bounded(&layout.source) {
+            if let Some(span) = self.found_span(layout, found, &spans) {
+                spans.push(span);
+            }
+        }
+        spans
+    }
+
+    /// A value found in the parts' source as one piece, unless it overlaps
+    /// a piece taken, scanning finds it by itself, or it is a structure
+    /// that goes by paths.
+    fn found_span(&self, layout: &Layout, found: Bounded, spans: &[Span]) -> Option<Span> {
+        let parts = layout.parts;
+        let (mut start, mut end) = (found.start, found.end);
+        let touched = layout.touched(start, end);
+        let decoded = touched.iter().any(|&i| !matches!(parts[i], Tree::Text(_)));
+        let own = layout
+            .part_at(found.key)
+            .is_some_and(|k| touched.iter().all(|&i| i == k));
+        let taken = spans
+            .iter()
+            .any(|span| span.start < end && span.end > start);
+        let skip = match found.by {
+            // Scanning plain text finds these by itself.
+            By::Key(_) => !decoded || own,
+            By::Quoted => (own && decoded) || layout.structure(&touched, start, end),
+        };
+        if taken || skip {
+            return None;
+        }
+        // A payload is never split: the value takes all of it.
+        for &i in &touched {
+            if !matches!(parts[i], Tree::Text(_)) {
+                start = start.min(layout.bounds[i].0);
+                end = end.max(layout.bounds[i].1);
+            }
+        }
+        let value: String = touched
+            .iter()
+            .map(|&i| match &parts[i] {
+                Tree::Text(text) => {
+                    let (a, b) = layout.bounds[i];
+                    text.as_str()[start.max(a) - a..end.min(b) - a].to_string()
+                }
+                part => plain(part).unwrap_or_else(|| layout.sources[i].clone()),
+            })
+            .collect();
+        Some(Span {
+            start,
+            end,
+            piece: self.bounded_piece(found.by, &value),
+        })
+    }
+
+    /// The parts in order, with the pieces in place. A payload a piece
+    /// starts in gives the piece, one a piece only runs into gives
+    /// nothing, any other goes alone.
+    fn emit(
+        &self,
+        layout: &Layout,
+        spans: &[Span],
+        states: &[State],
+        counts: &mut Counts,
+        projected: &mut Vec<Projected>,
+    ) -> Vec<SafeNode> {
+        let mut out = Vec::new();
+        for (i, part) in layout.parts.iter().enumerate() {
+            let (a, b) = layout.bounds[i];
+            let Tree::Text(text) = part else {
+                match spans.iter().find(|span| span.start < b && span.end > a) {
+                    Some(span) if span.start >= a => {
+                        out.push(SafeNode::Text(vec![span.piece.clone()]));
+                    }
+                    Some(_) => {}
+                    None => out.push(self.text_node(part, states, counts, projected)),
+                }
+                continue;
+            };
+            self.emit_text(text, (a, b), spans, counts, &mut out);
+        }
+        out
+    }
+
+    /// A text part from `a` to `b` of the source: a piece where a span
+    /// starts in it, what lies between them scanned.
+    fn emit_text(
+        &self,
+        text: &NormText,
+        (a, b): (usize, usize),
+        spans: &[Span],
+        counts: &mut Counts,
+        out: &mut Vec<SafeNode>,
+    ) {
+        let mut at = a;
+        while at < b {
+            match spans.iter().find(|span| span.start < b && span.end > at) {
+                Some(span) => {
+                    if span.start > at {
+                        let before = NormText::new(&text.as_str()[at - a..span.start - a]);
+                        out.push(SafeNode::Text(self.scan(&before, counts)));
+                    }
+                    if span.start >= at {
+                        out.push(SafeNode::Text(vec![span.piece.clone()]));
+                    }
+                    at = span.end.min(b);
+                }
+                None => {
+                    let rest = NormText::new(&text.as_str()[at - a..b - a]);
+                    out.push(SafeNode::Text(self.scan(&rest, counts)));
+                    at = b;
+                }
+            }
+        }
     }
 
     /// The values in `text` that go as one piece each, bounded where the
