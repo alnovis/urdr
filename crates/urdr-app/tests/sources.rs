@@ -758,6 +758,25 @@ fn show_follows_a_user_preset_to_its_base() {
         assert!(qa.contains(line), "{line}in\n{qa}");
     }
     assert!(!qa.contains("\"qa\""), "{qa}");
+    assert_eq!(
+        qa,
+        "qa: http, preset team on base, defined in source\n\
+         \x20 connection https://logs.example (preset team)\n\
+         \x20 transport public (default), tls_verify full (default), ca none (default), pins 0 (default)\n\
+         \x20 auth none (default)\n\
+         \x20 request GET (default), path set (preset base)\n\
+         \x20   params: q (preset base)\n\
+         \x20   headers: none\n\
+         \x20   body: none\n\
+         \x20 filter field env (preset team)\n\
+         \x20 query lucene (preset base), time_format rfc3339 (default), time_unit none (default), tz UTC (default)\n\
+         \x20 jq: map (preset base)\n\
+         \x20 paging none (default), page_size none (default)\n\
+         \x20 limits: max_messages 10000 (default), max_window none (default), retention none (default), \
+         timeout 30s (default), max_fetch_time 2m (default), max_requests 12 (derived from page_size), \
+         max_page_bytes 8 MiB (default)\n\
+         \x20 parameters: index (preset team)\n"
+    );
     let dev = show(&catalog, "dev").unwrap();
     assert!(dev.contains("  parameters: index (source)\n"), "{dev}");
 }
@@ -787,6 +806,27 @@ fn show_names_the_way_a_source_reads_its_answer() {
         "{qa}"
     );
     assert!(!qa.contains("env-") && !qa.contains(".hits"), "{qa}");
+    assert_eq!(
+        qa,
+        "qa: http, preset declarative, defined in source\n\
+         \x20 connection https://logs.example (preset declarative)\n\
+         \x20 transport public (default), tls_verify full (default), ca none (default), pins 0 (default)\n\
+         \x20 auth none (default)\n\
+         \x20 request GET (default), path set (preset declarative)\n\
+         \x20   params: q (preset declarative)\n\
+         \x20   headers: none\n\
+         \x20   body: none\n\
+         \x20 query lucene (preset declarative), time_format rfc3339 (default), time_unit none (default), tz UTC (default)\n\
+         \x20 jq: records (preset declarative)\n\
+         \x20 mapping: time timestamp (preset declarative), service app source (preset declarative), \
+         level app_level log_level (source), text message (preset declarative), \
+         drop none (default), drop_prefixes none (default), \
+         strip_service_prefix set (preset declarative)\n\
+         \x20 paging none (default), page_size none (default)\n\
+         \x20 limits: max_messages 10000 (default), max_window none (default), retention none (default), \
+         timeout 30s (default), max_fetch_time 2m (default), max_requests 12 (derived from page_size), \
+         max_page_bytes 8 MiB (default)\n"
+    );
     // A map of its own: only the way in force shows.
     let own = show(&catalog, "own").unwrap();
     assert!(own.contains("  jq: map (source)\n"), "{own}");
@@ -814,6 +854,27 @@ fn show_names_each_logical_field_with_where_it_comes_from() {
              field order.id: read order_ref (source), search json order.id (source)\n"
         ),
         "{shown}"
+    );
+    assert_eq!(
+        shown,
+        "remote: http, defined in source\n\
+         \x20 connection http://127.0.0.1:8080 (source)\n\
+         \x20 transport public (default), tls_verify full (default), ca none (default), pins 0 (default)\n\
+         \x20 auth none (default)\n\
+         \x20 request GET (default), path set (source)\n\
+         \x20   params: from (source), q (source), to (source)\n\
+         \x20   headers: none\n\
+         \x20   body: none\n\
+         \x20 field app.version: read version (source), search none (default)\n\
+         \x20 field k8s.pod.name: read kubernetes_pod_name (source), search text (source)\n\
+         \x20 field op.ref: read op (source), search field LogAttributes entry op.ref (source)\n\
+         \x20 field order.id: read order_ref (source), search json order.id (source)\n\
+         \x20 query lucene (source), time_format epoch_s (source), time_unit none (default), tz UTC (default)\n\
+         \x20 jq: map (source)\n\
+         \x20 paging none (default), page_size none (default)\n\
+         \x20 limits: max_messages 10000 (default), max_window none (default), retention none (default), \
+         timeout 30s (default), max_fetch_time 2m (default), max_requests 12 (derived from page_size), \
+         max_page_bytes 8 MiB (default)\n"
     );
 }
 
@@ -869,6 +930,24 @@ fn show_prints_no_value_of_the_request() {
     assert!(
         shown.contains("max_requests 12 (derived from page_size)"),
         "{shown}"
+    );
+    // The whole output, so a block moved or lost shows too.
+    assert_eq!(
+        shown,
+        "raw: http, defined in source\n\
+         \x20 connection https://logs.example, base path set (source)\n\
+         \x20 transport public (default), tls_verify full (default), ca none (default), pins 0 (default)\n\
+         \x20 auth header (source): secrets URDR_SOURCE_RAW_TOKEN\n\
+         \x20 request POST (source), path set (source)\n\
+         \x20   params: api.version (source), tenant (source)\n\
+         \x20   headers: X-Team (source)\n\
+         \x20   body: object: q (source), token (source)\n\
+         \x20 query lucene (source), time_format rfc3339 (default), time_unit none (default), tz UTC (default)\n\
+         \x20 jq: map (source)\n\
+         \x20 paging none (default), page_size none (default)\n\
+         \x20 limits: max_messages 10000 (default), max_window none (default), retention none (default), \
+         timeout 30s (default), max_fetch_time 2m (default), max_requests 12 (derived from page_size), \
+         max_page_bytes 8 MiB (default)\n"
     );
 }
 
