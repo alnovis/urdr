@@ -567,8 +567,8 @@ impl Profile {
         }
     }
 
-    /// Every problem of the profile, section by section in file order; the
-    /// groups `[entity]` and the rules define are checked against later.
+    /// Every problem of the profile, section by section in validation order;
+    /// the groups `[entity]` and the rules define are checked against later.
     fn problems(&self) -> Vec<Problem> {
         let mut problems = Vec::new();
         self.json_root_problems(&mut problems);

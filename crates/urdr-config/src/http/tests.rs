@@ -128,6 +128,42 @@ fn plain_http_needs_localhost_or_a_private_network() {
 }
 
 #[test]
+fn problems_of_several_sections_come_in_section_order() {
+    let text = with(
+        r#"auth = { kind = "bearer" }"#,
+        r#"auth = { kind = "header", name = "x y" }"#,
+    )
+    .replacen(
+        r#"pins = ["sha256//YLh1dUR9y6Kja30RrAn7JKnbQG/uEtLMkBgFF2Fuihg="]"#,
+        r#"pins = ["sha256//short="]"#,
+        1,
+    )
+    .replacen(
+        r#"path = "/api/views/search/sync""#,
+        r#"path = "api/views/search/sync""#,
+        1,
+    )
+    .replacen(r#"to = "{to}""#, r#"to = "{to} }""#, 1)
+    .replacen(
+        "map = ",
+        "tz = \"Mars/Base\"\npage_size = 0\nmax_page_bytes = 10\nmap = ",
+        1,
+    );
+    assert_eq!(
+        problems(&text),
+        [
+            "source logs-qa: auth name 'x y' must be letters, digits, '-' and '_'",
+            "source logs-qa: pin 'sha256//short=' must be sha256// and 44 characters of base64",
+            "source logs-qa: request.path must start with '/'",
+            "source logs-qa: request.body: '{to} }': a lone '}'; write '}}' for a brace",
+            "source logs-qa: unknown time zone 'Mars/Base'",
+            "source logs-qa: page_size must be at least 1",
+            "source logs-qa: max_page_bytes must be at least 1024",
+        ]
+    );
+}
+
+#[test]
 fn weaker_tls_and_literal_addresses_follow_the_transport() {
     let line = |text: &str| {
         with(
