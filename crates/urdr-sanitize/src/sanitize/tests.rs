@@ -1403,4 +1403,21 @@ mod quoted_values {
             "data='<opaque>' rest"
         );
     }
+
+    #[test]
+    fn quoted_json_found_by_an_escape_layer_goes_by_paths_too() {
+        // The text is escaped whole, so the layer bounds the quoted value
+        // and hands it down: JSON alone still goes by paths, and a secret
+        // key still closes it whole.
+        let extra =
+            "allow = [\"body.user\"]\n[[json_root]]\nservice = \"checkout\"\nroot = \"body\"\n";
+        assert_eq!(
+            hidden(extra, r#"data='{\"user\":\"ivan\",\"pin\":\"1234\"}' rest"#),
+            "data='{user: ivan, hidden 1}' rest"
+        );
+        assert_eq!(
+            hidden(extra, r#"password='{\"user\":\"ivan\"}' rest"#),
+            "password='<secret>' rest"
+        );
+    }
 }
