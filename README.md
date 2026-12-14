@@ -136,6 +136,13 @@ Urdr (Urd) is the norn of the past: the name means "what has happened",
 which is the question the tool answers. The crate and repository are `urdr`
 (`urd` is taken on crates.io); the binary is `urd`, as ripgrep's is `rg`.
 
+## Trust & Discovery
+
+Scores and listings from third-party services. They come from automated
+checks and are not a security audit.
+
+[![urdr MCP on mcprush](https://mcprush.com/badge/urdr-mcp/score.svg)](https://mcprush.com/to/urdr-mcp?ref=badge)
+
 ## License
 
 MIT OR Apache-2.0, at your option: [LICENSE-MIT](LICENSE-MIT),
