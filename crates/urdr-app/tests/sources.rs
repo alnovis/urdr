@@ -195,6 +195,29 @@ request = { path = "/search", params = { q = "{query}" } }
         text.contains("  jq: map: undefined filter nosuch at line 1, column 11\n"),
         "{text}"
     );
+    // The whole output, so a block moved or lost shows too.
+    assert_eq!(
+        text.as_str(),
+        "key store: unavailable (none given)\n\
+         broken: http\n\
+         \x20 url https://logs.example, tz UTC, query lucene\n\
+         \x20 limits: max_messages 10000, max_window none, retention not set, timeout 30s, \
+         max_fetch_time 2m, max_requests 12\n\
+         \x20 paging: none, page_size none\n\
+         \x20 auth bearer: URDR_SOURCE_BROKEN_TOKEN environment\n\
+         \x20 transport: public\n\
+         \x20 tls: full, no ca, 0 pins\n\
+         \x20 jq: map: undefined filter nosuch at line 1, column 11\n\
+         qa: http, preset search-api\n\
+         \x20 url https://logs.example, tz UTC, query lucene\n\
+         \x20 limits: max_messages 10000, max_window 7d, retention 30d, timeout 30s, \
+         max_fetch_time 2m, max_requests 50\n\
+         \x20 paging: offset, page_size 500\n\
+         \x20 auth basic: URDR_SOURCE_QA_USER environment, URDR_SOURCE_QA_PASSWORD environment (empty)\n\
+         \x20 transport: public\n\
+         \x20 tls: full, no ca, 0 pins\n\
+         \x20 jq: map, total, errors compile\n"
+    );
 }
 
 #[test]
@@ -269,6 +292,27 @@ request = { path = "/search", params = { q = "{query}" } }
     assert!(
         text.contains("  transport: private network only\n  tls: pin-only (no chain or name check), no ca, 1 pins\n"),
         "{text}"
+    );
+    assert_eq!(
+        text.as_str(),
+        "key store: unavailable (none given)\n\
+         inside: http\n\
+         \x20 url http://logs.internal:9000, tz UTC, query lucene\n\
+         \x20 limits: max_messages 10000, max_window none, retention not set, timeout 30s, \
+         max_fetch_time 2m, max_requests 12\n\
+         \x20 paging: none, page_size none\n\
+         \x20 auth: none\n\
+         \x20 transport: plain http, private network only (credentials and logs unencrypted on the wire)\n\
+         \x20 jq: map compile\n\
+         stand-in: http\n\
+         \x20 url https://logs.internal, tz UTC, query lucene\n\
+         \x20 limits: max_messages 10000, max_window none, retention not set, timeout 30s, \
+         max_fetch_time 2m, max_requests 12\n\
+         \x20 paging: none, page_size none\n\
+         \x20 auth: none\n\
+         \x20 transport: private network only\n\
+         \x20 tls: pin-only (no chain or name check), no ca, 1 pins\n\
+         \x20 jq: map compile\n"
     );
 }
 
@@ -648,9 +692,44 @@ fn a_check_warns_of_a_shadowed_variable_and_one_the_store_could_hold() {
         "{text}"
     );
     assert!(!text.contains("value"), "{text}");
+    // The warnings come after jq and before the check, whose time varies.
+    let before = &text[..text.find("  check:").expect("a check line")];
+    let described = "key store: available\n\
+         remote: http\n\
+         \x20 url http://127.0.0.1:9, tz UTC, query lucene\n\
+         \x20 limits: max_messages 10000, max_window none, retention not set, timeout 30s, \
+         max_fetch_time 2m, max_requests 12\n\
+         \x20 paging: none, page_size none\n\
+         \x20 auth basic: URDR_SOURCE_REMOTE_USER key store, URDR_SOURCE_REMOTE_PASSWORD environment\n\
+         \x20 transport: public\n";
+    let warned = "  warning: URDR_SOURCE_REMOTE_USER in the environment is shadowed by the key store; unset it\n\
+         \x20 warning: URDR_SOURCE_REMOTE_PASSWORD comes from the environment; put it in the key store: \
+         urd secret set remote password\n";
+    assert_eq!(before, format!("{described}  jq: map compile\n{warned}"));
     // Without a probe the places show, the warnings do not.
     let listed = run(sources(&catalog, Some("remote"), Probe::None, &secrets)).unwrap();
     assert!(!listed.text.contains("warning"), "{}", listed.text);
+    // A map that does not compile: the warnings still come, then the check
+    // stops before any request.
+    let broken = catalog_of(
+        &http_source(9, "auth = { kind = \"basic\" }")
+            .replace("map = \".hits[]\"", "map = \".hits[] | nosuch\""),
+    );
+    let shown = run(sources(
+        &broken,
+        Some("remote"),
+        Probe::Connection,
+        &secrets,
+    ))
+    .unwrap();
+    assert!(!shown.text.contains("value"), "{}", shown.text);
+    assert_eq!(
+        shown.text,
+        format!(
+            "{described}  jq: map: undefined filter nosuch at line 1, column 11\n{warned}\
+             \x20 check: skipped, the jq does not compile\n"
+        )
+    );
 }
 
 #[test]
