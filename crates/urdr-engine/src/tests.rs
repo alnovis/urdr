@@ -1260,6 +1260,26 @@ fn expanded_messages_only_join_as_expand_events() {
 }
 
 #[test]
+fn a_mention_without_a_rule_can_carry_the_expansion_value() {
+    let profile = expand_profile("create = \"origin\"");
+    let engine = Engine::new(&profile, "1042").unwrap();
+    // The row's only message with the trace is one no rule classifies; it
+    // joins the row by its mention before expand events are bound.
+    let origin = order("01", Some("7"), "418");
+    let mention = traced(message("02", "audit", "seen 1042_7_418"), "aaaa");
+    let payment = traced(message("03", "payment", "Charged"), "aaaa");
+    let sorted = identify(vec![origin, mention, payment.clone()]);
+    let messages: Vec<&Message> = sorted.iter().map(|(_, m)| m).collect();
+    let ids: Vec<InternalId> = sorted.iter().map(|(id, _)| *id).collect();
+    let expanded: Vec<bool> = messages.iter().map(|m| **m == payment).collect();
+    let inputs: Vec<Input> = messages.iter().map(|m| Input::new(m, None)).collect();
+    let report = engine.analyze(messages, &ids, inputs, &expanded).report;
+    assert_eq!(events(&report), [vec!["m3 passed charged".to_string()]]);
+    assert!(report.unattached.is_empty());
+    assert_eq!(report.rows[0].messages.len(), 3);
+}
+
+#[test]
 fn the_rule_that_applies_names_the_json_of_its_message() {
     let profile = Profile::from_toml(
         r#"
