@@ -545,9 +545,27 @@ pub fn template(text: &str) -> Result<Vec<Piece>, String> {
     Ok(pieces)
 }
 
+/// Adds the message of every rule whose condition holds.
+fn violated(at: &str, rules: &[(bool, &str)], problems: &mut Vec<String>) {
+    for (_, message) in rules.iter().filter(|(holds, _)| *holds) {
+        problems.push(format!("{at}: {message}"));
+    }
+}
+
 impl HttpSource {
     pub(crate) fn check(&self, name: &str, problems: &mut Vec<String>) {
         let at = format!("source {name}");
+        self.check_credentials(&at, problems);
+        self.check_search(&at, problems);
+        self.check_transport(&at, problems);
+        let slots = self.check_request(&at, problems);
+        self.check_paging(&at, &slots, problems);
+        self.check_answer(&at, problems);
+        self.check_limits(&at, problems);
+    }
+
+    /// The set of credentials and the name auth sends them under.
+    fn check_credentials(&self, at: &str, problems: &mut Vec<String>) {
         if let Some(set) = &self.credentials {
             if crate::catalog::name(set).is_none() {
                 problems.push(format!(
@@ -560,6 +578,21 @@ impl HttpSource {
                 ));
             }
         }
+        if let Some(Auth::Header { name } | Auth::Cookie { name }) = &self.auth {
+            let token = !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+            if !token {
+                problems.push(format!(
+                    "{at}: auth name '{name}' must be letters, digits, '-' and '_'"
+                ));
+            }
+        }
+    }
+
+    /// The search: a filter, the names a SQL search binds, logical fields.
+    fn check_search(&self, at: &str, problems: &mut Vec<String>) {
         // Checked on the merged source: a preset's filter and a source's
         // own request meet only here.
         if let Some(filter) = &self.filter {
@@ -579,7 +612,11 @@ impl HttpSource {
                 ));
             }
         }
-        self.check_fields(&at, problems);
+        self.check_fields(at, problems);
+    }
+
+    /// Where the source is reached and how its certificate is checked.
+    fn check_transport(&self, at: &str, problems: &mut Vec<String>) {
         let scheme = self.url.split_once("://").map(|(s, _)| s);
         let private_network = self.transport == Transport::PrivateNetwork;
         match scheme {
@@ -591,14 +628,17 @@ impl HttpSource {
             )),
             _ => problems.push(format!("{at}: url must start with https:// or http://")),
         }
-        if self.tls_verify != TlsVerify::Full && !private_network {
-            problems.push(format!(
-                "{at}: tls_verify other than \"full\" needs transport = \"private-network\""
-            ));
-        }
-        if self.tls_verify == TlsVerify::PinOnly && self.pins.is_empty() {
-            problems.push(format!("{at}: tls_verify = \"pin-only\" needs pins"));
-        }
+        let rules = [
+            (
+                self.tls_verify != TlsVerify::Full && !private_network,
+                "tls_verify other than \"full\" needs transport = \"private-network\"",
+            ),
+            (
+                self.tls_verify == TlsVerify::PinOnly && self.pins.is_empty(),
+                "tls_verify = \"pin-only\" needs pins",
+            ),
+        ];
+        violated(at, &rules, problems);
         // A literal address is checked now; a name, as it resolves.
         if private_network
             && let Ok(address) = host(&self.url).trim_matches(['[', ']']).parse::<IpAddr>()
@@ -618,12 +658,37 @@ impl HttpSource {
                 "{at}: url takes no user, query or fragment; parameters go in request.params, credentials in auth"
             ));
         }
-        if !self.request.path.starts_with('/') {
-            problems.push(format!("{at}: request.path must start with '/'"));
+        for pin in &self.pins {
+            let body = pin.strip_prefix("sha256//");
+            let shaped = body.is_some_and(|b| {
+                b.len() == 44
+                    && b.ends_with('=')
+                    && b[..43]
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+            });
+            if !shaped {
+                problems.push(format!(
+                    "{at}: pin '{pin}' must be sha256// and 44 characters of base64"
+                ));
+            }
         }
-        if self.request.path.contains(['{', '}']) {
-            problems.push(format!("{at}: request.path cannot hold placeholders"));
-        }
+    }
+
+    /// The request's path, headers and templates; returns the placeholders
+    /// its parameters and body hold.
+    fn check_request(&self, at: &str, problems: &mut Vec<String>) -> Vec<Slot> {
+        let rules = [
+            (
+                !self.request.path.starts_with('/'),
+                "request.path must start with '/'",
+            ),
+            (
+                self.request.path.contains(['{', '}']),
+                "request.path cannot hold placeholders",
+            ),
+        ];
+        violated(at, &rules, problems);
         for (header, value) in &self.request.headers {
             let lower = header.to_ascii_lowercase();
             if lower == "authorization" || lower == "cookie" {
@@ -653,30 +718,18 @@ impl HttpSource {
                 Err(e) => problems.push(format!("{at}: request.body: {e}")),
             });
         }
-        if slots.contains(&Slot::Limit) && self.page_size.is_none() {
-            problems.push(format!("{at}: {{limit}} needs page_size"));
+        if !slots.contains(&Slot::Query) && !slots.contains(&Slot::Key) {
+            problems.push(format!(
+                "{at}: the request uses neither {{query}} nor {{key}}, so it would fetch every message"
+            ));
         }
-        if self.page_size == Some(0) {
-            problems.push(format!("{at}: page_size must be at least 1"));
-        }
+        slots
+    }
+
+    /// Paging and the placeholders it moves.
+    fn check_paging(&self, at: &str, slots: &[Slot], problems: &mut Vec<String>) {
         let paging = self.paging.as_ref();
-        if paging.is_some() && (self.page_size.is_none() || !slots.contains(&Slot::Limit)) {
-            problems.push(format!(
-                "{at}: paging needs page_size and {{limit}} in the request"
-            ));
-        }
-        let offset = matches!(paging, Some(Paging::Offset));
-        if slots.contains(&Slot::Offset) != offset {
-            problems.push(format!(
-                "{at}: {{offset}} goes with paging kind \"offset\", and that paging needs it"
-            ));
-        }
-        let cursor = matches!(paging, Some(Paging::Cursor { .. }));
-        if slots.contains(&Slot::Cursor) != cursor {
-            problems.push(format!(
-                "{at}: {{cursor}} goes with paging kind \"cursor\", and that paging needs it"
-            ));
-        }
+        let time = matches!(paging, Some(Paging::Time));
         let whole_params = self.request.params.values().all(|value| {
             let pieces = template(value).unwrap_or_default();
             !pieces.contains(&Piece::Slot(Slot::Cursor)) || pieces == [Piece::Slot(Slot::Cursor)]
@@ -686,44 +739,57 @@ impl HttpSource {
             .body
             .as_ref()
             .is_none_or(|body| cursor_whole(body, false));
-        if !whole_params || !whole_body {
-            problems.push(format!(
-                "{at}: {{cursor}} must be the whole value of a parameter or of an object member, so the first page can leave it out"
-            ));
-        }
-        if let Some(Paging::Cursor { cursor }) = paging
-            && cursor.trim().is_empty()
-        {
-            problems.push(format!("{at}: paging.cursor is empty"));
-        }
-        if matches!(paging, Some(Paging::Time)) && !slots.contains(&Slot::From) {
-            problems.push(format!(
-                "{at}: paging kind \"time\" moves {{from}}, so the request needs it"
-            ));
-        }
-        if matches!(paging, Some(Paging::Time)) && self.page_size == Some(1) {
-            problems.push(format!(
-                "{at}: paging kind \"time\" needs page_size of at least 2: every page repeats the last timestamp of the page before"
-            ));
-        }
-        if self.max_fetch_time.0 < self.timeout.0 {
-            problems.push(format!("{at}: max_fetch_time must be at least timeout"));
-        }
-        if self.max_requests == Some(0) {
-            problems.push(format!("{at}: max_requests must be at least 1"));
-        }
+        let rules = [
+            (
+                slots.contains(&Slot::Limit) && self.page_size.is_none(),
+                "{limit} needs page_size",
+            ),
+            (
+                paging.is_some() && (self.page_size.is_none() || !slots.contains(&Slot::Limit)),
+                "paging needs page_size and {limit} in the request",
+            ),
+            (
+                slots.contains(&Slot::Offset) != matches!(paging, Some(Paging::Offset)),
+                "{offset} goes with paging kind \"offset\", and that paging needs it",
+            ),
+            (
+                slots.contains(&Slot::Cursor) != matches!(paging, Some(Paging::Cursor { .. })),
+                "{cursor} goes with paging kind \"cursor\", and that paging needs it",
+            ),
+            (
+                !whole_params || !whole_body,
+                "{cursor} must be the whole value of a parameter or of an object member, so the first page can leave it out",
+            ),
+            (
+                matches!(paging, Some(Paging::Cursor { cursor }) if cursor.trim().is_empty()),
+                "paging.cursor is empty",
+            ),
+            (
+                time && !slots.contains(&Slot::From),
+                "paging kind \"time\" moves {from}, so the request needs it",
+            ),
+            (
+                time && self.page_size == Some(1),
+                "paging kind \"time\" needs page_size of at least 2: every page repeats the last timestamp of the page before",
+            ),
+        ];
+        violated(at, &rules, problems);
+    }
+
+    /// How the answer is read: a map, or records with [mapping], and the
+    /// time zone of its times.
+    fn check_answer(&self, at: &str, problems: &mut Vec<String>) {
         match (&self.map, &self.records, &self.mapping) {
             (Some(map), None, None) if map.trim().is_empty() => {
                 problems.push(format!("{at}: map is empty"));
             }
             (Some(_), None, None) => {}
             (None, Some(records), Some(mapping)) => {
-                if records.trim().is_empty() {
-                    problems.push(format!("{at}: records is empty"));
-                }
-                if mapping.time.trim().is_empty() {
-                    problems.push(format!("{at}: mapping.time is empty"));
-                }
+                let rules = [
+                    (records.trim().is_empty(), "records is empty"),
+                    (mapping.time.trim().is_empty(), "mapping.time is empty"),
+                ];
+                violated(at, &rules, problems);
             }
             (Some(_), _, _) => problems.push(format!(
                 "{at}: map excludes records and [mapping]; a source reads its answer one way"
@@ -734,49 +800,31 @@ impl HttpSource {
                 "{at}: needs map, or records with [mapping], to read the answer"
             )),
         }
-        if !slots.contains(&Slot::Query) && !slots.contains(&Slot::Key) {
-            problems.push(format!(
-                "{at}: the request uses neither {{query}} nor {{key}}, so it would fetch every message"
-            ));
-        }
         if jiff::tz::TimeZone::get(&self.tz).is_err() {
             problems.push(format!("{at}: unknown time zone '{}'", self.tz));
         }
-        if self.max_messages == 0 {
-            problems.push(format!("{at}: max_messages must be at least 1"));
-        }
-        if self.max_page_bytes < 1024 {
-            problems.push(format!("{at}: max_page_bytes must be at least 1024"));
-        }
-        if self.timeout.0.is_zero() {
-            problems.push(format!("{at}: timeout must be longer than zero"));
-        }
-        if let Some(Auth::Header { name } | Auth::Cookie { name }) = &self.auth {
-            let token = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            if !token {
-                problems.push(format!(
-                    "{at}: auth name '{name}' must be letters, digits, '-' and '_'"
-                ));
-            }
-        }
-        for pin in &self.pins {
-            let body = pin.strip_prefix("sha256//");
-            let shaped = body.is_some_and(|b| {
-                b.len() == 44
-                    && b.ends_with('=')
-                    && b[..43]
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
-            });
-            if !shaped {
-                problems.push(format!(
-                    "{at}: pin '{pin}' must be sha256// and 44 characters of base64"
-                ));
-            }
-        }
+    }
+
+    /// The sizes and times that bound a fetch.
+    fn check_limits(&self, at: &str, problems: &mut Vec<String>) {
+        let rules = [
+            (self.page_size == Some(0), "page_size must be at least 1"),
+            (
+                self.max_fetch_time.0 < self.timeout.0,
+                "max_fetch_time must be at least timeout",
+            ),
+            (
+                self.max_requests == Some(0),
+                "max_requests must be at least 1",
+            ),
+            (self.max_messages == 0, "max_messages must be at least 1"),
+            (
+                self.max_page_bytes < 1024,
+                "max_page_bytes must be at least 1024",
+            ),
+            (self.timeout.0.is_zero(), "timeout must be longer than zero"),
+        ];
+        violated(at, &rules, problems);
     }
 }
 
