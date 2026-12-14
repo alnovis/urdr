@@ -358,14 +358,9 @@ fn http_reading(config: &HttpSource, shown: &Shown, lines: &mut Lines) {
 
 /// Paging, the limits of a fetch and the preset's parameters.
 fn http_limits(config: &HttpSource, shown: &Shown, lines: &mut Lines) {
-    let paging = match &config.paging {
-        None => "none",
-        Some(Paging::Offset) => "offset",
-        Some(Paging::Cursor { .. }) => "cursor",
-        Some(Paging::Time) => "time",
-    };
     lines.line(format!(
-        "  paging {paging} ({}), page_size {} ({})",
+        "  paging {} ({}), page_size {} ({})",
+        paging(config.paging.as_ref()),
         shown.at("paging"),
         config.page_size.map_or("none".into(), |n| n.to_string()),
         shown.at("page_size")
@@ -436,6 +431,15 @@ fn show_file(
         config.retention.map_or("none".into(), |s| length(s.0)),
         shown.at("retention")
     ));
+}
+
+fn paging(paging: Option<&Paging>) -> &'static str {
+    match paging {
+        None => "none",
+        Some(Paging::Offset) => "offset",
+        Some(Paging::Cursor { .. }) => "cursor",
+        Some(Paging::Time) => "time",
+    }
 }
 
 fn transport(transport: Transport) -> &'static str {
@@ -554,54 +558,79 @@ async fn http(
         length(config.max_fetch_time.0),
         config.max_requests()
     ));
-    let paging = match &config.paging {
-        None => "none",
-        Some(Paging::Offset) => "offset",
-        Some(Paging::Cursor { .. }) => "cursor",
-        Some(Paging::Time) => "time",
-    };
     lines.line(format!(
-        "  paging: {paging}, page_size {}",
+        "  paging: {}, page_size {}",
+        paging(config.paging.as_ref()),
         config.page_size.map_or("none".into(), |n| n.to_string())
     ));
+    let warnings = http_auth(name, config, secrets, lines);
+    http_transport(config, lines);
+    let compiled = http_jq(config, lines);
+    // Without a probe the warnings about the environment stay out; with
+    // one they come even when the jq does not compile.
+    if matches!(probe, Probe::None) {
+        return;
+    }
+    for warning in warnings {
+        lines.line(warning);
+    }
+    let Some(compiled) = compiled else {
+        lines.problem("  check: skipped, the jq does not compile");
+        return;
+    };
+    http_probe(name, config, probe, asked, secrets, compiled, lines).await;
+}
+
+/// Where each secret of the auth is found; returns the warnings about the
+/// environment, for a probe to print.
+fn http_auth(
+    name: &ConfigText,
+    config: &HttpSource,
+    secrets: &Secrets,
+    lines: &mut Lines,
+) -> Vec<String> {
     let mut warnings = Vec::new();
-    match &config.auth {
-        None => lines.line("  auth: none"),
-        Some(auth) => {
-            let mut missing = false;
-            let mut states = Vec::new();
-            for (kind, variable) in taken(&config.secret_prefix(name), Some(auth)) {
-                let found = secrets.find(variable.as_str());
-                let state = State::of(&found, auth, kind);
-                missing |= state == State::Missing;
-                states.push(format!("{variable} {}", state.text()));
-                if found.shadowed.contains(&Place::Environment) {
-                    warnings.push(format!(
-                        "  warning: {variable} in the environment is shadowed by the {}; unset it",
-                        found.from.map_or("missing", Place::text)
-                    ));
-                } else if found.from == Some(Place::Environment) && secrets.store_state().is_ok() {
-                    let set = match &config.credentials {
-                        Some(set) => format!("--credentials {set}"),
-                        None => name.to_string(),
-                    };
-                    warnings.push(format!(
-                        "  warning: {variable} comes from the environment; put it in the key store: urd secret set {set} {kind}"
-                    ));
-                }
-            }
-            let set = config
-                .credentials
-                .as_ref()
-                .map_or(String::new(), |set| format!(", credentials {set}"));
-            let text = format!("  auth {}{set}: {}", auth_kind(auth), states.join(", "));
-            if missing {
-                lines.problem(text);
-            } else {
-                lines.line(text);
-            }
+    let Some(auth) = &config.auth else {
+        lines.line("  auth: none");
+        return warnings;
+    };
+    let mut missing = false;
+    let mut states = Vec::new();
+    for (kind, variable) in taken(&config.secret_prefix(name), Some(auth)) {
+        let found = secrets.find(variable.as_str());
+        let state = State::of(&found, auth, kind);
+        missing |= state == State::Missing;
+        states.push(format!("{variable} {}", state.text()));
+        if found.shadowed.contains(&Place::Environment) {
+            warnings.push(format!(
+                "  warning: {variable} in the environment is shadowed by the {}; unset it",
+                found.from.map_or("missing", Place::text)
+            ));
+        } else if found.from == Some(Place::Environment) && secrets.store_state().is_ok() {
+            let set = match &config.credentials {
+                Some(set) => format!("--credentials {set}"),
+                None => name.to_string(),
+            };
+            warnings.push(format!(
+                "  warning: {variable} comes from the environment; put it in the key store: urd secret set {set} {kind}"
+            ));
         }
     }
+    let set = config
+        .credentials
+        .as_ref()
+        .map_or(String::new(), |set| format!(", credentials {set}"));
+    let text = format!("  auth {}{set}: {}", auth_kind(auth), states.join(", "));
+    if missing {
+        lines.problem(text);
+    } else {
+        lines.line(text);
+    }
+    warnings
+}
+
+/// The transport, and TLS when it applies: its check, the ca and pins.
+fn http_transport(config: &HttpSource, lines: &mut Lines) {
     let plain = config.url.starts_with("http://");
     match config.transport {
         Transport::Public => lines.line("  transport: public"),
@@ -628,7 +657,11 @@ async fn http(
             Err(ca) => lines.problem(format!("  tls: {verify}, {ca}, {pins} pins")),
         }
     }
-    let compiled = match Compiled::new(config) {
+}
+
+/// The jq programs compiled, or the first that does not compile.
+fn http_jq(config: &HttpSource, lines: &mut Lines) -> Option<Arc<Compiled>> {
+    match Compiled::new(config) {
         Ok(compiled) => {
             let mut names = vec!["map"];
             names.extend(compiled.cursor.as_ref().map(|_| "paging.cursor"));
@@ -641,17 +674,20 @@ async fn http(
             lines.problem(format!("  jq: {e}"));
             None
         }
-    };
-    if matches!(probe, Probe::None) {
-        return;
     }
-    for warning in warnings {
-        lines.line(warning);
-    }
-    let Some(compiled) = compiled else {
-        lines.problem("  check: skipped, the jq does not compile");
-        return;
-    };
+}
+
+/// The probe itself: one request that matches nothing, or the profile's
+/// example key over the last hour.
+async fn http_probe(
+    name: &ConfigText,
+    config: &HttpSource,
+    probe: &Probe<'_>,
+    asked: Option<&DataTerms<'_>>,
+    secrets: &Secrets,
+    compiled: Arc<Compiled>,
+    lines: &mut Lines,
+) {
     let fetch = match HttpFetch::new(name, config, compiled, |var| secrets.find(var).for_source()) {
         Ok(fetch) => fetch,
         // The auth line above names them already.
