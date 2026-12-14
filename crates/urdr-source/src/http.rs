@@ -415,23 +415,24 @@ impl HttpFetch {
     async fn pages(&self, request: &Request) -> Result<Fetched, FetchError> {
         let config = &self.client.config;
         let max = request.max_messages;
-        let mut fill = Fill {
-            terms: &request.terms,
-            key: &request.key,
-            from: request.from,
-            to: request.to,
-            offset: 0,
-            cursor: None,
-            budget: request.budget.clone(),
+        let mut paged = Paged {
+            fill: Fill {
+                terms: &request.terms,
+                key: &request.key,
+                from: request.from,
+                to: request.to,
+                offset: 0,
+                cursor: None,
+                budget: request.budget.clone(),
+            },
+            messages: Vec::new(),
+            before: Vec::new(),
         };
-        let mut messages = Vec::new();
         let mut notices = Vec::new();
-        // The page before (offset, cursor) or its last timestamp (time).
-        let mut before: Vec<InternalId> = Vec::new();
         let mut first = true;
         let mut peer = None;
         loop {
-            let page = self.client.page(&fill).await?;
+            let page = self.client.page(&paged.fill).await?;
             peer = page.peer.or(peer);
             if std::mem::take(&mut first) {
                 notices.extend(page.fallbacks.into_iter().map(|field| Notice::FieldAsText {
@@ -441,14 +442,16 @@ impl HttpFetch {
             }
             // Time paging brings the boundary again, so it gets that much
             // more room; the count after the duplicates go is what counts.
-            let room = max.saturating_sub(messages.len()) + before.len();
+            let room = max.saturating_sub(paged.messages.len()) + paged.before.len();
             let mapped = self.map(page.body, room).await.map_err(|e| match e {
                 MapError::TooMany { .. } => MapError::TooMany { max },
                 other => other,
             })?;
             // The first page's total counts everything the query matches.
             match mapped.total {
-                Some(count) if messages.is_empty() && before.is_empty() && count > max => {
+                Some(count)
+                    if paged.messages.is_empty() && paged.before.is_empty() && count > max =>
+                {
                     return Err(FetchError::TooMany { count, max });
                 }
                 _ => {}
@@ -456,64 +459,29 @@ impl HttpFetch {
             let (outputs, next) = (mapped.messages, mapped.cursor);
             let full = config.page_size.is_some_and(|size| outputs.len() >= size);
             let page_size = config.page_size.unwrap_or_default();
-            match &config.paging {
+            let more = match &config.paging {
                 None => {
                     if full {
                         notices.push(Notice::PageFull { page_size });
                     }
-                    messages.extend(outputs);
-                    break;
+                    paged.messages.extend(outputs);
+                    false
                 }
                 Some(Paging::Offset | Paging::Cursor { .. }) => {
-                    let ids = ids(&outputs);
-                    if !ids.is_empty() && ids == before {
-                        return Err(PagingError::NoProgress.into());
-                    }
-                    fill.offset += outputs.len();
-                    messages.extend(outputs);
                     let cursor = matches!(config.paging, Some(Paging::Cursor { .. }));
-                    if !full || (cursor && next.is_none()) {
-                        break;
-                    }
-                    fill.cursor = next;
-                    before = ids;
+                    paged.by_count(outputs, next, full, cursor)?
                 }
-                Some(Paging::Time) => {
-                    let latest = outputs.iter().map(|m| m.time).max();
-                    if full && latest <= Some(fill.from) {
-                        return Err(PagingError::Stall { page_size }.into());
-                    }
-                    let at_latest: Vec<Message> = outputs
-                        .iter()
-                        .filter(|m| Some(m.time) == latest)
-                        .cloned()
-                        .collect();
-                    let (at_from, rest): (Vec<_>, Vec<_>) =
-                        outputs.into_iter().partition(|m| m.time == fill.from);
-                    messages.extend(rest);
-                    messages.extend(
-                        identify(at_from)
-                            .into_iter()
-                            .filter(|(id, _)| !before.contains(id))
-                            .map(|(_, m)| m),
-                    );
-                    match latest {
-                        Some(latest) if full => {
-                            before = ids(&at_latest);
-                            fill.from = latest;
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            if messages.len() > max {
+                Some(Paging::Time) => paged.by_time(outputs, full, page_size)?,
+            };
+            // After the page is taken, twins at a time boundary dropped.
+            if paged.messages.len() > max {
                 return Err(MapError::TooMany { max }.into());
             }
+            if !more {
+                break;
+            }
         }
-        if messages.len() > max {
-            return Err(MapError::TooMany { max }.into());
-        }
-        let (messages, outside) = within_window(messages, request.from, request.to);
+        let (messages, outside) = within_window(paged.messages, request.from, request.to);
         notices.extend(outside);
         Ok(Fetched {
             messages,
@@ -621,6 +589,78 @@ fn escaped_parameter(value: &str) -> String {
         }
     }
     out
+}
+
+/// What changes from one page to the next: the request's fill, the
+/// messages taken, and the page before (offset, cursor) or the messages at
+/// its last timestamp (time).
+struct Paged<'a> {
+    fill: Fill<'a>,
+    messages: Vec<Message>,
+    before: Vec<InternalId>,
+}
+
+impl Paged<'_> {
+    /// Offset or cursor paging: a page the same as the one before is
+    /// refused. Returns whether another page follows.
+    fn by_count(
+        &mut self,
+        outputs: Vec<Message>,
+        next: Option<Value>,
+        full: bool,
+        cursor: bool,
+    ) -> Result<bool, FetchError> {
+        let ids = ids(&outputs);
+        if !ids.is_empty() && ids == self.before {
+            return Err(PagingError::NoProgress.into());
+        }
+        self.fill.offset += outputs.len();
+        self.messages.extend(outputs);
+        if !full || (cursor && next.is_none()) {
+            return Ok(false);
+        }
+        self.fill.cursor = next;
+        self.before = ids;
+        Ok(true)
+    }
+
+    /// Time paging: the next page starts at this one's last timestamp, so
+    /// messages taken there already are dropped when they come again; a
+    /// full page that does not move on is refused. Returns whether another
+    /// page follows.
+    fn by_time(
+        &mut self,
+        outputs: Vec<Message>,
+        full: bool,
+        page_size: usize,
+    ) -> Result<bool, FetchError> {
+        let latest = outputs.iter().map(|m| m.time).max();
+        if full && latest <= Some(self.fill.from) {
+            return Err(PagingError::Stall { page_size }.into());
+        }
+        let at_latest: Vec<Message> = outputs
+            .iter()
+            .filter(|m| Some(m.time) == latest)
+            .cloned()
+            .collect();
+        let (at_from, rest): (Vec<_>, Vec<_>) =
+            outputs.into_iter().partition(|m| m.time == self.fill.from);
+        self.messages.extend(rest);
+        self.messages.extend(
+            identify(at_from)
+                .into_iter()
+                .filter(|(id, _)| !self.before.contains(id))
+                .map(|(_, m)| m),
+        );
+        match latest {
+            Some(latest) if full => {
+                self.before = ids(&at_latest);
+                self.fill.from = latest;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
 }
 
 /// The ids of a page's messages, in order, to compare pages.
